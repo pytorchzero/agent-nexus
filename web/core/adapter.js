@@ -2010,7 +2010,7 @@
       return liveFetch(server, '/api/mcps/deploy', {
         method: 'POST',
         body: body,
-        timeoutMs: 360000
+        timeoutMs: 620000
       });
     }).then(
       function (res) {

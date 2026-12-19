@@ -2440,9 +2440,7 @@ async function inferWorkspaceInstallCmd(deployDir) {
       if (head.includes('--mode') && head.includes('--install-dir') && head.includes('--bin-dir')) {
         return 'bash ./deploy.sh --mode standalone --install-dir "./dvt_runtime" --bin-dir "./bin" --clients none --skip-mcp-check';
       }
-      if (!fs.existsSync(path.join(deployDir, 'package.json')) && !fs.existsSync(path.join(deployDir, 'pyproject.toml'))) {
-        return 'bash ./deploy.sh';
-      }
+      return 'bash ./deploy.sh';
     } catch {}
   }
   const pkgJsonPath = path.join(deployDir, 'package.json');
@@ -2690,7 +2688,7 @@ async function handleDeployMcp(req, res, corsHeaders) {
         cwd: deployDir,
         env: buildSafeEnv(env),
         shell: true,
-        timeoutMs: 300_000,
+        timeoutMs: 600_000,
       });
 
       if (resInstall.code !== 0) {

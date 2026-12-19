@@ -783,6 +783,8 @@
         statusFilter: initParams.status || 'all',
         selectedDispatchServerId: '',
         syncingAudit: false,
+        autoRefresh: true,
+        autoRefreshSec: 5,
         lastAuditSyncAt: null,
         exportMenuOpen: false,
         testingHookIds: {} // hookId -> boolean
@@ -1116,9 +1118,13 @@
             '</div>' +
 
             '<div class="obs-toolbar-right">' +
+              '<button type="button" class="wb-btn" data-action="toggle-auto-refresh" title="每 5 秒自动同步最新 MCP 调用与审计日志">' +
+                '<span class="wb-dot wb-dot-' + (uiState.autoRefresh ? 'emerald' : 'neutral') + '"></span>' +
+                '<span>' + (uiState.autoRefresh ? ('自动刷新 ' + uiState.autoRefreshSec + 's') : '自动刷新已暂停') + '</span>' +
+              '</button>' +
               '<button type="button" class="wb-btn" data-action="sync-remote-audit"' + (uiState.syncingAudit ? ' disabled' : '') + '>' +
                 '<span class="material-symbols-outlined' + (uiState.syncingAudit ? ' wb-spin' : '') + '" style="font-size:15px">sync</span>' +
-                '<span>' + (uiState.syncingAudit ? '拉取中…' : '从远端拉取审计') + '</span>' +
+                '<span>' + (uiState.syncingAudit ? '拉取中…' : '立即同步') + '</span>' +
               '</button>' +
 
               '<div class="obs-export-wrap' + (uiState.exportMenuOpen ? ' is-open' : '') + '" data-obs-export-wrap>' +
@@ -1726,11 +1732,12 @@
 
       /* ---------------- Async Operations (Sync Audit & Test Webhook) ---------------- */
 
-      function syncRemoteAudit() {
+      function syncRemoteAudit(silent) {
         if (uiState.syncingAudit) return;
         var state = getState();
         var servers = state.servers || [];
         var isLive = state.settings && state.settings.connectionMode === 'live';
+        if (silent && !isLive) return;
 
         var targets = [];
         if (uiState.serverFilter !== 'all') {
@@ -1745,6 +1752,7 @@
         }
 
         if (targets.length === 0) {
+          if (silent) return;
           if (!isLive) {
             // Mock mode with no servers: still call adapter with null to refresh local audit slice
             uiState.syncingAudit = true;
@@ -1767,7 +1775,7 @@
         }
 
         uiState.syncingAudit = true;
-        renderAll();
+        if (!silent) renderAll();
 
         var totalFetched = 0;
         var okNodes = 0;
@@ -1777,7 +1785,7 @@
         var chain = Promise.resolve();
         targets.forEach(function (srv) {
           chain = chain.then(function () {
-            return ctx.adapter.fetchAuditEvents(srv, 200).then(
+            return ctx.adapter.fetchAuditEvents(srv, 200, { silent: !!silent }).then(
               function (res) {
                 var list = (res && Array.isArray(res.events)) ? res.events : [];
                 totalFetched += list.length;
@@ -1793,14 +1801,18 @@
         chain.then(function () {
           uiState.syncingAudit = false;
           uiState.lastAuditSyncAt = new Date().toISOString();
-          if (okNodes > 0 && failedNodes.length === 0) {
-            ctx.ui.toast('已从 ' + okNodes + ' 台节点同步 ' + totalFetched + ' 条审计事件', 'success');
-          } else if (okNodes > 0) {
-            ctx.ui.toast('部分同步完成（' + okNodes + '/' + targets.length + ' 台成功，拉取 ' + totalFetched + ' 条）；失败：' + failedNodes[0], 'warning', 4500);
-          } else {
-            ctx.ui.toast('拉取远端审计失败：' + (failedNodes[0] || '节点无响应'), 'error', 4500);
+          if (!silent) {
+            if (okNodes > 0 && failedNodes.length === 0) {
+              ctx.ui.toast('已从 ' + okNodes + ' 台节点同步 ' + totalFetched + ' 条审计事件', 'success');
+            } else if (okNodes > 0) {
+              ctx.ui.toast('部分同步完成（' + okNodes + '/' + targets.length + ' 台成功，拉取 ' + totalFetched + ' 条）；失败：' + failedNodes[0], 'warning', 4500);
+            } else {
+              ctx.ui.toast('拉取远端审计失败：' + (failedNodes[0] || '节点无响应'), 'error', 4500);
+            }
+            renderAll();
+          } else if (uiState.activeTab === 'audit') {
+            refreshAuditDynamicSections();
           }
-          renderAll();
         });
       }
 
@@ -2003,8 +2015,17 @@
         var actBtn = target.closest('[data-action]');
         if (actBtn) {
           var action = actBtn.getAttribute('data-action');
-          if (action === 'sync-remote-audit') {
-            syncRemoteAudit();
+          if (action === 'toggle-auto-refresh') {
+            uiState.autoRefresh = !uiState.autoRefresh;
+            renderAll();
+            if (uiState.autoRefresh) {
+              syncRemoteAudit(true);
+              ctx.ui.toast('已开启审计流每 ' + uiState.autoRefreshSec + 's 自动刷新', 'info', 2000);
+            } else {
+              ctx.ui.toast('已暂停自动刷新', 'info', 1800);
+            }
+          } else if (action === 'sync-remote-audit') {
+            syncRemoteAudit(false);
           } else if (action === 'reset-filters') {
             uiState.search = '';
             uiState.serverFilter = 'all';
@@ -2050,8 +2071,17 @@
       };
 
       renderAll();
+      if (getState().settings && getState().settings.connectionMode === 'live') {
+        syncRemoteAudit(true);
+      }
+      var autoAuditTimer = window.setInterval(function () {
+        if (!uiState.autoRefresh || uiState.activeTab !== 'audit') return;
+        if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') return;
+        syncRemoteAudit(true);
+      }, (uiState.autoRefreshSec || 5) * 1000);
 
       return function cleanup() {
+        window.clearInterval(autoAuditTimer);
         container.removeEventListener('click', onContainerClick);
         document.removeEventListener('click', onDocumentClick);
         activeApi = null;

@@ -377,6 +377,15 @@
       auditEvents: [],
       alertWebhooks: [],
       catalogCustom: [],
+      aiConfig: {
+        activeProviderId: '',
+        providers: [],
+        autoRedactSecrets: true,
+        defaultIncludeOps: true,
+        defaultIncludeLogs: true,
+        defaultIncludeAudit: true
+      },
+      aiReports: [],
       console: { activeTab: 'logs', collapsed: true, logs: [], transfers: [], diagnostics: [] },
       settings: {
         themeVariant: 'light',
@@ -436,6 +445,22 @@
       auditEvents: Array.isArray(raw.auditEvents) ? raw.auditEvents : (base.auditEvents || []),
       alertWebhooks: Array.isArray(raw.alertWebhooks) ? raw.alertWebhooks : (base.alertWebhooks || []),
       catalogCustom: Array.isArray(raw.catalogCustom) ? raw.catalogCustom : (base.catalogCustom || []),
+      aiConfig: Object.assign(
+        {},
+        base.aiConfig || {
+          activeProviderId: '',
+          providers: [],
+          autoRedactSecrets: true,
+          defaultIncludeOps: true,
+          defaultIncludeLogs: true,
+          defaultIncludeAudit: true
+        },
+        raw.aiConfig && typeof raw.aiConfig === 'object' ? raw.aiConfig : {},
+        {
+          providers: (raw.aiConfig && Array.isArray(raw.aiConfig.providers)) ? raw.aiConfig.providers : []
+        }
+      ),
+      aiReports: Array.isArray(raw.aiReports) ? raw.aiReports : (base.aiReports || []),
       console: {
         activeTab: (raw.console && raw.console.activeTab) || 'logs',
         collapsed: raw.console && typeof raw.console.collapsed === 'boolean' ? raw.console.collapsed : base.console.collapsed,
@@ -568,6 +593,8 @@
       auditEvents: deepClone((state.auditEvents || []).slice(0, 250)),
       alertWebhooks: deepClone(state.alertWebhooks || []),
       catalogCustom: deepClone(state.catalogCustom || []),
+      aiConfig: deepClone(state.aiConfig || { activeProviderId: '', providers: [], autoRedactSecrets: true, defaultIncludeOps: true, defaultIncludeLogs: true, defaultIncludeAudit: true }),
+      aiReports: deepClone((state.aiReports || []).slice(0, 40)),
       console: {
         activeTab: (state.console && state.console.activeTab) || 'logs',
         collapsed: state.console ? Boolean(state.console.collapsed) : true,
@@ -1815,6 +1842,120 @@
         return true;
       }
       return false;
+    },
+
+    /* ---- 2.6 AI Diagnostics Providers & Reports ---- */
+    updateAiConfig: function (patch) {
+      if (!state.aiConfig || typeof state.aiConfig !== 'object') {
+        state.aiConfig = { activeProviderId: '', providers: [], autoRedactSecrets: true, defaultIncludeOps: true, defaultIncludeLogs: true, defaultIncludeAudit: true };
+      }
+      var p = patch || {};
+      var nextProviders = Array.isArray(p.providers) ? deepClone(p.providers) : state.aiConfig.providers;
+      state.aiConfig = Object.assign({}, state.aiConfig, p, { providers: nextProviders });
+      notify();
+      return state.aiConfig;
+    },
+
+    upsertAiProvider: function (providerPartial) {
+      if (!state.aiConfig || typeof state.aiConfig !== 'object') {
+        state.aiConfig = { activeProviderId: '', providers: [], autoRedactSecrets: true, defaultIncludeOps: true, defaultIncludeLogs: true, defaultIncludeAudit: true };
+      }
+      if (!Array.isArray(state.aiConfig.providers)) state.aiConfig.providers = [];
+      var p = providerPartial || {};
+      var id = p.id || randomId('aiprov');
+      var idx = state.aiConfig.providers.findIndex(function (x) { return x.id === id; });
+      var prev = idx >= 0 ? state.aiConfig.providers[idx] : {};
+      var item = {
+        id: id,
+        preset: String(p.preset !== undefined ? p.preset : (prev.preset || 'openai')),
+        name: String(p.name !== undefined ? p.name : (prev.name || 'OpenAI Compatible')).trim() || 'AI Provider',
+        protocol: ['openai', 'anthropic', 'gemini'].indexOf(p.protocol || prev.protocol) >= 0 ? (p.protocol || prev.protocol) : 'openai',
+        baseUrl: String(p.baseUrl !== undefined ? p.baseUrl : (prev.baseUrl || 'https://api.openai.com/v1')).trim(),
+        apiKey: String(p.apiKey !== undefined ? p.apiKey : (prev.apiKey || '')).trim(),
+        model: String(p.model !== undefined ? p.model : (prev.model || 'gpt-4o')).trim(),
+        models: Array.isArray(p.models) ? p.models.slice() : (Array.isArray(prev.models) ? prev.models.slice() : []),
+        temperature: p.temperature !== undefined ? Number(p.temperature) : (prev.temperature !== undefined ? Number(prev.temperature) : 0.2),
+        maxTokens: p.maxTokens !== undefined ? Number(p.maxTokens) : (prev.maxTokens !== undefined ? Number(prev.maxTokens) : 4096),
+        enabled: p.enabled !== undefined ? Boolean(p.enabled) : (prev.enabled !== undefined ? Boolean(prev.enabled) : true),
+        lastTestOk: p.lastTestOk !== undefined ? p.lastTestOk : (prev.lastTestOk !== undefined ? prev.lastTestOk : null),
+        lastLatencyMs: p.lastLatencyMs !== undefined ? p.lastLatencyMs : (prev.lastLatencyMs !== undefined ? prev.lastLatencyMs : null),
+        lastTestedAt: p.lastTestedAt !== undefined ? p.lastTestedAt : (prev.lastTestedAt || null),
+        updatedAt: new Date().toISOString()
+      };
+      if (idx >= 0) {
+        state.aiConfig.providers[idx] = item;
+      } else {
+        state.aiConfig.providers.push(item);
+      }
+      if (!state.aiConfig.activeProviderId || p.setActive === true) {
+        state.aiConfig.activeProviderId = item.id;
+      }
+      notify();
+      return item;
+    },
+
+    deleteAiProvider: function (providerId) {
+      if (!state.aiConfig || !Array.isArray(state.aiConfig.providers)) return false;
+      var before = state.aiConfig.providers.length;
+      state.aiConfig.providers = state.aiConfig.providers.filter(function (x) { return x.id !== providerId; });
+      if (state.aiConfig.activeProviderId === providerId) {
+        state.aiConfig.activeProviderId = (state.aiConfig.providers[0] && state.aiConfig.providers[0].id) || '';
+      }
+      if (state.aiConfig.providers.length !== before) {
+        notify();
+        return true;
+      }
+      return false;
+    },
+
+    setActiveAiProvider: function (providerId) {
+      if (!state.aiConfig) return false;
+      state.aiConfig.activeProviderId = String(providerId || '');
+      notify();
+      return true;
+    },
+
+    addAiReport: function (reportPartial) {
+      if (!Array.isArray(state.aiReports)) state.aiReports = [];
+      var r = reportPartial || {};
+      var item = {
+        id: r.id || randomId('airep'),
+        ts: r.ts || new Date().toISOString(),
+        title: String(r.title || 'AI 诊断报告').trim(),
+        mode: String(r.mode || 'general'),
+        serverId: String(r.serverId || ''),
+        serverName: String(r.serverName || ''),
+        targetMcpId: String(r.targetMcpId || ''),
+        targetMcpName: String(r.targetMcpName || ''),
+        providerName: String(r.providerName || ''),
+        model: String(r.model || ''),
+        latencyMs: Number(r.latencyMs) || 0,
+        prompt: String(r.prompt || ''),
+        reply: String(r.reply || ''),
+        messages: Array.isArray(r.messages) ? deepClone(r.messages) : []
+      };
+      state.aiReports.unshift(item);
+      if (state.aiReports.length > 40) {
+        state.aiReports = state.aiReports.slice(0, 40);
+      }
+      notify();
+      return item;
+    },
+
+    deleteAiReport: function (reportId) {
+      if (!Array.isArray(state.aiReports)) return false;
+      var before = state.aiReports.length;
+      state.aiReports = state.aiReports.filter(function (x) { return x.id !== reportId; });
+      if (state.aiReports.length !== before) {
+        notify();
+        return true;
+      }
+      return false;
+    },
+
+    clearAiReports: function () {
+      state.aiReports = [];
+      notify();
     },
 
     resetDemoData: function () {

@@ -168,8 +168,14 @@ class ManagedProcessBase {
 
     // Rolling 24h request timestamps & latency samples for p95 / sparkline
     this._requestTimestamps = [];
+    this._toolCallTimestamps = [];
     this._latencySamples = [];
     this._maxLatencySamples = 200;
+    this.totalToolCalls = 0;
+    this.lastCallAt = null;
+    this.lastToolName = '';
+    this.lastCallLatencyMs = 0;
+    this.lastCallStatus = 'ok';
   }
 
   _emitStateChange() {
@@ -237,6 +243,40 @@ class ManagedProcessBase {
     }
   }
 
+  recordToolCall(toolName, latencyMs, status = 'ok', detail = '') {
+    const now = Date.now();
+    this._toolCallTimestamps.push(now);
+    this._pruneToolCallTimestamps(now);
+    this.totalToolCalls += 1;
+    this.lastCallAt = new Date(now).toISOString();
+    this.lastToolName = String(toolName || 'unknown');
+    this.lastCallLatencyMs = Math.max(0, Math.round(Number(latencyMs) || 0));
+    this.lastCallStatus = String(status || 'ok');
+    const level = status === 'error' ? 'ERROR' : (status === 'warn' ? 'WARN' : 'INFO');
+    const suffix = detail ? ` · ${detail}` : '';
+    this.pushLog(
+      level,
+      'rpc',
+      `tools/call ${this.lastToolName} -> ${this.lastCallStatus.toUpperCase()} (${this.lastCallLatencyMs}ms)${suffix}`
+    );
+  }
+
+  _pruneToolCallTimestamps(now = Date.now()) {
+    const cutoff = now - 86_400_000;
+    let firstValid = 0;
+    while (firstValid < this._toolCallTimestamps.length && this._toolCallTimestamps[firstValid] < cutoff) {
+      firstValid++;
+    }
+    if (firstValid > 0) {
+      this._toolCallTimestamps.splice(0, firstValid);
+    }
+  }
+
+  get toolCalls24h() {
+    this._pruneToolCallTimestamps();
+    return this._toolCallTimestamps.length;
+  }
+
   _pruneRequestTimestamps(now = Date.now()) {
     const cutoff = now - 86_400_000;
     let firstValid = 0;
@@ -273,7 +313,13 @@ class ManagedProcessBase {
       status: this.status,
       startedAt: this.startedAt,
       uptimeSec: this.uptimeSec,
-      requests24h: this.requests24h,
+      requests24h: this.toolCalls24h,
+      rpcRequests24h: this.requests24h,
+      totalToolCalls: this.totalToolCalls,
+      lastCallAt: this.lastCallAt,
+      lastToolName: this.lastToolName,
+      lastCallLatencyMs: this.lastCallLatencyMs,
+      lastCallStatus: this.lastCallStatus,
       p95LatencyMs: this.p95LatencyMs,
       lastError: this.lastError,
       restartCount: this.restartCount,

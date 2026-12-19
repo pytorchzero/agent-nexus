@@ -1514,6 +1514,15 @@
       auditEvents: [],
       alertWebhooks: [],
       catalogCustom: [],
+      aiConfig: {
+        activeProviderId: '',
+        providers: [],
+        autoRedactSecrets: true,
+        defaultIncludeOps: true,
+        defaultIncludeLogs: true,
+        defaultIncludeAudit: true
+      },
+      aiReports: [],
       console: {
         activeTab: 'logs',
         collapsed: true,

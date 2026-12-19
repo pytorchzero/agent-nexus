@@ -95,7 +95,7 @@ const config = {
   host: cli.host || process.env.MCP_RELAY_HOST || '0.0.0.0',
   port: Number(cli.port || process.env.MCP_RELAY_PORT || 8443),
   token: cli.token || process.env.MCP_RELAY_TOKEN || '',
-  deployRoot: path.resolve(cli.root || process.env.MCP_RELAY_ROOT || path.resolve('./data')),
+  deployRoot: path.resolve(cli.root || cli['deploy-root'] || process.env.MCP_RELAY_ROOT || path.resolve('./data')),
   corsOrigin: cli.cors || process.env.MCP_RELAY_CORS_ORIGIN || '*',
   nodeId: cli['node-id'] || process.env.MCP_RELAY_NODE_ID || os.hostname(),
   webDir: explicitWebDir
@@ -476,6 +476,15 @@ async function createDefaultSeededWorkbenchState() {
     auditEvents: [],
     alertWebhooks: [],
     catalogCustom: [],
+    aiConfig: {
+      activeProviderId: '',
+      providers: [],
+      autoRedactSecrets: true,
+      defaultIncludeOps: true,
+      defaultIncludeLogs: true,
+      defaultIncludeAudit: true,
+    },
+    aiReports: [],
     console: {
       activeTab: 'logs',
       collapsed: true,
@@ -484,7 +493,7 @@ async function createDefaultSeededWorkbenchState() {
       diagnostics: [],
     },
     settings: {
-      themeVariant: 'obsidian',
+      themeVariant: 'light',
       accentColor: '#22D3EE',
       density: 'comfortable',
       monoFont: 'JetBrains Mono',
@@ -1664,8 +1673,27 @@ function runProcessCapture(command, args, options = {}) {
 
     let stdout = '';
     let stderr = '';
+    let stdoutLineBuf = '';
+    let stderrLineBuf = '';
     const maxBuf = 256 * 1024;
     let timedOut = false;
+    const onLine = typeof options.onLine === 'function' ? options.onLine : null;
+
+    const emitBufferedLines = (chunkText, streamName) => {
+      if (!onLine || !chunkText) return;
+      const combined = (streamName === 'stdout' ? stdoutLineBuf : stderrLineBuf) + chunkText;
+      const parts = combined.split(/\r\n|\n|\r/);
+      const carry = parts.pop() ?? '';
+      if (streamName === 'stdout') stdoutLineBuf = carry;
+      else stderrLineBuf = carry;
+      for (const line of parts) {
+        try {
+          onLine(line, streamName);
+        } catch {
+          // Ignore observer errors so child execution is unaffected
+        }
+      }
+    };
 
     const timer = options.timeoutMs
       ? setTimeout(() => {
@@ -1679,10 +1707,14 @@ function runProcessCapture(command, args, options = {}) {
       : null;
 
     child.stdout.on('data', (chunk) => {
-      if (stdout.length < maxBuf) stdout += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      if (stdout.length < maxBuf) stdout += text;
+      emitBufferedLines(text, 'stdout');
     });
     child.stderr.on('data', (chunk) => {
-      if (stderr.length < maxBuf) stderr += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      if (stderr.length < maxBuf) stderr += text;
+      emitBufferedLines(text, 'stderr');
     });
 
     child.on('error', (err) => {
@@ -1692,6 +1724,16 @@ function runProcessCapture(command, args, options = {}) {
 
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
+      if (onLine) {
+        if (stdoutLineBuf) {
+          try { onLine(stdoutLineBuf, 'stdout'); } catch {}
+          stdoutLineBuf = '';
+        }
+        if (stderrLineBuf) {
+          try { onLine(stderrLineBuf, 'stderr'); } catch {}
+          stderrLineBuf = '';
+        }
+      }
       if (timedOut) {
         reject(new Error(`Command timed out after ${options.timeoutMs}ms`));
         return;
@@ -1943,14 +1985,36 @@ function serializeInstance(record, req) {
     resourcesCount: resources.length,
     promptsCount: prompts.length,
     cpuPct: 0,
-    memoryMb: 0,
+    memoryMb: readProcessMemoryMb(metrics.pid),
     uptimeSec: metrics.uptimeSec,
     requests24h: metrics.requests24h,
+    totalToolCalls: metrics.totalToolCalls || 0,
+    lastCallAt: metrics.lastCallAt || null,
+    lastToolName: metrics.lastToolName || '',
+    lastCallLatencyMs: metrics.lastCallLatencyMs || 0,
+    lastCallStatus: metrics.lastCallStatus || 'ok',
     p95LatencyMs: metrics.p95LatencyMs,
     sparkline: metrics.sparkline,
     deployedAt: record.deployedAt,
     lastError: metrics.lastError ?? record.lastError ?? null,
   };
+}
+
+function readProcessMemoryMb(pid) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0 || process.platform !== 'linux') {
+    return 0;
+  }
+  try {
+    const statusText = fs.readFileSync(`/proc/${numPid}/status`, 'utf8');
+    const match = statusText.match(/^VmRSS:\s+(\d+)\s+kB/m);
+    if (match) {
+      return Math.max(1, Math.round(Number(match[1]) / 1024));
+    }
+  } catch {
+    // Process exited or /proc unavailable
+  }
+  return 0;
 }
 
 let registrySaveQueue = Promise.resolve();
@@ -2539,35 +2603,128 @@ async function inferWorkspaceEntrypoint(deployDir, currentCommand, currentArgs, 
   throw new HttpError(400, '未能自动识别归档包内的启动入口，请在配置中明确填写启动命令 (Command)');
 }
 
+/** @type {Map<string, { slug: string, status: 'running' | 'done' | 'error', currentStepId: string, steps: Array<{ id: string, label: string, status: string, detail?: string, durationMs?: number }>, latestLine: string, logLines: string[], startedAt: string, updatedAt: string, error?: string }>} */
+const activeDeployProgress = new Map();
+
+const DEPLOY_RUNNING_STEP_DETAILS = {
+  validate: '正在校验部署参数与归档安全性...',
+  extract: '正在服务端解压归档文件...',
+  install: '正在执行依赖安装与环境初始化...',
+  start: '正在启动守护进程与协议桥接...',
+  handshake: '正在执行 MCP Initialize 握手与工具发现...',
+};
+
+async function handleGetDeployProgress(req, res, rawSlug, corsHeaders) {
+  const cleanSlug = String(rawSlug || '').trim().toLowerCase();
+  const prog = cleanSlug ? (activeDeployProgress.get(cleanSlug) || null) : null;
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      active: Boolean(prog && prog.status === 'running'),
+      progress: prog || null,
+    },
+    corsHeaders
+  );
+}
+
 async function handleDeployMcp(req, res, corsHeaders) {
   const deployStartMs = Date.now();
   const body = await readJsonBody(req, MAX_DEPLOY_BODY_BYTES);
   const steps = [];
 
+  let slug = '';
+  let prog = null;
+  try {
+    slug = sanitizeSlug(body?.slug, body?.name);
+  } catch {
+    slug = '';
+  }
+
+  if (slug) {
+    const nowIso = new Date().toISOString();
+    prog = {
+      slug,
+      status: 'running',
+      currentStepId: 'validate',
+      steps: [
+        { id: 'validate', label: '打包与安全校验', status: 'pending', detail: '' },
+        { id: 'extract', label: '写入与解压工作目录', status: 'pending', detail: '' },
+        { id: 'install', label: '安装依赖环境', status: 'pending', detail: '' },
+        { id: 'start', label: '启动托管与协议桥接', status: 'pending', detail: '' },
+        { id: 'handshake', label: 'MCP Initialize 握手与工具发现', status: 'pending', detail: '' },
+      ],
+      latestLine: '',
+      logLines: [],
+      startedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    activeDeployProgress.set(slug, prog);
+  }
+
+  const scheduleDeployProgressCleanup = () => {
+    if (!slug || !prog) return;
+    const t = setTimeout(() => {
+      if (activeDeployProgress.get(slug) === prog) {
+        activeDeployProgress.delete(slug);
+      }
+    }, 60_000);
+    t.unref?.();
+  };
+
   const runStep = async (id, label, fn) => {
     const t0 = Date.now();
+    let progStep = null;
+    if (prog) {
+      prog.currentStepId = id;
+      prog.updatedAt = new Date().toISOString();
+      progStep = prog.steps.find((s) => s.id === id);
+      if (!progStep) {
+        progStep = { id, label, status: 'running', detail: '' };
+        prog.steps.push(progStep);
+      }
+      progStep.label = label;
+      progStep.status = 'running';
+      progStep.detail = DEPLOY_RUNNING_STEP_DETAILS[id] || '正在处理中...';
+    }
     try {
       const detail = await fn();
+      const durationMs = Math.max(1, Date.now() - t0);
       steps.push({
         id,
         label,
         status: 'done',
-        durationMs: Math.max(1, Date.now() - t0),
+        durationMs,
         ...(detail ? { detail } : {}),
       });
+      if (prog && progStep) {
+        progStep.status = 'done';
+        progStep.durationMs = durationMs;
+        if (detail) progStep.detail = detail;
+        prog.updatedAt = new Date().toISOString();
+      }
     } catch (err) {
+      const durationMs = Math.max(1, Date.now() - t0);
       steps.push({
         id,
         label,
         status: 'error',
-        durationMs: Math.max(1, Date.now() - t0),
+        durationMs,
         detail: err.message,
       });
+      if (prog && progStep) {
+        progStep.status = 'error';
+        progStep.durationMs = durationMs;
+        progStep.detail = err.message;
+        prog.status = 'error';
+        prog.error = err.message;
+        prog.updatedAt = new Date().toISOString();
+      }
       throw err;
     }
   };
 
-  let slug;
   let deployDir;
   let transport;
   let bridgeMode;
@@ -2661,6 +2818,13 @@ async function handleDeployMcp(req, res, corsHeaders) {
       }
 
       if (remoteArchiveInfo) {
+        if (prog) {
+          const extStep = prog.steps.find((s) => s.id === 'extract');
+          if (extStep && extStep.status === 'running') {
+            extStep.detail = `正在服务端解压归档文件 ${remoteArchiveInfo.fileName} (${(remoteArchiveInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB)...`;
+            prog.updatedAt = new Date().toISOString();
+          }
+        }
         await extractArchiveFromFileSafely(
           remoteArchiveInfo.resolved,
           body.archiveName || remoteArchiveInfo.fileName,
@@ -2689,11 +2853,36 @@ async function handleDeployMcp(req, res, corsHeaders) {
         return 'Skipped (no installCmd needed)';
       }
 
+      if (prog) {
+        const instStep = prog.steps.find((s) => s.id === 'install');
+        if (instStep && instStep.status === 'running') {
+          instStep.detail = `正在执行: ${effectiveInstallCmd}`;
+          prog.updatedAt = new Date().toISOString();
+        }
+      }
+
       const resInstall = await runProcessCapture(effectiveInstallCmd, [], {
         cwd: deployDir,
         env: buildSafeEnv(env),
         shell: true,
         timeoutMs: 600_000,
+        onLine: (rawLine) => {
+          const cleanLine = String(rawLine || '')
+            .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
+            .trim()
+            .slice(0, 300);
+          if (!cleanLine || !prog) return;
+          prog.latestLine = cleanLine;
+          prog.logLines.push(cleanLine);
+          if (prog.logLines.length > 80) {
+            prog.logLines.splice(0, prog.logLines.length - 80);
+          }
+          const instStep = prog.steps.find((s) => s.id === 'install');
+          if (instStep && instStep.status === 'running') {
+            instStep.detail = cleanLine;
+          }
+          prog.updatedAt = new Date().toISOString();
+        },
       });
 
       if (resInstall.code !== 0) {
@@ -2767,6 +2956,12 @@ async function handleDeployMcp(req, res, corsHeaders) {
 
     await saveRegistry();
 
+    if (prog) {
+      prog.status = 'done';
+      prog.updatedAt = new Date().toISOString();
+      scheduleDeployProgressCleanup();
+    }
+
     recordAudit({
       type: 'deploy',
       actor: getRequestActor(req),
@@ -2787,6 +2982,12 @@ async function handleDeployMcp(req, res, corsHeaders) {
       corsHeaders
     );
   } catch (err) {
+    if (prog) {
+      prog.status = 'error';
+      prog.error = err.message;
+      prog.updatedAt = new Date().toISOString();
+      scheduleDeployProgressCleanup();
+    }
     if (record) {
       record.lastError = err.message;
       await saveRegistry();
@@ -3065,17 +3266,20 @@ async function handleCallMcpTool(req, res, idOrSlug, corsHeaders) {
       timeoutMs
     );
     const latencyMs = Math.max(1, Date.now() - startMs);
+    const callStatus = result && result.isError ? 'warn' : 'ok';
+    rec.proc?.recordToolCall?.(toolName, latencyMs, callStatus);
     recordAudit({
       type: 'tool_call',
       actor: getRequestActor(req),
       target: `${rec.slug}::${toolName}`,
-      status: result && result.isError ? 'warn' : 'ok',
+      status: callStatus,
       latencyMs,
       detail: `REST tools/call ${toolName}`,
     });
     sendJson(res, 200, { ok: true, latencyMs, result }, corsHeaders);
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - startMs);
+    rec.proc?.recordToolCall?.(toolName, latencyMs, 'error', err.message);
     recordAudit({
       type: 'tool_call',
       actor: getRequestActor(req),
@@ -3216,12 +3420,15 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
       const t0 = Date.now();
       const rpcResp = await rec.proc.forwardRawJsonRpc(msg);
       if (msg?.method === 'tools/call') {
+        const callLatency = Math.max(1, Date.now() - t0);
+        const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
+        rec.proc?.recordToolCall?.(msg?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
         recordAudit({
           type: 'tool_call',
           actor: getRequestActor(req),
           target: `${slug}::${msg?.params?.name || 'unknown'}`,
-          status: rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok'),
-          latencyMs: Math.max(1, Date.now() - t0),
+          status: callStatus,
+          latencyMs: callLatency,
           detail: rpcResp?.error ? (rpcResp.error.message || 'JSON-RPC error') : 'Gateway batch tools/call',
         });
       }
@@ -3262,12 +3469,15 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
   const t0 = Date.now();
   const rpcResp = await rec.proc.forwardRawJsonRpc(payload);
   if (payload.method === 'tools/call') {
+    const callLatency = Math.max(1, Date.now() - t0);
+    const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
+    rec.proc?.recordToolCall?.(payload?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
     recordAudit({
       type: 'tool_call',
       actor: getRequestActor(req),
       target: `${slug}::${payload?.params?.name || 'unknown'}`,
-      status: rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok'),
-      latencyMs: Math.max(1, Date.now() - t0),
+      status: callStatus,
+      latencyMs: callLatency,
       detail: rpcResp?.error ? (rpcResp.error.message || 'JSON-RPC error') : 'Gateway HTTP tools/call',
     });
   }
@@ -3348,12 +3558,15 @@ async function handleGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
     const t0 = Date.now();
     const rpcResp = await rec.proc.forwardRawJsonRpc(msg);
     if (msg?.method === 'tools/call') {
+      const callLatency = Math.max(1, Date.now() - t0);
+      const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
+      rec.proc?.recordToolCall?.(msg?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
       recordAudit({
         type: 'tool_call',
         actor: getRequestActor(req, urlObj),
         target: `${slug}::${msg?.params?.name || 'unknown'}`,
-        status: rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok'),
-        latencyMs: Math.max(1, Date.now() - t0),
+        status: callStatus,
+        latencyMs: callLatency,
         detail: rpcResp?.error ? (rpcResp.error.message || 'JSON-RPC error') : 'Gateway SSE tools/call',
       });
     }
@@ -4471,6 +4684,617 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
 }
 
 /* ============================================================================
+ * 8.6 Multi-Provider Server-Proxied AI Diagnostics (/api/ai/test & /api/ai/diagnose)
+ * ========================================================================== */
+
+function redactSecretsInText(str) {
+  if (str === null || str === undefined) return '';
+  let text = String(str);
+  if (!text) return '';
+
+  text = text.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, 'sk-***REDACTED***');
+  text = text.replace(/\bghp_[A-Za-z0-9]{12,}\b/g, 'ghp_***REDACTED***');
+  text = text.replace(/\bgithub_pat_[A-Za-z0-9_]{12,}\b/g, 'github_pat_***REDACTED***');
+  text = text.replace(/\bmcpr_live_[A-Za-z0-9_]{10,}\b/g, 'mcpr_live_***REDACTED***');
+  text = text.replace(/\bmcpr_sess_[A-Za-z0-9._-]{12,}\b/g, 'mcpr_sess_***REDACTED***');
+  text = text.replace(/\bAIza[A-Za-z0-9_-]{20,}\b/g, 'AIza***REDACTED***');
+  text = text.replace(/Bearer\s+[A-Za-z0-9._-]{14,}/gi, 'Bearer ***REDACTED***');
+  text = text.replace(
+    /("(?:apiKey|api_key|token|access_token|secret|password|sshPassword|sshPrivateKey)"\s*:\s*")([^"]+)(")/gi,
+    '$1***REDACTED***$3'
+  );
+  text = text.replace(
+    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*)(["'])([^"']+)(\2)/g,
+    '$1$2***REDACTED***$4'
+  );
+  text = text.replace(
+    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*)([^\s"']+)/g,
+    (match, prefix, value) => (value.includes('REDACTED') ? match : `${prefix}***REDACTED***`)
+  );
+  return text;
+}
+
+function redactSecretsDeep(val, depth = 0) {
+  if (depth > 5 || val === null || val === undefined) return null;
+  if (typeof val === 'string') return redactSecretsInText(val).slice(0, 4000);
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (Array.isArray(val)) {
+    return val.slice(0, 50).map((item) => redactSecretsDeep(item, depth + 1));
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val).slice(0, 60)) {
+      if (/(?:apiKey|api_key|secret|password|token|privateKey)/i.test(k) && typeof v === 'string' && v.trim()) {
+        out[k] = '***REDACTED***';
+      } else {
+        out[k] = redactSecretsDeep(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(val);
+}
+
+function extractUpstreamLlmError(status, rawText, parsedData) {
+  let msg = '';
+  if (parsedData && typeof parsedData === 'object') {
+    if (typeof parsedData.error === 'string') {
+      msg = parsedData.error;
+    } else if (parsedData.error && typeof parsedData.error === 'object') {
+      msg = parsedData.error.message || parsedData.error.code || JSON.stringify(parsedData.error);
+    } else if (typeof parsedData.message === 'string') {
+      msg = parsedData.message;
+    } else if (typeof parsedData.detail === 'string') {
+      msg = parsedData.detail;
+    }
+  }
+  if (!msg && rawText) {
+    msg = String(rawText).trim().slice(0, 320);
+  }
+  return redactSecretsInText(msg || `HTTP ${status}`).slice(0, 400);
+}
+
+async function callUpstreamLlm({
+  protocol = 'openai',
+  baseUrl,
+  apiKey,
+  model,
+  systemPrompt = '',
+  messages = [],
+  temperature = 0.2,
+  maxTokens = 4096,
+  timeoutMs = 90_000,
+}) {
+  const proto = String(protocol || 'openai').trim().toLowerCase() || 'openai';
+  if (!['openai', 'anthropic', 'gemini'].includes(proto)) {
+    throw new HttpError(400, `不支持的 AI 协议类型: "${proto}" (仅支持 openai / anthropic / gemini)`);
+  }
+
+  const rawBase = String(baseUrl || '').trim();
+  if (!rawBase || !/^https?:\/\//i.test(rawBase)) {
+    throw new HttpError(400, 'AI Base URL 必须以 http:// 或 https:// 开头');
+  }
+
+  let parsedBase;
+  try {
+    parsedBase = new URL(rawBase);
+    if (!['http:', 'https:'].includes(parsedBase.protocol)) {
+      throw new Error('Invalid protocol');
+    }
+  } catch {
+    throw new HttpError(400, `无效的 AI Base URL: "${rawBase}"`);
+  }
+
+  const cleanModel = String(model || '').trim();
+  if (!cleanModel) {
+    throw new HttpError(400, 'AI 模型名称 (model) 不能为空');
+  }
+
+  const isLocalHost = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsedBase.hostname.toLowerCase());
+  const cleanApiKey = String(apiKey || '').trim();
+  if (!cleanApiKey && !isLocalHost) {
+    throw new HttpError(400, 'API Key 不能为空（仅本地 localhost / 127.0.0.1 Ollama 服务可免密调用）');
+  }
+  if (/^\$\{VAULT\.[^}]+\}$/.test(cleanApiKey)) {
+    throw new HttpError(400, `API Key 引用的保险箱凭据 ${cleanApiKey} 未找到或未解析，请先在密钥保险箱中配置`);
+  }
+
+  const normalizedMessages = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && typeof m === 'object' && String(m.content || '').trim())
+    .map((m) => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: String(m.content || ''),
+    }));
+  if (normalizedMessages.length === 0) {
+    throw new HttpError(400, 'messages 不能为空');
+  }
+
+  const cleanBase = rawBase.replace(/\/+$/, '');
+  const cleanSys = String(systemPrompt || '');
+  const safeTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2;
+  const safeMaxTokens = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Math.floor(Number(maxTokens)) : 4096;
+  const safeTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.floor(Number(timeoutMs)) : 90_000;
+
+  let endpoint = '';
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': `mcp-relay-agent/${AGENT_VERSION}`,
+  };
+  let requestBody = null;
+
+  if (proto === 'openai') {
+    endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+    if (cleanApiKey) {
+      headers.Authorization = `Bearer ${cleanApiKey}`;
+    }
+    const oaiMessages = cleanSys
+      ? [{ role: 'system', content: cleanSys }, ...normalizedMessages]
+      : normalizedMessages;
+    requestBody = {
+      model: cleanModel,
+      messages: oaiMessages,
+      temperature: safeTemp,
+      max_tokens: safeMaxTokens,
+      stream: false,
+    };
+  } else if (proto === 'anthropic') {
+    if (cleanBase.endsWith('/v1/messages')) {
+      endpoint = cleanBase;
+    } else if (cleanBase.endsWith('/v1')) {
+      endpoint = `${cleanBase}/messages`;
+    } else {
+      endpoint = `${cleanBase}/v1/messages`;
+    }
+    if (cleanApiKey) {
+      headers['x-api-key'] = cleanApiKey;
+    }
+    headers['anthropic-version'] = '2023-06-01';
+    requestBody = {
+      model: cleanModel,
+      ...(cleanSys ? { system: cleanSys } : {}),
+      max_tokens: safeMaxTokens,
+      temperature: safeTemp,
+      messages: normalizedMessages.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.content || ''),
+      })),
+    };
+  } else {
+    // proto === 'gemini'
+    const cleanGeminiModel = cleanModel.replace(/^models\//, '');
+    if (cleanBase.includes(':generateContent')) {
+      endpoint = cleanBase;
+    } else if (cleanBase.endsWith('/models')) {
+      endpoint = `${cleanBase}/${encodeURIComponent(cleanGeminiModel)}:generateContent?key=${encodeURIComponent(cleanApiKey)}`;
+    } else {
+      endpoint = `${cleanBase}/models/${encodeURIComponent(cleanGeminiModel)}:generateContent?key=${encodeURIComponent(cleanApiKey)}`;
+    }
+    if (cleanApiKey && !/[?&]key=/.test(endpoint)) {
+      headers['x-goog-api-key'] = cleanApiKey;
+    }
+    requestBody = {
+      ...(cleanSys ? { systemInstruction: { parts: [{ text: cleanSys }] } } : {}),
+      contents: normalizedMessages.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m.content || '') }],
+      })),
+      generationConfig: {
+        temperature: safeTemp,
+        maxOutputTokens: safeMaxTokens,
+      },
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), safeTimeoutMs);
+
+  let resp;
+  let rawText = '';
+  try {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+    });
+    rawText = await resp.text();
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new HttpError(502, `上游 AI 模型请求超时 (${safeTimeoutMs}ms)`);
+    }
+    throw new HttpError(502, `无法连接上游 AI 接口 (${parsedBase.origin}): ${redactSecretsInText(err?.message || String(err))}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!resp.ok) {
+    const errDetail = extractUpstreamLlmError(resp.status, rawText, data);
+    const statusOut = resp.status === 400 ? 400 : 502;
+    throw new HttpError(statusOut, `上游 AI 接口返回错误 (HTTP ${resp.status}): ${errDetail}`);
+  }
+
+  if (!data || typeof data !== 'object') {
+    throw new HttpError(502, `上游 AI 接口未返回合法 JSON 响应: ${redactSecretsInText(rawText.slice(0, 200))}`);
+  }
+
+  let reply = '';
+  if (proto === 'openai') {
+    const msg = data?.choices?.[0]?.message;
+    if (typeof msg?.content === 'string' && msg.content.trim()) {
+      reply = msg.content;
+    } else if (Array.isArray(msg?.content)) {
+      reply = msg.content.map((p) => (typeof p === 'string' ? p : String(p?.text || ''))).join('');
+    }
+    if (!reply && typeof msg?.reasoning_content === 'string') {
+      reply = msg.reasoning_content;
+    }
+  } else if (proto === 'anthropic') {
+    if (Array.isArray(data?.content)) {
+      reply = data.content
+        .filter((blk) => blk && (blk.type === 'text' || typeof blk.text === 'string'))
+        .map((blk) => String(blk.text || ''))
+        .join('\n');
+    } else if (typeof data?.completion === 'string') {
+      reply = data.completion;
+    }
+  } else {
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      reply = parts.map((p) => String(p?.text || '')).join('');
+    }
+  }
+
+  return {
+    reply: String(reply || '').trim(),
+    model: data?.model || data?.modelVersion || cleanModel,
+    usage: data?.usage || data?.usageMetadata || null,
+  };
+}
+
+async function collectServerDiagnosticSnapshot({
+  targetMcpId = '',
+  includeOps = true,
+  includeLogs = true,
+  includeAudit = true,
+} = {}) {
+  const [runtimes, disk] = await Promise.all([
+    probeRuntimes(false).catch(() => ({ node: process.version })),
+    getDiskStats(config.deployRoot).catch(() => ({ diskTotalGb: 0, diskFreeGb: 0, diskUsedPct: 0 })),
+  ]);
+
+  let linuxOps = null;
+  if (includeOps && process.platform === 'linux') {
+    const [freeM, dfRoot] = await Promise.all([
+      execCommandText('free', ['-m'], 2500),
+      execCommandText('df', ['-h', '/'], 2500),
+    ]);
+    linuxOps = {
+      freeM: freeM || null,
+      dfRoot: dfRoot || null,
+    };
+  }
+
+  const totalMemMb = Math.round(os.totalmem() / 1048576);
+  const freeMemMb = Math.round(os.freemem() / 1048576);
+  const host = {
+    nodeId: config.nodeId,
+    hostname: os.hostname(),
+    agentVersion: AGENT_VERSION,
+    supervisor: detectSupervisor(),
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    uptimeSec: Math.round(os.uptime()),
+    agentUptimeSec: Math.floor((Date.now() - AGENT_START_MS) / 1000),
+    cpuCores: (os.cpus() || []).length,
+    loadAvg: (os.loadavg() || [0, 0, 0]).map((n) => Number(Number(n || 0).toFixed(2))),
+    totalMemMb,
+    freeMemMb,
+    usedMemMb: Math.max(0, totalMemMb - freeMemMb),
+    memUsagePct: getMemoryUsagePct(),
+    deployRoot: config.deployRoot,
+    disk,
+    runtimes,
+    ...(linuxOps ? { linuxOps } : {}),
+  };
+
+  const cleanTarget = String(targetMcpId || '').trim().toLowerCase();
+  const formatRedactedProcLogs = (proc, limit) => {
+    if (!proc || typeof proc.getLogs !== 'function') return [];
+    const list = proc.getLogs(limit) || [];
+    return list.slice(-limit).map((entry) => {
+      if (typeof entry === 'string') return redactSecretsInText(entry).slice(0, 500);
+      const ts = entry.ts || '';
+      const lvl = entry.level || 'INFO';
+      const src = entry.source || 'proc';
+      const msg = redactSecretsInText(String(entry.message || '')).slice(0, 500);
+      return `[${ts}] [${lvl}] [${src}] ${msg}`.trim();
+    });
+  };
+
+  const mcps = [];
+  let errorMcpsCount = 0;
+
+  for (const rec of instances.values()) {
+    const metrics = rec.proc
+      ? rec.proc.getMetrics()
+      : {
+          pid: null,
+          status: 'stopped',
+          uptimeSec: 0,
+          requests24h: 0,
+          p95LatencyMs: 0,
+          lastError: rec.lastError || null,
+        };
+    const tools = rec.proc && rec.proc.tools?.length > 0 ? rec.proc.tools : (rec.tools || []);
+    const rawErr = metrics.lastError ?? rec.lastError ?? '';
+    const isErrorState = metrics.status === 'error' || Boolean(rawErr);
+    if (isErrorState) errorMcpsCount += 1;
+
+    const isTarget =
+      Boolean(cleanTarget) &&
+      (String(rec.id).toLowerCase() === cleanTarget ||
+        String(rec.slug).toLowerCase() === cleanTarget ||
+        cleanTarget.endsWith(`-${String(rec.slug).toLowerCase()}`));
+
+    const item = {
+      id: rec.id,
+      slug: rec.slug,
+      name: rec.name,
+      status: metrics.status,
+      pid: metrics.pid,
+      uptimeSec: metrics.uptimeSec,
+      memoryMb: metrics.status === 'running' && metrics.pid ? readLinuxProcessRssMb(metrics.pid) : 0,
+      transport: rec.transport || 'stdio',
+      bridgeMode: rec.bridgeMode || 'auto-http',
+      exposedProtocol: computeExposedProtocol(rec.transport, rec.bridgeMode),
+      command: redactSecretsInText(rec.command || ''),
+      args: Array.isArray(rec.args) ? rec.args.map((a) => redactSecretsInText(String(a))) : [],
+      envKeys: Object.keys(rec.env || {}),
+      toolsCount: tools.length,
+      requests24h: metrics.requests24h || 0,
+      p95LatencyMs: metrics.p95LatencyMs || 0,
+      lastError: redactSecretsInText(rawErr),
+    };
+
+    if (includeLogs) {
+      if (isTarget) {
+        item.recentLogs = formatRedactedProcLogs(rec.proc, 40);
+      } else if (isErrorState) {
+        item.recentLogs = formatRedactedProcLogs(rec.proc, 20);
+      }
+    }
+
+    mcps.push(item);
+  }
+
+  const activeDeploys = [];
+  for (const prog of activeDeployProgress.values()) {
+    activeDeploys.push({
+      slug: prog.slug,
+      status: prog.status,
+      currentStepId: prog.currentStepId,
+      steps: (prog.steps || []).map((s) => ({
+        id: s.id,
+        label: s.label,
+        status: s.status,
+        durationMs: s.durationMs,
+        detail: redactSecretsInText(s.detail || ''),
+      })),
+      recentLines: (prog.logLines || []).slice(-25).map((l) => redactSecretsInText(l)),
+      error: redactSecretsInText(prog.error || ''),
+      updatedAt: prog.updatedAt,
+    });
+  }
+
+  const recentAudit = includeAudit
+    ? auditLog.slice(0, 20).map((ev) => ({
+        ts: ev.ts,
+        type: ev.type,
+        actor: ev.actor,
+        target: ev.target,
+        status: ev.status,
+        latencyMs: ev.latencyMs,
+        detail: redactSecretsInText(ev.detail || ''),
+      }))
+    : [];
+
+  return {
+    capturedAt: new Date().toISOString(),
+    host,
+    mcps,
+    errorMcpsCount,
+    ...(activeDeploys.length > 0 ? { activeDeploys } : {}),
+    ...(includeAudit ? { recentAudit } : {}),
+  };
+}
+
+function buildAiDiagnosticsSystemPrompt(snapshot, { mode = 'auto', targetMcpId = '', clientContext = null } = {}) {
+  const payloadForPrompt = {
+    mode: mode || 'auto',
+    targetMcpId: targetMcpId || null,
+    serverSnapshot: snapshot,
+    ...(clientContext ? { clientContext } : {}),
+  };
+
+  return [
+    '你是 MCP Relay Suite 资深 Linux SRE 运维架构师与 MCP (Model Context Protocol) 协议排障专家。',
+    '当前你直接连接在 MCP Relay 服务端控制平面上，已获取经过严格密钥脱敏的实时服务器遥测快照（包含宿主机 CPU/LoadAvg、RAM/Swap `free -m`、磁盘 `df -h /`、运行时版本、托管 MCP 进程状态、环境变量键名清单 `envKeys`、最近标准输出/错误日志与审计事件）。',
+    '',
+    '【诊断与输出规范】',
+    '1. 必须使用简体中文回答，结论精准、直击根因，严禁空泛套话。',
+    '2. 必须引用实时快照中的真实证据进行推理（例如：具体报错日志行、退出码、审计错误记录、内存/Swap 余量、磁盘占用百分比、缺失的运行时或环境变量键名、stdio 标准输出非 JSON 污染导致的握手超时等）。',
+    '3. 请严格按照以下 Markdown 三段式结构组织诊断报告（在多轮追问中可根据用户具体问题灵活聚焦，但首次或完整诊断必须包含以下三个三级标题）：',
+    '### 🎯 核心结论与根因',
+    '### 🛠️ 具体修复步骤与命令',
+    '### 🛡️ 预防与调优建议',
+    '4. 安全红线：快照中的敏感凭据已脱敏（仅展示 `envKeys` 键名或 `***REDACTED***`），请指导用户通过工作台「密钥保险箱 (Vault)」使用 `${VAULT.KEY_NAME}` 注入或轮换密钥，切勿要求用户在对话中粘贴明文密钥。',
+    '',
+    '【实时服务端诊断快照 (JSON)】',
+    '```json',
+    JSON.stringify(payloadForPrompt, null, 2),
+    '```',
+  ].join('\n');
+}
+
+async function handleAiTest(req, res, corsHeaders) {
+  const body = await readJsonBody(req, 128 * 1024);
+  const provider = body?.provider && typeof body.provider === 'object' ? body.provider : body;
+  if (!provider || typeof provider !== 'object') {
+    throw new HttpError(400, '请求体必须包含 provider 配置对象');
+  }
+
+  const startMs = Date.now();
+  const llmRes = await callUpstreamLlm({
+    protocol: provider.protocol || 'openai',
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
+    model: provider.model,
+    systemPrompt: 'You are a connectivity probe.',
+    messages: [{ role: 'user', content: 'Reply with: OK' }],
+    temperature: 0,
+    maxTokens: 32,
+    timeoutMs: 25_000,
+  });
+  const latencyMs = Math.max(1, Date.now() - startMs);
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      latencyMs,
+      model: llmRes.model,
+      replyPreview: String(llmRes.reply || 'OK').slice(0, 120),
+    },
+    corsHeaders
+  );
+}
+
+async function handleAiDiagnose(req, res, corsHeaders) {
+  const startMs = Date.now();
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  const provider = body?.provider && typeof body.provider === 'object' ? body.provider : null;
+  if (!provider) {
+    throw new HttpError(400, '请求体缺少有效的 provider 模型配置');
+  }
+
+  const mode = typeof body.mode === 'string' && body.mode.trim() ? body.mode.trim() : 'auto';
+  const targetMcpId = typeof body.targetMcpId === 'string' ? body.targetMcpId.trim() : '';
+  const includeOps = body.includeOps !== false;
+  const includeLogs = body.includeLogs !== false;
+  const includeAudit = body.includeAudit !== false;
+
+  const snapshot = await collectServerDiagnosticSnapshot({
+    targetMcpId,
+    includeOps,
+    includeLogs,
+    includeAudit,
+  });
+  const redactedClientContext = body.clientContext ? redactSecretsDeep(body.clientContext) : null;
+  const systemPrompt = buildAiDiagnosticsSystemPrompt(snapshot, {
+    mode,
+    targetMcpId,
+    clientContext: redactedClientContext,
+  });
+
+  const chatMessages = [];
+  if (Array.isArray(body.messages)) {
+    for (const m of body.messages) {
+      if (!m || typeof m !== 'object') continue;
+      const content = redactSecretsInText(String(m.content || '').trim());
+      if (!content) continue;
+      chatMessages.push({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content,
+      });
+    }
+  }
+  const cleanUserPrompt = redactSecretsInText(String(body.userPrompt || '').trim());
+  if (cleanUserPrompt) {
+    const last = chatMessages[chatMessages.length - 1];
+    if (!last || last.role !== 'user' || last.content !== cleanUserPrompt) {
+      chatMessages.push({ role: 'user', content: cleanUserPrompt });
+    }
+  }
+  if (chatMessages.length === 0) {
+    const autoPrompt =
+      targetMcpId
+        ? `请针对目标 MCP 实例 "${targetMcpId}" 执行深度故障根因诊断，并结合宿主机资源与近期日志给出具体修复步骤。`
+        : mode === 'ops' || mode === 'host'
+          ? '请对当前服务器节点的 CPU、内存/Swap、磁盘空间及运行时环境进行全面健康巡检与调优评估。'
+          : '请对当前服务器节点及所有已注册的 MCP 实例、异常日志与近期审计记录执行全量智能巡检与故障排障。';
+    chatMessages.push({ role: 'user', content: autoPrompt });
+  }
+
+  try {
+    const llmRes = await callUpstreamLlm({
+      protocol: provider.protocol || 'openai',
+      baseUrl: provider.baseUrl,
+      apiKey: provider.apiKey,
+      model: provider.model,
+      systemPrompt,
+      messages: chatMessages,
+      temperature: provider.temperature ?? 0.2,
+      maxTokens: provider.maxTokens ?? 4096,
+      timeoutMs: 110_000,
+    });
+    const latencyMs = Math.max(1, Date.now() - startMs);
+    const auditEventsCount = Array.isArray(snapshot.recentAudit) ? snapshot.recentAudit.length : 0;
+
+    recordAudit({
+      type: 'ai_diagnose',
+      actor: getRequestActor(req),
+      target: targetMcpId ? `mcp:${targetMcpId}` : `node:${config.nodeId}`,
+      status: 'ok',
+      latencyMs,
+      detail: `AI diagnosis via ${llmRes.model} (mode=${mode}, mcps=${instances.size}, errors=${snapshot.errorMcpsCount})`,
+    });
+
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        reply: llmRes.reply,
+        model: llmRes.model,
+        latencyMs,
+        usage: llmRes.usage,
+        snapshotMeta: {
+          nodeId: config.nodeId,
+          mcpsCount: instances.size,
+          errorMcpsCount: snapshot.errorMcpsCount,
+          auditEventsCount,
+          freeMemMb: snapshot.host?.freeMemMb ?? null,
+          totalMemMb: snapshot.host?.totalMemMb ?? null,
+        },
+      },
+      corsHeaders
+    );
+  } catch (err) {
+    recordAudit({
+      type: 'ai_diagnose',
+      actor: getRequestActor(req),
+      target: targetMcpId ? `mcp:${targetMcpId}` : `node:${config.nodeId}`,
+      status: 'error',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: redactSecretsInText(err.message || 'AI diagnosis failed'),
+    });
+    throw err;
+  }
+}
+
+/* ============================================================================
  * 9. HTTP Router & Server Lifecycle
  * ========================================================================== */
 
@@ -4644,6 +5468,14 @@ async function routeRequest(req, res) {
     await handleTestAlertWebhook(req, res, corsHeaders);
     return;
   }
+  if (pathname === '/api/ai/test' && req.method === 'POST') {
+    await handleAiTest(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/ai/diagnose' && req.method === 'POST') {
+    await handleAiDiagnose(req, res, corsHeaders);
+    return;
+  }
   if (pathname === '/api/workbench/state' && req.method === 'GET') {
     await handleGetWorkbenchState(req, res, corsHeaders);
     return;
@@ -4683,6 +5515,11 @@ async function routeRequest(req, res) {
   }
   if (pathname === '/api/mcps/deploy' && req.method === 'POST') {
     await handleDeployMcp(req, res, corsHeaders);
+    return;
+  }
+  const deployProgMatch = pathname.match(/^\/api\/mcps\/deploy-progress\/([^/]+)$/);
+  if (deployProgMatch && req.method === 'GET') {
+    await handleGetDeployProgress(req, res, decodeURIComponent(deployProgMatch[1]), corsHeaders);
     return;
   }
 

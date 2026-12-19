@@ -308,6 +308,11 @@
       memoryMb: raw.memoryMb !== undefined ? Number(raw.memoryMb) : 0,
       uptimeSec: raw.uptimeSec !== undefined ? Number(raw.uptimeSec) : 0,
       requests24h: raw.requests24h !== undefined ? Number(raw.requests24h) : 0,
+      totalToolCalls: raw.totalToolCalls !== undefined ? Number(raw.totalToolCalls) : ((existing && existing.totalToolCalls) || 0),
+      lastCallAt: raw.lastCallAt !== undefined ? raw.lastCallAt : ((existing && existing.lastCallAt) || null),
+      lastToolName: raw.lastToolName !== undefined ? String(raw.lastToolName || '') : ((existing && existing.lastToolName) || ''),
+      lastCallLatencyMs: raw.lastCallLatencyMs !== undefined ? Number(raw.lastCallLatencyMs) : ((existing && existing.lastCallLatencyMs) || 0),
+      lastCallStatus: raw.lastCallStatus !== undefined ? String(raw.lastCallStatus || 'ok') : ((existing && existing.lastCallStatus) || 'ok'),
       p95LatencyMs: raw.p95LatencyMs !== undefined ? Number(raw.p95LatencyMs) : 0,
       sparkline: Array.isArray(raw.sparkline) && raw.sparkline.length
         ? raw.sparkline
@@ -593,9 +598,10 @@
       return runMockBootstrap(server, bootMethod, notifyStep);
     },
 
-    syncServerMcps: function (serverInput) {
+    syncServerMcps: function (serverInput, opts) {
       var server = resolveServer(serverInput);
       var st = getStore();
+      var silent = Boolean(opts && opts.silent);
       if (!server) return Promise.resolve({ ok: false, instances: [] });
 
       if (!isLiveMode()) {
@@ -610,30 +616,47 @@
         var currentMcps = st ? st.getState().mcps : [];
         var synced = [];
         var seenIds = {};
+        var structuralChange = false;
+        var prevSkip = Boolean(global.__mcpRelaySkipNextCloudAutoPush);
 
-        rawInstances.forEach(function (raw) {
-          var existing = currentMcps.find(function (m) {
-            return m.serverId === server.id && (m.remoteId === raw.id || m.slug === raw.slug || m.id === raw.id);
-          });
-          var normalized = normalizeLiveMcp(server, raw, existing);
-          seenIds[normalized.id] = true;
-          if (existing && st) {
-            st.updateMcp(existing.id, normalized);
-          } else if (st) {
-            st.addMcp(normalized);
+        try {
+          if (silent) {
+            global.__mcpRelaySkipNextCloudAutoPush = true;
           }
-          synced.push(normalized);
-        });
-
-        if (st) {
-          currentMcps.forEach(function (m) {
-            if (m.serverId === server.id && !seenIds[m.id]) {
-              st.deleteMcp(m.id);
+          rawInstances.forEach(function (raw) {
+            var existing = currentMcps.find(function (m) {
+              return m.serverId === server.id && (m.remoteId === raw.id || m.slug === raw.slug || m.id === raw.id);
+            });
+            var normalized = normalizeLiveMcp(server, raw, existing);
+            seenIds[normalized.id] = true;
+            if (existing && st) {
+              st.updateMcp(existing.id, normalized);
+            } else if (st) {
+              structuralChange = true;
+              global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
+              st.addMcp(normalized);
+              if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
             }
+            synced.push(normalized);
           });
+
+          if (st) {
+            currentMcps.forEach(function (m) {
+              if (m.serverId === server.id && !seenIds[m.id]) {
+                structuralChange = true;
+                global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
+                st.deleteMcp(m.id);
+                if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
+              }
+            });
+          }
+        } finally {
+          global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
         }
 
-        logConsole('INFO', server.name, 'sync', '已从远端 Agent 同步 ' + synced.length + ' 个 MCP 实例', 'logs');
+        if (!silent || structuralChange) {
+          logConsole('INFO', server.name, 'sync', '已从远端 Agent 同步 ' + synced.length + ' 个 MCP 实例', 'logs');
+        }
         return { ok: true, instances: synced };
       });
     },
@@ -1903,6 +1926,21 @@
 
   function runLiveDeploy(server, payload, meta, notifyStep) {
     var st = getStore();
+    var deployBody = null;
+    var pollTimer = null;
+    var pollInFlight = false;
+    var deployFinished = false;
+    var lastLoggedLine = '';
+    var lastActiveStepId = 'extract';
+
+    function stopDeployPolling() {
+      deployFinished = true;
+      if (pollTimer) {
+        global.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
     notifyStep({ id: 'validate', label: '打包与安全校验', status: 'done', detail: meta.sourceLabel, progress: 15 });
 
     var rawEnv = payload.env && typeof payload.env === 'object' ? Object.assign({}, payload.env) : {};
@@ -1979,7 +2017,7 @@
           label: '服务端解包与安装初始化中',
           status: 'running',
           detail: '流式上传已完成 -> 正在解压并配置 ' + resolvedRemoteArchivePath,
-          progress: 85
+          progress: 65
         });
       }
 
@@ -2004,8 +2042,61 @@
         installCmd: payload.installCmd || '',
         autoRestart: payload.autoRestart !== undefined ? Boolean(payload.autoRestart) : true
       };
+      deployBody = body;
 
       logConsole('INFO', server.name, 'deploy', '正在通过 Live Agent 部署 ' + meta.cleanName + ' ...', 'logs');
+
+      pollTimer = global.setInterval(function () {
+        if (deployFinished || pollInFlight) return;
+        pollInFlight = true;
+        liveFetch(server, '/api/mcps/deploy-progress/' + encodeURIComponent(meta.slug), {
+          method: 'GET',
+          timeoutMs: 4000
+        }).then(
+          function (pollRes) {
+            pollInFlight = false;
+            if (deployFinished) return;
+            var prog = pollRes && pollRes.data && pollRes.data.progress;
+            if (!prog) return;
+            if (Array.isArray(prog.steps)) {
+              prog.steps.forEach(function (step) {
+                if (!step) return;
+                if (step.status === 'running' || step.status === 'done' || step.status === 'error') {
+                  if (step.status === 'running' || step.status === 'error') {
+                    lastActiveStepId = step.id || lastActiveStepId;
+                  }
+                  var pct = step.status === 'done'
+                    ? 100
+                    : (step.id === 'extract' ? 65 : step.id === 'install' ? 78 : step.id === 'start' ? 88 : 94);
+                  notifyStep({
+                    id: step.id,
+                    label: step.label,
+                    status: step.status,
+                    detail: step.detail || '',
+                    durationMs: step.durationMs,
+                    progress: pct
+                  });
+                  if (st && step.status === 'running') {
+                    st.upsertTransfer({
+                      id: meta.txId,
+                      progress: pct,
+                      speed: step.id === 'extract' ? 'Extracting...' : (step.id === 'install' ? 'Installing...' : (step.id === 'start' ? 'Starting...' : 'Handshake...')),
+                      status: 'uploading'
+                    });
+                  }
+                }
+              });
+            }
+            if (prog.latestLine && prog.latestLine !== lastLoggedLine) {
+              lastLoggedLine = prog.latestLine;
+              logConsole('INFO', server.name, 'deploy', '[' + meta.slug + '] ' + prog.latestLine, 'logs');
+            }
+          },
+          function () {
+            pollInFlight = false;
+          }
+        );
+      }, 1000);
 
       return liveFetch(server, '/api/mcps/deploy', {
         method: 'POST',
@@ -2014,6 +2105,7 @@
       });
     }).then(
       function (res) {
+        stopDeployPolling();
         var data = res.data || {};
         var steps = Array.isArray(data.steps) ? data.steps : [];
         steps.forEach(function (step) {
@@ -2022,7 +2114,7 @@
         var existing = st ? st.getState().mcps.find(function (m) {
           return m.serverId === server.id && (m.slug === meta.slug || (data.instance && m.remoteId === data.instance.id));
         }) : null;
-        var normalized = normalizeLiveMcp(server, data.instance || body, existing);
+        var normalized = normalizeLiveMcp(server, data.instance || deployBody || {}, existing);
         // Preserve ${VAULT.*} reference syntax in local workbench state for Vault dependency tracking
         if (rawEnv && Object.keys(rawEnv).length > 0) {
           normalized.env = Object.assign({}, normalized.env || {}, rawEnv);
@@ -2035,7 +2127,14 @@
         return { ok: true, instance: saved, steps: steps };
       },
       function (err) {
-        notifyStep({ id: 'extract', label: '远端部署失败', status: 'fail', detail: err.message });
+        stopDeployPolling();
+        if (err && err.data && Array.isArray(err.data.steps) && err.data.steps.length > 0) {
+          err.data.steps.forEach(function (step) {
+            notifyStep(step);
+          });
+        } else {
+          notifyStep({ id: lastActiveStepId || 'extract', label: '远端部署失败', status: 'fail', detail: err.message });
+        }
         if (st) {
           st.upsertTransfer({ id: meta.txId, status: 'error', speed: 'Failed' });
         }
@@ -2543,10 +2642,11 @@
     });
   };
 
-  adapter.fetchAuditEvents = function (serverInput, limit) {
+  adapter.fetchAuditEvents = function (serverInput, limit, opts) {
     var server = resolveServer(serverInput);
     var st = getStore();
     var lim = Math.min(500, Math.max(10, Number(limit) || 200));
+    var silent = Boolean(opts && opts.silent);
 
     if (isLiveMode() && server) {
       return liveFetch(server, '/api/audit?limit=' + lim, { method: 'GET', timeoutMs: 10000 }).then(function (res) {
@@ -2555,8 +2655,14 @@
           return Object.assign({}, ev, { serverId: ev.serverId || server.id, serverName: ev.serverName || server.name });
         });
         if (st && typeof st.setAuditEvents === 'function') {
-          var existing = (st.getState().auditEvents || []).filter(function (e) { return e.serverId !== server.id; });
-          st.setAuditEvents(normalized.concat(existing));
+          var prevSkip = Boolean(global.__mcpRelaySkipNextCloudAutoPush);
+          try {
+            if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
+            var existing = (st.getState().auditEvents || []).filter(function (e) { return e.serverId !== server.id; });
+            st.setAuditEvents(normalized.concat(existing));
+          } finally {
+            global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
+          }
         }
         return { ok: true, events: normalized };
       });
@@ -2810,6 +2916,201 @@
         throw err;
       }
     );
+  };
+
+  /* ---- Server-Proxied Multi-Provider AI Diagnostics APIs ---- */
+
+  function resolveProviderApiKey(provider) {
+    var rawKey = (provider && typeof provider.apiKey === 'string') ? provider.apiKey.trim() : '';
+    if (!rawKey) return '';
+    var st = getStore();
+    if (st && typeof st.resolveVaultReferences === 'function') {
+      var resolvedObj = st.resolveVaultReferences({ k: rawKey });
+      if (resolvedObj && typeof resolvedObj.k === 'string') {
+        return resolvedObj.k;
+      }
+    }
+    return rawKey;
+  }
+
+  function resolveAiTargetServer(serverInput) {
+    var srv = resolveServer(serverInput);
+    if (srv) return srv;
+    var st = getStore();
+    if (!st) return null;
+    var state = st.getState();
+    if (state && state.activeServerId) {
+      srv = st.getServerById(state.activeServerId);
+      if (srv) return srv;
+    }
+    return (state && Array.isArray(state.servers) && state.servers[0]) || null;
+  }
+
+  adapter.testAiProvider = function (serverInput, providerCfg) {
+    var server = resolveAiTargetServer(serverInput);
+    var cfg = providerCfg && typeof providerCfg === 'object' ? providerCfg : {};
+    var resolvedProvider = Object.assign({}, cfg, {
+      protocol: String(cfg.protocol || 'openai').trim().toLowerCase() || 'openai',
+      baseUrl: String(cfg.baseUrl || '').trim(),
+      model: String(cfg.model || '').trim(),
+      apiKey: resolveProviderApiKey(cfg)
+    });
+
+    if (!resolvedProvider.baseUrl || !/^https?:\/\//i.test(resolvedProvider.baseUrl)) {
+      return Promise.reject(new Error('AI Base URL 必须以 http:// 或 https:// 开头'));
+    }
+    if (!resolvedProvider.model) {
+      return Promise.reject(new Error('AI 模型名称 (Model) 不能为空'));
+    }
+    var isLocalOllama = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(resolvedProvider.baseUrl);
+    if (!resolvedProvider.apiKey && !isLocalOllama) {
+      return Promise.reject(new Error('API Key 不能为空（可填写明文密钥或 ${VAULT.*} 引用）'));
+    }
+
+    if (!isLiveMode()) {
+      return sleep(320).then(function () {
+        logConsole('SUCCESS', (server && server.name) || 'mock', 'ai-doctor', '[Mock] AI 模型连通性测试通过: ' + resolvedProvider.model + ' (320ms)', 'diagnostics');
+        return {
+          ok: true,
+          latencyMs: 320,
+          model: cfg.model || resolvedProvider.model,
+          replyPreview: 'OK (Mock Mode)'
+        };
+      });
+    }
+
+    if (!server) {
+      return Promise.reject(new Error('请先选择有效的目标服务器节点'));
+    }
+
+    return liveFetch(server, '/api/ai/test', {
+      method: 'POST',
+      body: { provider: resolvedProvider },
+      timeoutMs: 30000
+    }).then(function (res) {
+      var d = res.data || {};
+      var latencyMs = d.latencyMs !== undefined ? d.latencyMs : res.elapsed;
+      logConsole('SUCCESS', server.name, 'ai-doctor', 'AI 模型连通性探测通过: ' + (d.model || resolvedProvider.model) + ' (' + latencyMs + 'ms)', 'diagnostics');
+      return {
+        ok: true,
+        latencyMs: latencyMs,
+        model: d.model || resolvedProvider.model,
+        replyPreview: d.replyPreview || 'OK'
+      };
+    });
+  };
+
+  adapter.runAiDiagnosis = function (serverInput, payload) {
+    var server = resolveAiTargetServer(serverInput);
+    var st = getStore();
+    var reqPayload = payload && typeof payload === 'object' ? Object.assign({}, payload) : {};
+    var rawProvider = reqPayload.provider && typeof reqPayload.provider === 'object' ? reqPayload.provider : {};
+    var resolvedProvider = Object.assign({}, rawProvider, {
+      protocol: String(rawProvider.protocol || 'openai').trim().toLowerCase() || 'openai',
+      baseUrl: String(rawProvider.baseUrl || '').trim(),
+      model: String(rawProvider.model || '').trim(),
+      apiKey: resolveProviderApiKey(rawProvider)
+    });
+
+    if (!resolvedProvider.baseUrl || !/^https?:\/\//i.test(resolvedProvider.baseUrl)) {
+      return Promise.reject(new Error('请先配置有效的 AI Base URL (http:// 或 https://)'));
+    }
+    if (!resolvedProvider.model) {
+      return Promise.reject(new Error('请先配置有效的 AI 模型名称 (Model)'));
+    }
+    var isLocalOllama = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(resolvedProvider.baseUrl);
+    if (!resolvedProvider.apiKey && !isLocalOllama) {
+      return Promise.reject(new Error('请先配置 AI API Key 或绑定密钥保险箱 ${VAULT.*}'));
+    }
+
+    if (isLiveMode()) {
+      if (!server) {
+        return Promise.reject(new Error('请先选择有效的目标服务器节点'));
+      }
+      var liveBody = Object.assign({}, reqPayload, {
+        provider: resolvedProvider,
+        targetMcpId: reqPayload.targetMcpId ? getRemoteMcpId(reqPayload.targetMcpId) : ''
+      });
+      logConsole('INFO', server.name, 'ai-doctor', '正在采集服务端脱敏快照并调用 ' + resolvedProvider.model + ' 执行智能诊断...', 'diagnostics');
+      return liveFetch(server, '/api/ai/diagnose', {
+        method: 'POST',
+        body: liveBody,
+        timeoutMs: 120000
+      }).then(function (res) {
+        var d = res.data || {};
+        var latencyMs = d.latencyMs !== undefined ? d.latencyMs : res.elapsed;
+        logConsole('SUCCESS', server.name, 'ai-doctor', 'AI 智能诊断完成 (' + (d.model || resolvedProvider.model) + ', ' + latencyMs + 'ms)', 'diagnostics');
+        return {
+          ok: true,
+          reply: d.reply || '',
+          model: d.model || resolvedProvider.model,
+          latencyMs: latencyMs,
+          usage: d.usage || null,
+          snapshotMeta: d.snapshotMeta || null
+        };
+      });
+    }
+
+    // Mock Sandbox Mode: build structured SRE & MCP diagnostic Markdown report from live Mock store
+    return sleep(580).then(function () {
+      var allMcps = (st && st.getState().mcps) || [];
+      var hostedMcps = server ? allMcps.filter(function (m) { return m.serverId === server.id; }) : allMcps;
+      var targetMcp = reqPayload.targetMcpId ? findStoredMcp(reqPayload.targetMcpId) : null;
+      var errMcps = hostedMcps.filter(function (m) { return m.status === 'error' || m.lastError; });
+      var stoppedMcps = hostedMcps.filter(function (m) { return m.status === 'stopped'; });
+      var audits = (st && st.getState().auditEvents) || [];
+      var nodeName = (server && server.name) || 'mock-node';
+      var focusMcp = targetMcp || errMcps[0] || stoppedMcps[0] || hostedMcps[0] || null;
+      var userQ = String(reqPayload.userPrompt || '').trim();
+
+      var reportLines = [
+        '### 🎯 核心结论与根因',
+        userQ ? ('- **针对您的问题**：「' + userQ + '」') : ('- **节点全量巡检对象**：`' + nodeName + '`（Mock 沙盒仿真诊断）'),
+        '- **宿主机资源基线**：CPU 4 核 (`LoadAvg: 0.42, 0.51, 0.48`)，内存 `2840 MB / 8192 MB (可用 4960 MB)`，Swap 零抖动，根分区 `/` 可用 `64.2 GB`，运行时 `Node v22.11.0 · Python 3.12.3 · uv 0.5.14` 均健康在线。',
+        focusMcp
+          ? ('- **重点 MCP 实例状态 (`' + focusMcp.slug + '`)**：当前状态为 **`' + focusMcp.status + '`**，暴露协议 `' + (focusMcp.exposedProtocol || 'stdio->HTTP') + '`，已发现 `' + (focusMcp.toolsCount || 0) + '` 个工具，环境变量键名 `[' + (Object.keys(focusMcp.env || {}).join(', ') || '无') + ']`（敏感值已由服务端自动脱敏）。' + (focusMcp.lastError ? ('检测到最近错误：`' + focusMcp.lastError + '`。') : '最近健康探针与 JSON-RPC 握手延迟稳定在 `' + (focusMcp.p95LatencyMs || 24) + 'ms`。'))
+          : ('- **托管 MCP 概览**：当前节点共注册 `' + hostedMcps.length + '` 个 MCP 实例，其中异常实例 `' + errMcps.length + '` 个。'),
+        '',
+        '### 🛠️ 具体修复步骤与命令',
+        focusMcp && (focusMcp.status !== 'running' || focusMcp.lastError)
+          ? ('1. **检查环境变量与保险箱引用**：确认 `' + focusMcp.slug + '` 所需的 `[' + (Object.keys(focusMcp.env || {}).join(', ') || 'API_KEY') + ']` 已在「密钥保险箱 (Vault)」中配置有效值，并在卡片操作栏执行**热更新环境变量并重启**。\n2. **排查 stdio 标准输出纯净度**：确保启动命令 `' + (focusMcp.command || 'node') + ' ' + ((focusMcp.args || []).join(' ')) + '` 不会向 `stdout` 打印非 JSON-RPC 调试横幅（所有业务日志应写往 `stderr`）。\n3. **执行实时能力重探测**：在工作台点击 `' + focusMcp.name + '` 的「探测 / Inspect」触发 `initialize` 与 `tools/list` 握手验证。')
+          : ('1. **连通性与协议桥接验证**：可在「在线调试台 (Playground)」选择 `' + ((focusMcp && focusMcp.name) || '目标 MCP') + '` 执行一次低开销只读 Tool 调用，核验端到端 JSON-RPC 延迟。\n2. **宿主机快速巡检命令**：可在「节点运维 (Node Ops)」一键执行预设白名单命令 `free -m`、`df -h` 与 `ss-ports` 二次确认端口监听状态。'),
+        '',
+        '### 🛡️ 预防与调优建议',
+        '- **凭据零明文治理**：统一采用 `${VAULT.SECRET_NAME}` 占位符绑定第三方 API Key / 数据库连接串，利用工作台一键轮换避免明文落盘。',
+        '- **守护自愈与告警联动**：保持核心 MCP 实例 `autoRestart: true`，并在「告警通知」模块配置飞书 / 钉钉 / Webhook 通道与 Cron 定时健康巡检任务。'
+      ];
+
+      if (st && typeof st.appendAuditEvent === 'function') {
+        st.appendAuditEvent({
+          serverId: (server && server.id) || '',
+          serverName: nodeName,
+          type: 'ai_diagnose',
+          actor: 'workbench-ai-doctor',
+          target: focusMcp ? ('mcp:' + focusMcp.slug) : ('node:' + nodeName),
+          status: 'ok',
+          latencyMs: 580,
+          detail: '[Mock] AI 智能诊断完成 (' + resolvedProvider.model + ')'
+        });
+      }
+      logConsole('SUCCESS', nodeName, 'ai-doctor', '[Mock] AI 智能诊断报告已生成 (' + resolvedProvider.model + ')', 'diagnostics');
+
+      return {
+        ok: true,
+        reply: reportLines.join('\n'),
+        model: resolvedProvider.model,
+        latencyMs: 580,
+        usage: { prompt_tokens: 860, completion_tokens: 420, total_tokens: 1280 },
+        snapshotMeta: {
+          nodeId: nodeName,
+          mcpsCount: hostedMcps.length,
+          errorMcpsCount: errMcps.length,
+          auditEventsCount: Math.min(20, audits.length),
+          freeMemMb: 4960,
+          totalMemMb: 8192
+        }
+      };
+    });
   };
 
   global.MCPRelay.adapter = adapter;

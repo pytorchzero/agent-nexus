@@ -126,7 +126,13 @@
     build: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.2-2.2 2.4-2.4z"/>',
     security: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6L12 3z"/>',
     webhook: '<circle cx="12" cy="6" r="2.2"/><circle cx="6.5" cy="16.5" r="2.2"/><circle cx="17.5" cy="16.5" r="2.2"/><path d="M10.7 7.8L7.6 14.5M13.3 7.8l3.1 6.7M8.7 16.5h6.6"/>',
-    insights: '<path d="M3 18l5-6 4 3 7-9"/><circle cx="19" cy="6" r="1.5" fill="currentColor" stroke="none"/>'
+    insights: '<path d="M3 18l5-6 4 3 7-9"/><circle cx="19" cy="6" r="1.5" fill="currentColor" stroke="none"/>',
+    psychology: '<path d="M9.5 3A6.5 6.5 0 0 0 3 9.5c0 2.3 1.2 4.3 3 5.5V19a2 2 0 0 0 2 2h5v-3h2.5a2.5 2.5 0 0 0 2.5-2.5V13l2-1.5-2-2V9A6 6 0 0 0 12 3H9.5z"/><circle cx="9.5" cy="9.5" r="1.4"/><path d="M9.5 11v2.5M12 8.5l-1.3 1M13 11.5h-2"/>',
+    smart_toy: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 3h6M2 12h2M20 12h2"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><path d="M9 16h6"/>',
+    chat: '<path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V5z"/><path d="M8 8.5h8M8 12.5h5"/>',
+    bug_report: '<rect x="7" y="7" width="10" height="11" rx="5"/><path d="M9.5 7V5.5a2.5 2.5 0 0 1 5 0V7M4 9l3 1.5M20 9l-3 1.5M3.5 13h3.5M17 13h3.5M4 17l3-1.5M20 17l-3-1.5"/>',
+    edit: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/>',
+    health_and_safety: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M12 8.5v6M9 11.5h6"/>'
   };
 
   var FALLBACK_PATH = '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="2.5"/>';

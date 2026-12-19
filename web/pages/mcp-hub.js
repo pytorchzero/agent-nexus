@@ -324,6 +324,10 @@
       viewMode: 'cards'
     },
     syncing: false,
+    autoRefresh: true,
+    autoRefreshSec: 5,
+    autoRefreshTimer: null,
+    lastAutoSyncAt: '',
     busyMcps: {},
     activeDrawer: null,
     lastServerSelectSig: '',
@@ -1792,7 +1796,11 @@
       '            <option value="stopped">已停止</option>' +
       '            <option value="degraded">告警</option>' +
       '          </select>' +
-      '          <button type="button" class="mh-btn mh-btn-toolbar" data-action="sync-remote" title="从远端 Agent 拉取最新 MCP 实例列表">' +
+      '          <button type="button" class="mh-btn mh-btn-toolbar" data-action="toggle-auto-refresh" title="每 5 秒自动从服务端同步 MCP 调用次数、P95 延迟、内存与实时日志">' +
+      '            <span class="mh-ws-dot is-emerald" data-role="auto-refresh-dot"></span>' +
+      '            <span data-role="auto-refresh-label">自动刷新 5s</span>' +
+      '          </button>' +
+      '          <button type="button" class="mh-btn mh-btn-toolbar" data-action="sync-remote" title="立即从远端 Agent 拉取最新 MCP 实例与调用指标">' +
       '            <span class="material-symbols-outlined" data-role="sync-icon" style="font-size:15px;">sync</span>' +
       '            <span>同步</span>' +
       '          </button>' +
@@ -2532,7 +2540,13 @@
       '</div>' +
       batchHtml +
       (pipe.status === 'error' && pipe.errorMessage
-        ? '<div class="mh-banner is-rose" style="padding:9px 12px;font-size:12px;"><span>' + esc(pipe.errorMessage) + '</span></div>'
+        ? '<div class="mh-banner is-rose" style="padding:9px 12px;font-size:12px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">' +
+          '  <span style="flex:1;min-width:0;word-break:break-word;">' + esc(pipe.errorMessage) + '</span>' +
+          '  <button type="button" class="mh-btn mh-btn-sm" data-action="goto-ai-doctor" style="flex-shrink:0;padding:4px 9px;font-size:11.5px;background:var(--bg-card);color:var(--rose);border-color:var(--rose-border);">' +
+          '    <span class="material-symbols-outlined" style="font-size:14px;">psychology</span>' +
+          '    <span>AI 诊断</span>' +
+          '  </button>' +
+          '</div>'
         : '') +
       '<div class="mh-pipeline-list">' + stepsHtml + '</div>' +
       '<div class="mh-pipeline-foot">' +
@@ -2600,10 +2614,22 @@
       statusSelectEl.value = pageState.filters.status;
     }
 
-    // 4. Sync icon spin state
+    // 4. Sync icon spin state & auto-refresh toggle pill
     var syncIcon = container.querySelector('[data-role="sync-icon"]');
     if (syncIcon) {
       syncIcon.classList.toggle('mh-spin', !!pageState.syncing);
+    }
+    var autoDot = container.querySelector('[data-role="auto-refresh-dot"]');
+    var autoLabel = container.querySelector('[data-role="auto-refresh-label"]');
+    var autoBtn = container.querySelector('[data-action="toggle-auto-refresh"]');
+    if (autoDot && autoLabel) {
+      var isLive = !!(state.settings && state.settings.connectionMode === 'live');
+      var activeAuto = !!(pageState.autoRefresh && isLive);
+      autoDot.className = 'mh-ws-dot ' + (activeAuto ? 'is-emerald' : 'is-muted');
+      autoLabel.textContent = activeAuto ? ('自动刷新 ' + pageState.autoRefreshSec + 's') : (isLive ? '自动刷新已暂停' : '自动刷新 (Live)');
+      if (autoBtn) {
+        autoBtn.style.borderColor = activeAuto ? 'var(--emerald-border, rgba(16,185,129,0.35))' : '';
+      }
     }
 
     // 5. View switcher (cards / table)
@@ -2783,15 +2809,22 @@
           '    <div class="mh-caps-group">' +
           '      <span>Tools <strong>' + toolsCnt + '</strong></span>' +
           '      <span class="mh-sep">·</span>' +
-          '      <span>Resources <strong>' + resCnt + '</strong></span>' +
+          '      <span>24h 调用 <strong>' + esc(formatCompactNumber(Number(mcp.requests24h) || 0)) + '</strong></span>' +
+          (mcp.p95LatencyMs > 0 ? '<span class="mh-sep">·</span><span>P95 <strong>' + Math.round(mcp.p95LatencyMs) + 'ms</strong></span>' : '') +
           '    </div>' +
           '    <span class="mh-mcp-proto">' + esc(protoLabel) + '</span>' +
           '  </div>' +
+          (mcp.lastToolName && mcp.lastCallAt
+            ? '  <div class="mh-mono" style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:var(--bg-inset);">' +
+              '    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="最近调用工具: ' + esc(mcp.lastToolName) + '">⚡ 最近: <strong style="color:var(--text-secondary);font-weight:600;">' + esc(mcp.lastToolName) + '</strong>' + (mcp.lastCallLatencyMs ? ' (' + Math.round(mcp.lastCallLatencyMs) + 'ms)' : '') + '</span>' +
+              '    <span style="flex-shrink:0;">' + esc(formatRelative(ctx, mcp.lastCallAt)) + '</span>' +
+              '  </div>'
+            : '') +
           '  <div class="mh-card-foot">' +
           '    <div class="mh-card-metrics">' +
           (mcp.status === 'stopped'
             ? '<span>已停止</span>'
-            : 'CPU <span>' + cpu.toFixed(1).replace(/\.0$/, '') + '%</span><span class="mh-sep">·</span>RAM <span>' + Math.round(ram) + 'MB</span>') +
+            : 'RAM <span>' + Math.round(ram) + 'MB</span><span class="mh-sep">·</span>运行 <span>' + esc(formatDuration(ctx, mcp.uptimeSec)) + '</span>') +
           '    </div>' +
           '    ' + renderCardActionButtons(mcp) +
           '  </div>' +
@@ -2842,8 +2875,8 @@
           '  </td>' +
           '  <td class="mh-mono" style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">' + toolsCnt + 'T · ' + resCnt + 'R · ' + prmCnt + 'P</td>' +
           '  <td class="mh-mono" style="font-size:12px;white-space:nowrap;">' +
-          '    <div style="color:var(--text-secondary);">' + cpu.toFixed(1).replace(/\.0$/, '') + '% · ' + Math.round(ram) + 'MB</div>' +
-          '    <div style="font-size:11px;color:var(--text-muted);">' + esc(uptimeText) + ' · P95 ' + esc(p95Text) + '</div>' +
+          '    <div style="color:var(--text-secondary);">调用 <strong>' + esc(formatCompactNumber(Number(mcp.requests24h) || 0)) + '</strong> · ' + Math.round(ram) + 'MB</div>' +
+          '    <div style="font-size:11px;color:var(--text-muted);">' + esc(uptimeText) + ' · P95 ' + esc(p95Text) + (mcp.lastToolName ? ' · ' + esc(mcp.lastToolName) : '') + '</div>' +
           '  </td>' +
           (showSparks ? '<td>' + renderSparklineSvg(ctx, mcp.sparkline, mcp.status === 'stopped' ? 'var(--text-muted)' : 'var(--accent)') + '</td>' : '') +
           '  <td style="text-align:right;">' + renderQuickActionButtons(mcp) + '</td>' +
@@ -3109,21 +3142,23 @@
    * 10. Runtime Controls, Sync & Redeploy Prefill
    * ========================================================================= */
 
-  function triggerSyncRemote(ctx) {
+  function triggerSyncRemote(ctx, silent) {
     if (pageState.syncing) return;
+    if (silent && pageState.pipeline && pageState.pipeline.status === 'running') return;
     var state = getStateSafe(ctx);
+    if (silent && (!state.settings || state.settings.connectionMode !== 'live')) return;
     var targets =
       pageState.filters.serverId !== 'all'
         ? [findServer(state, pageState.filters.serverId)].filter(Boolean)
         : state.servers.filter(function (s) { return s.agentState === 'ready'; });
 
     if (!targets.length) {
-      toast(ctx, '当前没有可同步的 Agent Ready 节点', 'warning');
+      if (!silent) toast(ctx, '当前没有可同步的 Agent Ready 节点', 'warning');
       return;
     }
 
     pageState.syncing = true;
-    if (pageState.mountedContainer) syncRuntimeToolbarControls(pageState.mountedContainer, state);
+    if (!silent && pageState.mountedContainer) syncRuntimeToolbarControls(pageState.mountedContainer, state);
 
     var syncedTotal = 0;
     var failedNodes = [];
@@ -3131,12 +3166,14 @@
     Promise.all(
       targets.map(function (srv) {
         return ctx.adapter
-          .syncServerMcps(srv)
+          .syncServerMcps(srv, { silent: !!silent })
           .then(function (res) {
             if (res && res.ok && Array.isArray(res.instances)) {
-              res.instances.forEach(function (inst) {
-                upsertInstanceInStore(ctx, srv, inst);
-              });
+              if (!silent) {
+                res.instances.forEach(function (inst) {
+                  upsertInstanceInStore(ctx, srv, inst);
+                });
+              }
               syncedTotal += res.instances.length;
             } else if (res && res.ok === false) {
               failedNodes.push(srv.name);
@@ -3148,16 +3185,22 @@
       })
     ).then(function () {
       pageState.syncing = false;
+      pageState.lastAutoSyncAt = new Date().toISOString();
       var latest = getStateSafe(ctx);
       if (pageState.mountedContainer) {
         renderWorkspaceStatus(pageState.mountedContainer, latest);
         renderKpiSlot(pageState.mountedContainer, latest);
         renderRuntimeMatrix(pageState.mountedContainer, latest, ctx);
       }
-      if (failedNodes.length) {
-        toast(ctx, '同步完成 (' + syncedTotal + ' 实例)，部分节点不可达: ' + failedNodes.join(', '), 'warning');
-      } else {
-        toast(ctx, '已同步 ' + targets.length + ' 个节点的远端 MCP 列表 (' + syncedTotal + ' 实例)', 'success');
+      if (silent && pageState.activeDrawer && pageState.activeDrawer.tab === 'logs' && !pageState.activeDrawer.loadingLogs) {
+        loadDrawerLogs(ctx, true);
+      }
+      if (!silent) {
+        if (failedNodes.length) {
+          toast(ctx, '同步完成 (' + syncedTotal + ' 实例)，部分节点不可达: ' + failedNodes.join(', '), 'warning');
+        } else {
+          toast(ctx, '已同步 ' + targets.length + ' 个节点的远端 MCP 列表 (' + syncedTotal + ' 实例)', 'success');
+        }
       }
     });
   }
@@ -3414,7 +3457,7 @@
     });
   }
 
-  function loadDrawerLogs(ctx) {
+  function loadDrawerLogs(ctx, silent) {
     var ds = pageState.activeDrawer;
     if (!ds) return;
     var state = getStateSafe(ctx);
@@ -3426,8 +3469,12 @@
       renderDrawerTabBody(ctx);
       return;
     }
-    ds.loadingLogs = true;
-    renderDrawerTabBody(ctx);
+    if (!silent) {
+      ds.loadingLogs = true;
+      renderDrawerTabBody(ctx);
+    } else {
+      ds.loadingLogs = true;
+    }
     ctx.adapter
       .fetchMcpLogs(srv, mcp.id)
       .then(function (res) {
@@ -3444,13 +3491,18 @@
             merged.push(entry);
           }
         });
+        var changed = merged.length !== ds.logs.length;
         ds.logs = merged;
-        renderDrawerTabBody(ctx);
+        if (!silent || changed) {
+          renderDrawerTabBody(ctx);
+        }
       })
       .catch(function (err) {
         ds.loadingLogs = false;
-        toast(ctx, '拉取实例日志失败: ' + (err && err.message ? err.message : err), 'warning');
-        renderDrawerTabBody(ctx);
+        if (!silent) {
+          toast(ctx, '拉取实例日志失败: ' + (err && err.message ? err.message : err), 'warning');
+          renderDrawerTabBody(ctx);
+        }
       });
   }
 
@@ -4217,8 +4269,19 @@
           if (ctx.ui && typeof ctx.ui.openConsole === 'function') ctx.ui.openConsole('transfers');
           return;
         }
+        if (act === 'toggle-auto-refresh') {
+          pageState.autoRefresh = !pageState.autoRefresh;
+          syncRuntimeToolbarControls(container, state);
+          if (pageState.autoRefresh) {
+            triggerSyncRemote(ctx, true);
+            toast(ctx, '已开启 MCP 调用与运行态每 ' + pageState.autoRefreshSec + 's 自动刷新', 'info');
+          } else {
+            toast(ctx, '已暂停自动刷新', 'info');
+          }
+          return;
+        }
         if (act === 'sync-remote') {
-          triggerSyncRemote(ctx);
+          triggerSyncRemote(ctx, false);
           return;
         }
         if (act === 'clear-filters') {
@@ -4230,6 +4293,15 @@
         }
         if (act === 'goto-servers') {
           if (typeof ctx.navigate === 'function') ctx.navigate('servers');
+          return;
+        }
+        if (act === 'goto-ai-doctor') {
+          if (typeof ctx.navigate === 'function') {
+            ctx.navigate('ai-doctor', {
+              mode: 'deploy',
+              errorMessage: (pageState.pipeline && pageState.pipeline.errorMessage) || ''
+            });
+          }
           return;
         }
       }
@@ -4628,6 +4700,26 @@
 
       var detachEvents = bindMainEvents(container, ctx);
 
+      // Immediate silent telemetry sync on mount + 5s auto-refresh polling when tab is visible
+      if (state.settings && state.settings.connectionMode === 'live') {
+        triggerSyncRemote(ctx, true);
+      }
+      if (pageState.autoRefreshTimer) {
+        window.clearInterval(pageState.autoRefreshTimer);
+      }
+      pageState.autoRefreshTimer = window.setInterval(function () {
+        if (!pageState.autoRefresh || !pageState.mountedContainer) return;
+        if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') return;
+        triggerSyncRemote(ctx, true);
+      }, (pageState.autoRefreshSec || 5) * 1000);
+
+      function onVisibilityChange() {
+        if (document.visibilityState === 'visible' && pageState.autoRefresh && pageState.mountedContainer) {
+          triggerSyncRemote(ctx, true);
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange);
+
       // Handle navigation route params smoothly after DOM paint
       if (routeParams.focusUpload || routeParams.inspectMcpId) {
         window.requestAnimationFrame(function () {
@@ -4644,6 +4736,11 @@
 
       return function cleanup() {
         detachEvents();
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        if (pageState.autoRefreshTimer) {
+          window.clearInterval(pageState.autoRefreshTimer);
+          pageState.autoRefreshTimer = null;
+        }
         if (pageState.mountedContainer === container) {
           pageState.mountedContainer = null;
           pageState.mountedCtx = null;

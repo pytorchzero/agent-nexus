@@ -831,7 +831,7 @@
 
   function toggleLightDarkTheme() {
     var st = getStore();
-    var current = st.getState().settings.themeVariant || 'obsidian';
+    var current = st.getState().settings.themeVariant || 'light';
     var next;
     if (current === 'light') {
       next = lastDarkTheme || 'obsidian';
@@ -1067,7 +1067,7 @@
     }
 
     // Theme Quick Toggle Button
-    var currentTheme = state.settings.themeVariant || 'obsidian';
+    var currentTheme = state.settings.themeVariant || 'light';
     if (currentTheme !== 'light') {
       lastDarkTheme = currentTheme;
     }
@@ -1350,7 +1350,7 @@
       group: '快捷操作',
       icon: state.settings.themeVariant === 'light' ? 'dark_mode' : 'light_mode',
       title: state.settings.themeVariant === 'light' ? '切换至深色工作台模式' : '切换至 Daylight 浅色模式',
-      subtitle: '当前主题: ' + (state.settings.themeVariant || 'obsidian'),
+      subtitle: '当前主题: ' + (state.settings.themeVariant || 'light'),
       shortcut: 'Theme',
       keywords: 'light dark theme mode 浅色 深色 主题 外观 日间 夜间',
       run: function () {

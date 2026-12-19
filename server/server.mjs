@@ -2756,8 +2756,8 @@ async function handleDeployMcp(req, res, corsHeaders) {
 
     // Step 5: Live MCP Initialize handshake + tools/resources/prompts discovery
     await runStep('handshake', 'MCP Initialize 握手与工具发现', async () => {
-      await record.proc.initialize(15_000);
-      const discovered = await record.proc.inspect(15_000);
+      await record.proc.initialize(45_000);
+      const discovered = await record.proc.inspect(30_000);
       record.tools = discovered.tools;
       record.resources = discovered.resources;
       record.prompts = discovered.prompts;

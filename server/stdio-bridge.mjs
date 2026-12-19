@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 export const AGENT_CLIENT_INFO = Object.freeze({
@@ -31,6 +32,25 @@ export function buildSafeEnv(extraEnv = {}) {
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined && v !== null) {
       merged[k] = String(v);
+    }
+  }
+  if (process.platform !== 'win32') {
+    if (!merged.HOME) {
+      try {
+        merged.HOME = os.homedir() || '/root';
+      } catch {
+        merged.HOME = '/root';
+      }
+    }
+    if (!merged.USER) {
+      try {
+        merged.USER = os.userInfo().username || 'root';
+      } catch {
+        merged.USER = 'root';
+      }
+    }
+    if (!merged.PATH) {
+      merged.PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
     }
   }
   if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {

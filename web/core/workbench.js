@@ -1,0 +1,1768 @@
+(function (global) {
+  'use strict';
+
+  global.MCPRelay = global.MCPRelay || {};
+
+  var GROUP_ORDER = { workspace: 0, extensions: 1, system: 2 };
+  var GROUP_LABELS = {
+    workspace: 'Workspace',
+    extensions: 'Extensions',
+    system: 'System'
+  };
+
+  var pagesMap = {};
+  var booted = false;
+  var activePageId = null;
+  var activeCleanup = null;
+  var activeRouteParams = {};
+  var suppressHashChange = false;
+  var healthPollTimer = null;
+
+  // Shell DOM references
+  var els = {
+    app: null,
+    sidebar: null,
+    brandSub: null,
+    collapseBtn: null,
+    nav: null,
+    clusterPill: null,
+    breadcrumbCurrent: null,
+    serverSwitcher: null,
+    serverTrigger: null,
+    serverMenu: null,
+    cmdTrigger: null,
+    modePill: null,
+    headerActions: null,
+    consoleTopBtn: null,
+    canvas: null,
+    pageContainer: null,
+    consoleRoot: null,
+    consoleTabs: null,
+    consoleModeTag: null,
+    consoleClearBtn: null,
+    consoleToggleBtn: null,
+    consoleBody: null,
+    drawerBackdrop: null,
+    drawerEl: null,
+    modalBackdrop: null,
+    modalEl: null,
+    paletteBackdrop: null,
+    paletteInput: null,
+    paletteResults: null,
+    toastStack: null
+  };
+
+  // Overlay state
+  var drawerCleanup = null;
+  var modalCleanup = null;
+  var paletteOpen = false;
+  var paletteItems = [];
+  var paletteSelectedIdx = 0;
+
+  function getStore() {
+    return global.MCPRelay.store;
+  }
+
+  function getAdapter() {
+    return global.MCPRelay.adapter;
+  }
+
+  /* ==========================================================================
+     Shared UI Helpers (window.MCPRelay.ui)
+     ========================================================================== */
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function ensureOverlayRoots() {
+    if (!global.document || !global.document.body) return;
+    if (!els.drawerBackdrop) {
+      var drawerBd = document.createElement('div');
+      drawerBd.className = 'wb-drawer-backdrop';
+      drawerBd.setAttribute('aria-hidden', 'true');
+      drawerBd.innerHTML = '<aside class="wb-drawer" role="dialog" aria-modal="true"></aside>';
+      drawerBd.addEventListener('click', function (e) {
+        if (e.target === drawerBd) closeDrawer();
+      });
+      document.body.appendChild(drawerBd);
+      els.drawerBackdrop = drawerBd;
+      els.drawerEl = drawerBd.querySelector('.wb-drawer');
+    }
+
+    if (!els.modalBackdrop) {
+      var modalBd = document.createElement('div');
+      modalBd.className = 'wb-modal-backdrop';
+      modalBd.setAttribute('aria-hidden', 'true');
+      modalBd.innerHTML = '<div class="wb-modal" role="dialog" aria-modal="true"></div>';
+      modalBd.addEventListener('click', function (e) {
+        if (e.target === modalBd) closeModal();
+      });
+      document.body.appendChild(modalBd);
+      els.modalBackdrop = modalBd;
+      els.modalEl = modalBd.querySelector('.wb-modal');
+    }
+
+    if (!els.paletteBackdrop) {
+      var palBd = document.createElement('div');
+      palBd.className = 'wb-palette-backdrop';
+      palBd.setAttribute('aria-hidden', 'true');
+      palBd.innerHTML =
+        '<div class="wb-palette" role="dialog" aria-modal="true" aria-label="命令面板">' +
+          '<div class="wb-palette-search">' +
+            '<span class="material-symbols-outlined">search</span>' +
+            '<input type="text" class="wb-palette-input" placeholder="搜索页面、服务器节点、MCP 实例或快捷命令..." autocomplete="off" spellcheck="false" />' +
+            '<span class="wb-kbd">ESC</span>' +
+          '</div>' +
+          '<div class="wb-palette-results"></div>' +
+          '<div class="wb-palette-footer">' +
+            '<div class="wb-row" style="gap:10px">' +
+              '<span><span class="wb-kbd">↑</span> <span class="wb-kbd">↓</span> 选择</span>' +
+              '<span><span class="wb-kbd">Enter</span> 执行</span>' +
+            '</div>' +
+            '<span>Alt+1..9 快速切换子页面</span>' +
+          '</div>' +
+        '</div>';
+      palBd.addEventListener('click', function (e) {
+        if (e.target === palBd) closePalette();
+      });
+      document.body.appendChild(palBd);
+      els.paletteBackdrop = palBd;
+      els.paletteInput = palBd.querySelector('.wb-palette-input');
+      els.paletteResults = palBd.querySelector('.wb-palette-results');
+
+      els.paletteInput.addEventListener('input', function () {
+        paletteSelectedIdx = 0;
+        renderPaletteResults(els.paletteInput.value);
+      });
+
+      els.paletteInput.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (paletteItems.length) {
+            paletteSelectedIdx = (paletteSelectedIdx + 1) % paletteItems.length;
+            highlightPaletteItem();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (paletteItems.length) {
+            paletteSelectedIdx = (paletteSelectedIdx - 1 + paletteItems.length) % paletteItems.length;
+            highlightPaletteItem();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          executePaletteIndex(paletteSelectedIdx);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closePalette();
+        }
+      });
+    }
+
+    if (!els.toastStack) {
+      var stack = document.createElement('div');
+      stack.className = 'wb-toast-stack';
+      stack.setAttribute('aria-live', 'polite');
+      document.body.appendChild(stack);
+      els.toastStack = stack;
+    }
+  }
+
+  function toast(message, type, durationMs) {
+    ensureOverlayRoots();
+    var kind = ['info', 'success', 'warning', 'error'].indexOf(type) >= 0 ? type : 'info';
+    var dur = typeof durationMs === 'number' && durationMs > 0 ? durationMs : 3200;
+    var iconMap = {
+      info: 'info',
+      success: 'check_circle',
+      warning: 'warning',
+      error: 'error'
+    };
+
+    var el = document.createElement('div');
+    el.className = 'wb-toast wb-toast-' + kind;
+    el.innerHTML =
+      '<span class="material-symbols-outlined wb-toast-icon" style="font-size:17px;margin-top:1px">' + iconMap[kind] + '</span>' +
+      '<div class="wb-toast-msg">' + escapeHtml(message) + '</div>' +
+      '<button type="button" class="wb-toast-close" aria-label="关闭通知">' +
+        '<span class="material-symbols-outlined" style="font-size:15px">close</span>' +
+      '</button>';
+
+    var dismissed = false;
+    function dismiss() {
+      if (dismissed) return;
+      dismissed = true;
+      el.classList.add('is-leaving');
+      global.setTimeout(function () {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }, 180);
+    }
+
+    el.querySelector('.wb-toast-close').addEventListener('click', dismiss);
+    els.toastStack.appendChild(el);
+
+    while (els.toastStack.children.length > 5) {
+      els.toastStack.removeChild(els.toastStack.firstChild);
+    }
+
+    global.setTimeout(dismiss, dur);
+    return dismiss;
+  }
+
+  function openDrawer(options) {
+    ensureOverlayRoots();
+    closeDrawer();
+    var opts = options || {};
+    var width = Number(opts.width) || 520;
+    els.drawerEl.style.width = 'min(' + width + 'px, 94vw)';
+
+    var badgeHtml = '';
+    if (opts.badge) {
+      if (typeof opts.badge === 'string') {
+        badgeHtml = '<span class="wb-badge wb-badge-cyan">' + escapeHtml(opts.badge) + '</span>';
+      } else if (opts.badge.text) {
+        var tone = opts.badge.tone || 'cyan';
+        badgeHtml = '<span class="wb-badge wb-badge-' + escapeHtml(tone) + '">' + escapeHtml(opts.badge.text) + '</span>';
+      }
+    }
+
+    els.drawerEl.innerHTML =
+      '<div class="wb-drawer-header">' +
+        '<div class="wb-drawer-title-wrap">' +
+          '<div class="wb-drawer-title-row">' +
+            '<h3 class="wb-drawer-title">' + escapeHtml(opts.title || '详情') + '</h3>' +
+            badgeHtml +
+          '</div>' +
+          (opts.subtitle ? '<div class="wb-drawer-subtitle">' + escapeHtml(opts.subtitle) + '</div>' : '') +
+        '</div>' +
+        '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" data-drawer-close title="关闭 (Esc)">' +
+          '<span class="material-symbols-outlined">close</span>' +
+        '</button>' +
+      '</div>' +
+      '<div class="wb-drawer-body"></div>';
+
+    var bodyEl = els.drawerEl.querySelector('.wb-drawer-body');
+    els.drawerEl.querySelector('[data-drawer-close]').addEventListener('click', closeDrawer);
+
+    if (typeof opts.render === 'function') {
+      var maybeCleanup = opts.render(bodyEl, closeDrawer);
+      if (typeof maybeCleanup === 'function') {
+        drawerCleanup = maybeCleanup;
+      }
+    }
+
+    els.drawerBackdrop.setAttribute('aria-hidden', 'false');
+    els.drawerBackdrop.classList.add('is-open');
+    return { close: closeDrawer, bodyEl: bodyEl };
+  }
+
+  function closeDrawer() {
+    if (!els.drawerBackdrop || !els.drawerBackdrop.classList.contains('is-open')) return;
+    if (typeof drawerCleanup === 'function') {
+      try { drawerCleanup(); } catch (e) {}
+      drawerCleanup = null;
+    }
+    els.drawerBackdrop.classList.remove('is-open');
+    els.drawerBackdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function openModal(options) {
+    ensureOverlayRoots();
+    closeModal();
+    var opts = options || {};
+    var width = Number(opts.width) || 560;
+    els.modalEl.style.width = 'min(' + width + 'px, 100%)';
+
+    els.modalEl.innerHTML =
+      '<div class="wb-modal-header">' +
+        '<div>' +
+          '<h3 class="wb-modal-title">' + escapeHtml(opts.title || '提示') + '</h3>' +
+          (opts.subtitle ? '<div class="wb-modal-subtitle">' + escapeHtml(opts.subtitle) + '</div>' : '') +
+        '</div>' +
+        '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" data-modal-close title="关闭 (Esc)">' +
+          '<span class="material-symbols-outlined">close</span>' +
+        '</button>' +
+      '</div>' +
+      '<div class="wb-modal-body"></div>';
+
+    var bodyEl = els.modalEl.querySelector('.wb-modal-body');
+    els.modalEl.querySelector('[data-modal-close]').addEventListener('click', closeModal);
+
+    if (typeof opts.render === 'function') {
+      var maybeCleanup = opts.render(bodyEl, closeModal);
+      if (typeof maybeCleanup === 'function') {
+        modalCleanup = maybeCleanup;
+      }
+    }
+
+    els.modalBackdrop.setAttribute('aria-hidden', 'false');
+    els.modalBackdrop.classList.add('is-open');
+    return { close: closeModal, bodyEl: bodyEl };
+  }
+
+  function closeModal() {
+    if (!els.modalBackdrop || !els.modalBackdrop.classList.contains('is-open')) return;
+    var cb = modalCleanup;
+    modalCleanup = null;
+    els.modalBackdrop.classList.remove('is-open');
+    els.modalBackdrop.setAttribute('aria-hidden', 'true');
+    if (typeof cb === 'function') {
+      try { cb(); } catch (e) {}
+    }
+  }
+
+  function confirmDialog(options) {
+    var opts = options || {};
+    return new Promise(function (resolve) {
+      var settled = false;
+      function finish(val) {
+        if (settled) return;
+        settled = true;
+        resolve(Boolean(val));
+      }
+
+      openModal({
+        title: opts.title || '请确认操作',
+        subtitle: opts.subtitle || '',
+        width: 440,
+        render: function (bodyEl, close) {
+          bodyEl.innerHTML =
+            '<p style="color:var(--text-secondary);line-height:1.6">' + escapeHtml(opts.message || '确认执行此操作吗？') + '</p>' +
+            '<div class="wb-confirm-actions">' +
+              '<button type="button" class="wb-btn wb-btn-ghost" data-confirm-cancel>' + escapeHtml(opts.cancelText || '取消') + '</button>' +
+              '<button type="button" class="wb-btn ' + (opts.danger ? 'wb-btn-danger' : 'wb-btn-primary') + '" data-confirm-ok>' + escapeHtml(opts.confirmText || '确认') + '</button>' +
+            '</div>';
+
+          bodyEl.querySelector('[data-confirm-cancel]').addEventListener('click', function () {
+            finish(false);
+            close();
+          });
+          bodyEl.querySelector('[data-confirm-ok]').addEventListener('click', function () {
+            finish(true);
+            close();
+          });
+
+          return function onModalDismiss() {
+            finish(false);
+          };
+        }
+      });
+    });
+  }
+
+  function copyText(text, label) {
+    var str = String(text == null ? '' : text);
+    var msg = label || '已复制';
+
+    function fallbackCopy() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = str;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          toast(msg, 'success', 2200);
+          return true;
+        }
+      } catch (e) {}
+      toast('复制失败，请手动选中复制', 'error', 2600);
+      return false;
+    }
+
+    if (global.navigator && global.navigator.clipboard && typeof global.navigator.clipboard.writeText === 'function') {
+      return global.navigator.clipboard.writeText(str).then(
+        function () {
+          toast(msg, 'success', 2200);
+          return true;
+        },
+        function () {
+          return fallbackCopy();
+        }
+      );
+    }
+    return Promise.resolve(fallbackCopy());
+  }
+
+  function openConsole(tab) {
+    var st = getStore();
+    var validTab = ['logs', 'transfers', 'diagnostics'].indexOf(tab) >= 0 ? tab : 'logs';
+    if (st) {
+      st.setConsoleState({ activeTab: validTab, collapsed: false });
+    }
+  }
+
+  function formatRelativeTime(isoString) {
+    if (!isoString) return '从未';
+    var ts = Date.parse(isoString);
+    if (isNaN(ts)) return String(isoString);
+    var diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 15) return '刚刚';
+    if (diffSec < 60) return diffSec + ' 秒前';
+    var mins = Math.floor(diffSec / 60);
+    if (mins < 60) return mins + ' 分钟前';
+    var hours = Math.floor(mins / 60);
+    if (hours < 24) return hours + ' 小时前';
+    var days = Math.floor(hours / 24);
+    if (days < 30) return days + ' 天前';
+    return new Date(ts).toLocaleDateString('zh-CN');
+  }
+
+  function formatDuration(seconds) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (s === 0) return '0s';
+    var days = Math.floor(s / 86400);
+    var hours = Math.floor((s % 86400) / 3600);
+    var mins = Math.floor((s % 3600) / 60);
+    var secs = s % 60;
+    if (days > 0) return days + 'd ' + hours + 'h';
+    if (hours > 0) return hours + 'h ' + mins + 'm';
+    if (mins > 0) return mins + 'm ' + secs + 's';
+    return secs + 's';
+  }
+
+  function generateToken(prefix) {
+    var p = prefix !== undefined ? String(prefix) : 'mcpr_live_';
+    var alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    var out = '';
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      var arr = new Uint8Array(32);
+      global.crypto.getRandomValues(arr);
+      for (var i = 0; i < arr.length; i++) {
+        out += alphabet[arr[i] % alphabet.length];
+      }
+    } else {
+      for (var j = 0; j < 32; j++) {
+        out += alphabet[Math.floor(Math.random() * alphabet.length)];
+      }
+    }
+    return p + out;
+  }
+
+  function renderSparkline(values, color) {
+    var arr = Array.isArray(values) && values.length ? values.map(Number) : [0, 0, 0, 0];
+    var strokeColor = color || 'var(--accent)';
+    var w = 84;
+    var h = 22;
+    var pad = 2;
+    var min = Math.min.apply(null, arr);
+    var max = Math.max.apply(null, arr);
+    var span = max - min;
+    var points = arr.map(function (v, idx) {
+      var x = arr.length === 1 ? w / 2 : (idx / (arr.length - 1)) * (w - pad * 2) + pad;
+      var y = span === 0 ? h / 2 : h - pad - ((v - min) / span) * (h - pad * 2);
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    });
+    var lastPt = points[points.length - 1].split(',');
+    return (
+      '<svg class="wb-sparkline" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" fill="none" aria-hidden="true">' +
+        '<polyline points="' + points.join(' ') + '" stroke="' + escapeHtml(strokeColor) + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></polyline>' +
+        '<circle cx="' + lastPt[0] + '" cy="' + lastPt[1] + '" r="2" fill="' + escapeHtml(strokeColor) + '"></circle>' +
+      '</svg>'
+    );
+  }
+
+  var ui = {
+    escapeHtml: escapeHtml,
+    toast: toast,
+    confirm: confirmDialog,
+    copyText: copyText,
+    openDrawer: openDrawer,
+    closeDrawer: closeDrawer,
+    openModal: openModal,
+    closeModal: closeModal,
+    openConsole: openConsole,
+    formatRelativeTime: formatRelativeTime,
+    formatDuration: formatDuration,
+    generateToken: generateToken,
+    renderSparkline: renderSparkline
+  };
+
+  /* ==========================================================================
+     Page Registry & Context
+     ========================================================================== */
+
+  function getPages() {
+    var list = Object.keys(pagesMap).map(function (k) { return pagesMap[k]; });
+    list.sort(function (a, b) {
+      var ga = GROUP_ORDER[a.group] !== undefined ? GROUP_ORDER[a.group] : 1;
+      var gb = GROUP_ORDER[b.group] !== undefined ? GROUP_ORDER[b.group] : 1;
+      if (ga !== gb) return ga - gb;
+      var oa = typeof a.order === 'number' ? a.order : 50;
+      var ob = typeof b.order === 'number' ? b.order : 50;
+      if (oa !== ob) return oa - ob;
+      return String(a.title || a.id).localeCompare(String(b.title || b.id));
+    });
+    return list;
+  }
+
+  function registerPage(pageDef) {
+    if (!pageDef || !pageDef.id) {
+      throw new Error('registerPage requires a page definition with a unique id');
+    }
+    var normalized = Object.assign(
+      {
+        group: 'extensions',
+        title: pageDef.id,
+        enTitle: '',
+        description: '',
+        icon: 'extension',
+        order: 50,
+        shortcut: null,
+        badge: null,
+        headerActions: null,
+        mount: function () {},
+        onStateChange: null
+      },
+      pageDef
+    );
+    pagesMap[normalized.id] = normalized;
+    if (booted) {
+      renderSidebarNav();
+      if (activePageId === normalized.id) {
+        mountActivePage();
+      }
+    }
+    return normalized;
+  }
+
+  function unregisterPage(id) {
+    if (!pagesMap[id]) return false;
+    delete pagesMap[id];
+    if (booted) {
+      renderSidebarNav();
+      if (activePageId === id) {
+        var fallback = resolveInitialPageId();
+        if (fallback) navigate(fallback);
+      }
+    }
+    return true;
+  }
+
+  function buildContext() {
+    return {
+      store: getStore(),
+      adapter: getAdapter(),
+      ui: ui,
+      pages: getPages,
+      navigate: navigate,
+      routeParams: Object.assign({}, activeRouteParams)
+    };
+  }
+
+  function resolveInitialPageId() {
+    var hashId = String(global.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
+    if (hashId && pagesMap[hashId]) return hashId;
+    var st = getStore();
+    var pref = st && st.getState().settings && st.getState().settings.defaultPage;
+    if (pref && pagesMap[pref]) return pref;
+    if (pagesMap['mcp-hub']) return 'mcp-hub';
+    var all = getPages();
+    return all.length ? all[0].id : null;
+  }
+
+  function navigate(pageId, params) {
+    var targetId = pagesMap[pageId] ? pageId : resolveInitialPageId();
+    if (!targetId || !pagesMap[targetId]) return;
+
+    activeRouteParams = params && typeof params === 'object' ? Object.assign({}, params) : {};
+    activePageId = targetId;
+
+    var desiredHash = '#' + targetId;
+    if (global.location.hash !== desiredHash) {
+      suppressHashChange = true;
+      global.location.hash = desiredHash;
+      global.setTimeout(function () { suppressHashChange = false; }, 0);
+    }
+
+    if (booted) {
+      closeServerMenu();
+      mountActivePage();
+      renderSidebarNav();
+      renderTopbarChrome();
+    }
+  }
+
+  function mountActivePage() {
+    if (!els.pageContainer) return;
+    if (typeof activeCleanup === 'function') {
+      try { activeCleanup(); } catch (err) {
+        if (global.console && global.console.error) {
+          global.console.error('[MCPRelay] page cleanup error:', err);
+        }
+      }
+      activeCleanup = null;
+    }
+
+    var page = pagesMap[activePageId];
+    els.pageContainer.innerHTML = '';
+    if (!page) {
+      els.pageContainer.innerHTML =
+        '<div class="wb-empty">' +
+          '<span class="material-symbols-outlined">extension_off</span>' +
+          '<div class="wb-empty-title">暂无已注册的子页面</div>' +
+          '<div class="wb-empty-desc">请通过 window.MCPRelay.registerPage() 注册工作台模块。</div>' +
+        '</div>';
+      return;
+    }
+
+    if (els.canvas) els.canvas.scrollTop = 0;
+    var ctx = buildContext();
+    try {
+      var maybeCleanup = page.mount(els.pageContainer, ctx);
+      if (typeof maybeCleanup === 'function') {
+        activeCleanup = maybeCleanup;
+      }
+    } catch (err) {
+      if (global.console && global.console.error) {
+        global.console.error('[MCPRelay] mount error in page "' + page.id + '":', err);
+      }
+      els.pageContainer.innerHTML =
+        '<div class="wb-empty">' +
+          '<span class="material-symbols-outlined" style="color:var(--rose)">error</span>' +
+          '<div class="wb-empty-title">页面渲染异常 (' + escapeHtml(page.title) + ')</div>' +
+          '<div class="wb-empty-desc wb-mono">' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>' +
+        '</div>';
+    }
+    renderHeaderActions();
+  }
+
+  /* ==========================================================================
+     Shell Rendering (Sidebar, Topbar, Server Switcher, Console)
+     ========================================================================== */
+
+  function serverStatusTone(agentState) {
+    if (agentState === 'ready') return 'emerald';
+    if (agentState === 'bare' || agentState === 'degraded') return 'amber';
+    return 'rose';
+  }
+
+  function serverStatusText(server) {
+    if (!server) return '未配置节点';
+    if (server.agentState === 'ready') {
+      return server.latencyMs != null ? server.latencyMs + 'ms' : 'Ready';
+    }
+    if (server.agentState === 'bare') return '未初始化';
+    if (server.agentState === 'degraded') return '告警';
+    return '离线';
+  }
+
+  function buildShellDom() {
+    els.app = document.getElementById('app');
+    if (!els.app) return;
+
+    els.app.innerHTML =
+      '<aside class="wb-sidebar" id="wb-sidebar">' +
+        '<div class="wb-sidebar-top">' +
+          '<div class="wb-brand">' +
+            '<div class="wb-brand-id">' +
+              '<div class="wb-brand-logo"><span class="material-symbols-outlined">hub</span></div>' +
+              '<div class="wb-brand-copy">' +
+                '<span class="wb-brand-name">MCP Relay</span>' +
+                '<span class="wb-brand-sub" id="wb-brand-sub">prod-hk-01</span>' +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="wb-sidebar-collapse-btn" id="wb-sidebar-collapse-btn" title="折叠/展开侧边栏">' +
+              '<span class="material-symbols-outlined" style="font-size:17px">dock_to_right</span>' +
+            '</button>' +
+          '</div>' +
+          '<nav class="wb-nav" id="wb-nav" aria-label="主导航"></nav>' +
+        '</div>' +
+        '<div class="wb-sidebar-footer">' +
+          '<button type="button" class="wb-cluster-pill" id="wb-cluster-pill" title="查看集群节点状态"></button>' +
+        '</div>' +
+      '</aside>' +
+      '<div class="wb-main-col">' +
+        '<header class="wb-topbar">' +
+          '<div class="wb-topbar-left">' +
+            '<div class="wb-breadcrumb">' +
+              '<span>工作台</span>' +
+              '<span class="wb-breadcrumb-sep">/</span>' +
+              '<span class="wb-breadcrumb-current" id="wb-breadcrumb-current">MCP Relay</span>' +
+            '</div>' +
+            '<div class="wb-topbar-divider" id="wb-server-divider"></div>' +
+            '<div class="wb-server-switcher" id="wb-server-switcher">' +
+              '<button type="button" class="wb-server-trigger" id="wb-server-trigger" aria-haspopup="listbox" aria-expanded="false"></button>' +
+              '<div class="wb-server-menu" id="wb-server-menu" role="listbox"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wb-topbar-right">' +
+            '<button type="button" class="wb-cmd-trigger" id="wb-cmd-trigger" title="打开命令面板 (Ctrl+K)">' +
+              '<span class="wb-cmd-trigger-left">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">search</span>' +
+              '</span>' +
+              '<span class="wb-kbd">Ctrl K</span>' +
+            '</button>' +
+            '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="wb-theme-toggle-btn" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题" style="height:32px;width:32px">' +
+              '<span class="material-symbols-outlined" style="font-size:16px">light_mode</span>' +
+            '</button>' +
+            '<button type="button" class="wb-cloud-pill is-synced" id="wb-cloud-pill" title="服务端实时持久化状态">' +
+              '<span class="material-symbols-outlined" style="font-size:15px">cloud_done</span>' +
+              '<span>服务端实时持久化</span>' +
+            '</button>' +
+            '<button type="button" class="wb-mode-pill" id="wb-mode-pill" title="点击切换回 Live 实连模式" style="display:none"></button>' +
+            '<div class="wb-topbar-actions" id="wb-header-actions"></div>' +
+            '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="wb-lock-btn" title="锁定工作台 / 退出登录" aria-label="锁定工作台" style="height:32px;width:32px">' +
+              '<span class="material-symbols-outlined" style="font-size:15px">lock</span>' +
+            '</button>' +
+            '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="wb-console-top-btn" title="切换底部控制台 (Ctrl+`)" style="display:none">' +
+              '<span class="material-symbols-outlined">terminal</span>' +
+            '</button>' +
+          '</div>' +
+        '</header>' +
+        '<main class="wb-canvas" id="wb-canvas">' +
+          '<div class="wb-page-container" id="wb-page-root"></div>' +
+        '</main>' +
+        '<section class="wb-console" id="wb-console" aria-label="控制台输出">' +
+          '<div class="wb-console-header">' +
+            '<div class="wb-console-tabs" id="wb-console-tabs"></div>' +
+            '<div class="wb-console-controls">' +
+              '<span class="wb-badge wb-badge-cyan" id="wb-console-mode-tag">MOCK SIM</span>' +
+              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" id="wb-console-clear-btn" title="清空当前标签页">' +
+                '<span class="material-symbols-outlined" style="font-size:14px">delete_sweep</span>' +
+                '<span>清空</span>' +
+              '</button>' +
+              '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="wb-console-toggle-btn" title="折叠/展开控制台">' +
+                '<span class="material-symbols-outlined" style="font-size:17px">keyboard_arrow_down</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wb-console-body" id="wb-console-body"></div>' +
+        '</section>' +
+      '</div>';
+
+    els.sidebar = document.getElementById('wb-sidebar');
+    els.brandSub = document.getElementById('wb-brand-sub');
+    els.collapseBtn = document.getElementById('wb-sidebar-collapse-btn');
+    els.nav = document.getElementById('wb-nav');
+    els.clusterPill = document.getElementById('wb-cluster-pill');
+    els.breadcrumbCurrent = document.getElementById('wb-breadcrumb-current');
+    els.serverSwitcher = document.getElementById('wb-server-switcher');
+    els.serverTrigger = document.getElementById('wb-server-trigger');
+    els.serverMenu = document.getElementById('wb-server-menu');
+    els.cmdTrigger = document.getElementById('wb-cmd-trigger');
+    els.themeToggleBtn = document.getElementById('wb-theme-toggle-btn');
+    els.cloudPill = document.getElementById('wb-cloud-pill');
+    els.modePill = document.getElementById('wb-mode-pill');
+    els.headerActions = document.getElementById('wb-header-actions');
+    els.lockBtn = document.getElementById('wb-lock-btn');
+    els.consoleTopBtn = document.getElementById('wb-console-top-btn');
+    els.canvas = document.getElementById('wb-canvas');
+    els.pageContainer = document.getElementById('wb-page-root');
+    els.consoleRoot = document.getElementById('wb-console');
+    els.consoleTabs = document.getElementById('wb-console-tabs');
+    els.consoleModeTag = document.getElementById('wb-console-mode-tag');
+    els.consoleClearBtn = document.getElementById('wb-console-clear-btn');
+    els.consoleToggleBtn = document.getElementById('wb-console-toggle-btn');
+    els.consoleBody = document.getElementById('wb-console-body');
+
+    // Bind Shell Events
+    els.collapseBtn.addEventListener('click', function () {
+      var st = getStore();
+      var collapsed = Boolean(st.getState().settings.sidebarCollapsed);
+      st.updateSettings({ sidebarCollapsed: !collapsed });
+    });
+
+    els.clusterPill.addEventListener('click', function () {
+      navigate('servers');
+    });
+
+    els.serverTrigger.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var open = els.serverSwitcher.classList.toggle('is-open');
+      els.serverTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+
+    els.cmdTrigger.addEventListener('click', openPalette);
+
+    if (els.themeToggleBtn) {
+      els.themeToggleBtn.addEventListener('click', toggleLightDarkTheme);
+    }
+
+    if (els.cloudPill) {
+      els.cloudPill.addEventListener('click', function () {
+        navigate('settings', { section: 'cloud' });
+      });
+    }
+
+    els.modePill.addEventListener('click', toggleConnectionMode);
+
+    if (els.lockBtn) {
+      els.lockBtn.addEventListener('click', function () {
+        lockWorkbench();
+      });
+    }
+
+    els.consoleTopBtn.addEventListener('click', toggleConsoleCollapsed);
+    els.consoleToggleBtn.addEventListener('click', toggleConsoleCollapsed);
+
+    els.consoleClearBtn.addEventListener('click', function () {
+      var st = getStore();
+      var tab = st.getState().console.activeTab || 'logs';
+      st.clearConsoleLogs(tab);
+      toast('已清空当前控制台标签页', 'info', 1800);
+    });
+
+    document.addEventListener('click', function (e) {
+      if (els.serverSwitcher && !els.serverSwitcher.contains(e.target)) {
+        closeServerMenu();
+      }
+    });
+  }
+
+  function closeServerMenu() {
+    if (!els.serverSwitcher) return;
+    els.serverSwitcher.classList.remove('is-open');
+    if (els.serverTrigger) els.serverTrigger.setAttribute('aria-expanded', 'false');
+  }
+
+  var lastDarkTheme = 'obsidian';
+
+  function toggleLightDarkTheme() {
+    var st = getStore();
+    var current = st.getState().settings.themeVariant || 'obsidian';
+    var next;
+    if (current === 'light') {
+      next = lastDarkTheme || 'obsidian';
+    } else {
+      lastDarkTheme = current;
+      next = 'light';
+    }
+    st.updateSettings({ themeVariant: next });
+    toast(next === 'light' ? '已切换至 Daylight 浅色模式' : '已切换至深色工作台模式', 'info', 1800);
+  }
+
+  function lockWorkbench(reason) {
+    if (!global.MCPRelay.auth) return;
+    if (typeof activeCleanup === 'function') {
+      try { activeCleanup(); } catch (_) {}
+      activeCleanup = null;
+    }
+    closeDrawer();
+    closeModal();
+    closePalette();
+    global.MCPRelay.auth.lock(reason);
+  }
+
+  function toggleConnectionMode() {
+    var st = getStore();
+    var current = st.getState().settings.connectionMode === 'live' ? 'live' : 'mock';
+    var next = current === 'live' ? 'mock' : 'live';
+    st.updateSettings({ connectionMode: next });
+    st.appendConsoleLog({
+      level: next === 'live' ? 'SUCCESS' : 'INFO',
+      server: 'workbench',
+      source: 'mode',
+      message: next === 'live'
+        ? '已切换至 Live Agent 实连模式 — 将直接向远端 mcp-relay-agent 发送 HTTP 请求'
+        : '已切换至 Mock 模拟演示模式 — 所有部署与诊断均在本地安全模拟',
+      category: 'logs'
+    });
+    toast(next === 'live' ? '已切换至 Live Mode（实连远端 Agent）' : '已切换至 Mock Mode（本地模拟演示）', next === 'live' ? 'success' : 'info', 2600);
+    setupHealthPolling();
+  }
+
+  function toggleConsoleCollapsed() {
+    var st = getStore();
+    var cur = Boolean(st.getState().console.collapsed);
+    st.setConsoleState({ collapsed: !cur });
+  }
+
+  function renderBadgeHtml(badgeSpec) {
+    if (badgeSpec === null || badgeSpec === undefined || badgeSpec === '') return '';
+    var text = '';
+    var tone = 'neutral';
+    if (typeof badgeSpec === 'object') {
+      text = badgeSpec.text !== undefined ? String(badgeSpec.text) : '';
+      tone = badgeSpec.tone || 'cyan';
+    } else {
+      text = String(badgeSpec);
+      tone = 'cyan';
+    }
+    if (!text) return '';
+    return '<span class="wb-nav-badge wb-badge-' + escapeHtml(tone) + '">' + escapeHtml(text) + '</span>';
+  }
+
+  function renderSidebarNav() {
+    if (!els.nav) return;
+    var st = getStore();
+    var state = st.getState();
+    var collapsed = Boolean(state.settings.sidebarCollapsed);
+
+    els.sidebar.classList.toggle('is-collapsed', collapsed);
+    els.collapseBtn.querySelector('.material-symbols-outlined').textContent = collapsed ? 'dock_to_left' : 'dock_to_right';
+
+    var activeSrv = st.getActiveServer();
+    if (els.brandSub) {
+      els.brandSub.textContent = activeSrv ? activeSrv.name : 'no-server';
+    }
+
+    var allPages = getPages();
+    var groups = { workspace: [], extensions: [], system: [] };
+    allPages.forEach(function (p) {
+      var g = groups[p.group] ? p.group : 'extensions';
+      groups[g].push(p);
+    });
+
+    var html = '';
+    ['workspace', 'extensions', 'system'].forEach(function (groupKey) {
+      var items = groups[groupKey];
+      html += '<div class="wb-nav-group">';
+      html += '<div class="wb-nav-group-header"><span class="wb-nav-group-label">' + GROUP_LABELS[groupKey] + '</span>';
+      if (groupKey === 'extensions' && items.length > 0) {
+        html += '<button type="button" class="wb-nav-group-add" data-open-extensions title="管理扩展与插槽"><span class="material-symbols-outlined" style="font-size:14px">add</span></button>';
+      }
+      html += '</div>';
+
+      if (groupKey === 'extensions' && items.length === 0) {
+        html +=
+          '<button type="button" class="wb-nav-item wb-nav-item-slot" data-open-extensions title="扩展槽位：动态注册自定义子页面">' +
+            '<span class="wb-nav-item-main">' +
+              '<span class="material-symbols-outlined">extension</span>' +
+              '<span class="wb-nav-item-label">+ 扩展槽位</span>' +
+            '</span>' +
+          '</button>';
+      } else {
+        items.forEach(function (p) {
+          var isActive = p.id === activePageId;
+          var badgeRes = null;
+          if (typeof p.badge === 'function') {
+            try { badgeRes = p.badge(state); } catch (e) { badgeRes = null; }
+          } else if (p.badge) {
+            badgeRes = p.badge;
+          }
+          var shortcutTip = p.shortcut ? ' (Alt+' + p.shortcut + ')' : '';
+          html +=
+            '<button type="button" class="wb-nav-item' + (isActive ? ' is-active' : '') + '" data-nav-page="' + escapeHtml(p.id) + '" title="' + escapeHtml(p.title + shortcutTip) + '">' +
+              '<span class="wb-nav-item-main">' +
+                '<span class="material-symbols-outlined' + (isActive ? ' is-filled' : '') + '">' + escapeHtml(p.icon || 'extension') + '</span>' +
+                '<span class="wb-nav-item-label">' + escapeHtml(p.title) + '</span>' +
+              '</span>' +
+              renderBadgeHtml(badgeRes) +
+            '</button>';
+        });
+      }
+      html += '</div>';
+    });
+
+    els.nav.innerHTML = html;
+
+    els.nav.querySelectorAll('[data-nav-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        navigate(btn.getAttribute('data-nav-page'));
+      });
+    });
+
+    els.nav.querySelectorAll('[data-open-extensions]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        navigate('settings', { tab: 'extensions' });
+      });
+    });
+
+    // Bottom Cluster Health Pill
+    var total = state.servers.length;
+    var ready = state.servers.filter(function (s) { return s.agentState === 'ready'; }).length;
+    var pillTone = total === 0 ? 'neutral' : (ready === total ? 'emerald' : (ready > 0 ? 'emerald' : 'rose'));
+    var iconName = ready === 0 ? 'error' : (ready === total ? 'check_circle' : 'dns');
+    els.clusterPill.innerHTML =
+      '<span class="wb-cluster-pill-main">' +
+        '<span class="wb-dot wb-dot-' + pillTone + (ready > 0 ? ' wb-dot-pulse' : '') + '"></span>' +
+        '<span class="wb-cluster-pill-text">' + ready + '/' + total + ' Agent Ready</span>' +
+      '</span>' +
+      '<span class="material-symbols-outlined wb-cluster-pill-icon" style="font-size:16px;color:var(--' + pillTone + ')">' + iconName + '</span>';
+    els.clusterPill.title = ready + '/' + total + ' Agent Ready — 点击管理节点';
+  }
+
+  function renderTopbarChrome() {
+    var st = getStore();
+    var state = st.getState();
+    var page = pagesMap[activePageId];
+    if (els.breadcrumbCurrent) {
+      els.breadcrumbCurrent.textContent = page ? page.title : 'MCP Relay';
+    }
+
+    // Active Server Switcher (hidden cleanly when 0 servers exist to keep topbar serene)
+    var hasServers = Array.isArray(state.servers) && state.servers.length > 0;
+    var dividerEl = document.getElementById('wb-server-divider');
+    if (dividerEl) dividerEl.style.display = hasServers ? '' : 'none';
+    if (els.serverSwitcher) els.serverSwitcher.style.display = hasServers ? '' : 'none';
+
+    var activeSrv = st.getActiveServer();
+    if (els.serverTrigger && hasServers) {
+      var tone = activeSrv ? serverStatusTone(activeSrv.agentState) : 'neutral';
+      var label = activeSrv ? (activeSrv.name + ' · ' + serverStatusText(activeSrv)) : '选择节点';
+      els.serverTrigger.innerHTML =
+        '<span class="wb-dot wb-dot-' + tone + '"></span>' +
+        '<span>' + escapeHtml(label) + '</span>' +
+        '<span class="material-symbols-outlined" style="font-size:15px;color:var(--text-muted)">expand_more</span>';
+    }
+
+    if (els.serverMenu) {
+      var mcpCountBySrv = {};
+      state.mcps.forEach(function (m) {
+        mcpCountBySrv[m.serverId] = (mcpCountBySrv[m.serverId] || 0) + 1;
+      });
+      var itemsHtml = state.servers.map(function (srv) {
+        var selected = activeSrv && srv.id === activeSrv.id;
+        var tone = serverStatusTone(srv.agentState);
+        var count = mcpCountBySrv[srv.id] || 0;
+        return (
+          '<button type="button" class="wb-server-option' + (selected ? ' is-active' : '') + '" data-select-srv="' + escapeHtml(srv.id) + '">' +
+            '<div class="wb-server-option-left">' +
+              '<span class="wb-dot wb-dot-' + tone + '"></span>' +
+              '<div style="min-width:0">' +
+                '<div class="wb-server-option-name">' +
+                  '<span>' + escapeHtml(srv.name) + '</span>' +
+                  '<span class="wb-badge wb-badge-neutral" style="font-size:9.5px;padding:1px 5px">' + escapeHtml(srv.env) + '</span>' +
+                '</div>' +
+                '<div class="wb-server-option-meta wb-truncate">' + escapeHtml(srv.host + ':' + srv.gatewayPort) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="wb-server-option-right">' +
+              '<div>' + escapeHtml(serverStatusText(srv)) + '</div>' +
+              '<div class="wb-text-muted">' + count + ' MCP</div>' +
+            '</div>' +
+          '</button>'
+        );
+      }).join('');
+
+      els.serverMenu.innerHTML =
+        '<div class="wb-server-menu-header"><span>目标服务器节点</span><span>' + state.servers.length + ' 台</span></div>' +
+        '<div class="wb-server-menu-list">' + (itemsHtml || '<div class="wb-hint" style="padding:10px">暂无服务器节点</div>') + '</div>' +
+        '<div class="wb-server-menu-footer">' +
+          '<button type="button" class="wb-server-menu-action" data-goto-servers>' +
+            '<span class="material-symbols-outlined" style="font-size:15px">add_circle</span>' +
+            '<span>管理服务器节点与初始化</span>' +
+          '</button>' +
+        '</div>';
+
+      els.serverMenu.querySelectorAll('[data-select-srv]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-select-srv');
+          st.setActiveServer(id);
+          var picked = st.getServerById(id);
+          closeServerMenu();
+          if (picked) toast('已切换活跃节点: ' + picked.name, 'info', 1800);
+        });
+      });
+
+      var gotoBtn = els.serverMenu.querySelector('[data-goto-servers]');
+      if (gotoBtn) {
+        gotoBtn.addEventListener('click', function () {
+          closeServerMenu();
+          navigate('servers');
+        });
+      }
+    }
+
+    // Theme Quick Toggle Button
+    var currentTheme = state.settings.themeVariant || 'obsidian';
+    if (currentTheme !== 'light') {
+      lastDarkTheme = currentTheme;
+    }
+    if (els.themeToggleBtn) {
+      var isLightNow = currentTheme === 'light';
+      els.themeToggleBtn.title = isLightNow ? '切换为深色工作台' : '切换为 Daylight 浅色模式';
+      els.themeToggleBtn.innerHTML =
+        '<span class="material-symbols-outlined" style="font-size:16px">' + (isLightNow ? 'dark_mode' : 'light_mode') + '</span>';
+    }
+
+    // Server Persistence Pill
+    renderCloudPill();
+
+    // Mock / Live Mode Pill (hidden in normal Live Mode unless user explicitly enables Mock Demo Sandbox in Settings)
+    var isLive = state.settings.connectionMode === 'live';
+    if (els.modePill) {
+      if (isLive) {
+        els.modePill.style.display = 'none';
+      } else {
+        els.modePill.style.display = '';
+        els.modePill.className = 'wb-mode-pill is-mock';
+        els.modePill.title = '当前处于本地演示沙箱 (Mock Mode)，点击切回服务端 Live 实连模式';
+        els.modePill.innerHTML =
+          '<span class="wb-dot wb-dot-violet"></span>' +
+          '<span>Mock 沙箱 · 切回实连</span>';
+      }
+    }
+  }
+
+  function renderCloudPill() {
+    if (!els.cloudPill) return;
+    var st = getStore();
+    if (!st || typeof st.getServerSyncStatus !== 'function') {
+      els.cloudPill.style.display = 'none';
+      return;
+    }
+    els.cloudPill.style.display = '';
+    var sync = st.getServerSyncStatus();
+    var isMock = st.getState().settings.connectionMode === 'mock';
+    var cls = 'wb-cloud-pill';
+    var icon = 'cloud_done';
+    var label = '服务端实时持久化';
+    var tip = '工作台所有状态变更自动实时持久化至同源服务端 (/api/workbench/state)';
+
+    if (isMock) {
+      icon = 'science';
+      label = '演示沙箱 (暂停同步)';
+      tip = '当前为 Mock 演示沙箱模式，不会覆盖服务端数据；点击管理服务端持久化设置';
+    } else if (sync.state === 'saving') {
+      cls += ' is-syncing';
+      icon = 'sync';
+      label = '保存中...';
+      tip = '正在将变更持久化保存至服务端 (/api/workbench/state)…';
+    } else if (sync.state === 'error') {
+      cls += ' is-error';
+      icon = 'warning';
+      label = '持久化异常';
+      tip = '服务端状态同步出错：' + (sync.error || '点击前往设置页查看或重试');
+    } else if (sync.state === 'offline') {
+      icon = 'cloud_off';
+      label = '本地离线预览';
+      tip = '当前通过 file:// 本地打开，状态暂存于浏览器本地';
+    } else {
+      cls += ' is-synced';
+      icon = 'cloud_done';
+      label = sync.lastSavedAt ? '服务端已同步' : '服务端实时持久化';
+      tip = '服务端实时持久化已就绪' + (sync.lastSavedAt ? (' · 最近同步：' + formatRelativeTime(sync.lastSavedAt)) : '');
+    }
+
+    els.cloudPill.className = cls;
+    els.cloudPill.title = tip;
+    els.cloudPill.innerHTML =
+      '<span class="material-symbols-outlined" style="font-size:15px">' + icon + '</span>' +
+      '<span>' + escapeHtml(label) + '</span>';
+  }
+
+  function renderHeaderActions() {
+    if (!els.headerActions) return;
+    var page = pagesMap[activePageId];
+    els.headerActions.innerHTML = '';
+    if (!page || typeof page.headerActions !== 'function') return;
+
+    var ctx = buildContext();
+    var actions = [];
+    try {
+      actions = page.headerActions(ctx) || [];
+    } catch (e) {
+      actions = [];
+    }
+
+    actions.forEach(function (act) {
+      if (!act) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      var variantCls = act.variant === 'primary'
+        ? 'wb-btn-primary'
+        : (act.variant === 'danger' ? 'wb-btn-danger' : (act.variant === 'ghost' ? 'wb-btn-ghost' : ''));
+      btn.className = 'wb-btn wb-btn-sm ' + variantCls;
+      if (act.id) btn.setAttribute('data-action-id', act.id);
+      if (act.title) btn.title = act.title;
+      if (act.disabled) btn.disabled = true;
+      btn.innerHTML =
+        (act.icon ? '<span class="material-symbols-outlined">' + escapeHtml(act.icon) + '</span>' : '') +
+        (act.label ? '<span>' + escapeHtml(act.label) + '</span>' : '');
+      if (typeof act.onClick === 'function') {
+        btn.addEventListener('click', function () { act.onClick(ctx); });
+      }
+      els.headerActions.appendChild(btn);
+    });
+  }
+
+  function renderConsoleDrawer() {
+    if (!els.consoleRoot) return;
+    var st = getStore();
+    var state = st.getState();
+    var con = state.console || { activeTab: 'logs', collapsed: false, logs: [], transfers: [], diagnostics: [] };
+    var activeTab = ['logs', 'transfers', 'diagnostics'].indexOf(con.activeTab) >= 0 ? con.activeTab : 'logs';
+
+    els.consoleRoot.classList.toggle('is-collapsed', Boolean(con.collapsed));
+    if (els.consoleToggleBtn) {
+      els.consoleToggleBtn.querySelector('.material-symbols-outlined').textContent = con.collapsed ? 'keyboard_arrow_up' : 'keyboard_arrow_down';
+    }
+
+    if (els.consoleModeTag) {
+      var isLive = state.settings.connectionMode === 'live';
+      els.consoleModeTag.className = 'wb-badge ' + (isLive ? 'wb-badge-emerald' : 'wb-badge-violet');
+      els.consoleModeTag.textContent = isLive ? 'LIVE STREAM' : 'MOCK SIM';
+    }
+
+    var tabs = [
+      { id: 'logs', label: '部署与运行日志', icon: 'terminal', count: (con.logs || []).length },
+      { id: 'transfers', label: '传输队列', icon: 'cloud_upload', count: (con.transfers || []).length },
+      { id: 'diagnostics', label: '连接诊断', icon: 'network_check', count: (con.diagnostics || []).length }
+    ];
+
+    els.consoleTabs.innerHTML = tabs.map(function (t) {
+      return (
+        '<button type="button" class="wb-console-tab' + (t.id === activeTab ? ' is-active' : '') + '" data-console-tab="' + t.id + '">' +
+          '<span class="material-symbols-outlined" style="font-size:14px">' + t.icon + '</span>' +
+          '<span>' + t.label + '</span>' +
+          '<span class="wb-console-count">' + t.count + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    els.consoleTabs.querySelectorAll('[data-console-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var nextTab = btn.getAttribute('data-console-tab');
+        if (nextTab === activeTab && !con.collapsed) {
+          st.setConsoleState({ collapsed: true });
+        } else {
+          st.setConsoleState({ activeTab: nextTab, collapsed: false });
+        }
+      });
+    });
+
+    if (con.collapsed) return;
+
+    if (activeTab === 'transfers') {
+      var transfers = con.transfers || [];
+      if (!transfers.length) {
+        els.consoleBody.innerHTML = '<div class="wb-text-muted" style="padding:18px 0;text-align:center">暂无文件传输记录</div>';
+      } else {
+        els.consoleBody.innerHTML = transfers.map(function (tx) {
+          var tone = tx.status === 'done' ? 'emerald' : (tx.status === 'error' ? 'rose' : 'cyan');
+          var statusText = tx.status === 'done' ? '已完成' : (tx.status === 'error' ? '失败' : '传输中');
+          var pct = Math.max(0, Math.min(100, Number(tx.progress) || 0));
+          return (
+            '<div class="wb-transfer-row">' +
+              '<span class="wb-truncate" style="color:var(--text-primary)">' + escapeHtml(tx.name) + '</span>' +
+              '<span class="wb-text-accent wb-truncate">@' + escapeHtml(tx.serverName) + '</span>' +
+              '<div class="wb-row-nowrap" style="gap:8px">' +
+                '<div class="wb-progress"><div class="wb-progress-bar is-' + tone + '" style="width:' + pct + '%"></div></div>' +
+                '<span style="min-width:34px;text-align:right">' + pct + '%</span>' +
+              '</div>' +
+              '<span class="wb-text-muted">' + escapeHtml(tx.speed || '') + '</span>' +
+              '<span class="wb-badge wb-badge-' + tone + '" style="justify-self:end">' + statusText + '</span>' +
+            '</div>'
+          );
+        }).join('');
+      }
+      return;
+    }
+
+    var rows = activeTab === 'diagnostics' ? (con.diagnostics || []) : (con.logs || []);
+    if (!rows.length) {
+      els.consoleBody.innerHTML = '<div class="wb-text-muted" style="padding:18px 0;text-align:center">暂无控制台输出</div>';
+    } else {
+      els.consoleBody.innerHTML = rows.map(function (entry) {
+        var lvl = String(entry.level || 'INFO').toUpperCase();
+        var lvlClass = lvl === 'ERROR'
+          ? 'wb-console-lvl-error'
+          : (lvl === 'WARN' ? 'wb-console-lvl-warn' : (lvl === 'SUCCESS' ? 'wb-console-lvl-success' : 'wb-console-lvl-info'));
+        return (
+          '<div class="wb-console-line">' +
+            '<span class="wb-console-ts">[' + escapeHtml(entry.ts || '--:--:--') + ']</span>' +
+            '<span class="wb-console-lvl ' + lvlClass + '">' + escapeHtml(lvl) + '</span>' +
+            '<span class="wb-console-srv">[' + escapeHtml(entry.server || 'workbench') + ']</span>' +
+            '<span class="wb-console-src">' + escapeHtml(entry.source || 'sys') + ':</span>' +
+            '<span class="wb-console-msg">' + escapeHtml(entry.message || '') + '</span>' +
+          '</div>'
+        );
+      }).join('');
+      els.consoleBody.scrollTop = els.consoleBody.scrollHeight;
+    }
+  }
+
+  /* ==========================================================================
+     Ctrl+K Command Palette
+     ========================================================================== */
+
+  function buildPaletteCommands() {
+    var st = getStore();
+    var state = st.getState();
+    var cmds = [];
+
+    // 1. All dynamically registered pages
+    getPages().forEach(function (p) {
+      cmds.push({
+        group: '导航页面',
+        icon: p.icon || 'extension',
+        title: p.title,
+        subtitle: p.enTitle || p.description || ('#' + p.id),
+        shortcut: p.shortcut ? 'Alt+' + p.shortcut : '',
+        keywords: [p.id, p.title, p.enTitle, p.description, p.group].join(' ').toLowerCase(),
+        run: function () {
+          navigate(p.id);
+        }
+      });
+    });
+
+    // 2. All configured servers
+    state.servers.forEach(function (srv) {
+      cmds.push({
+        group: '服务器节点',
+        icon: 'dns',
+        title: srv.name + ' (' + srv.env + ')',
+        subtitle: srv.host + ':' + srv.gatewayPort + ' · ' + serverStatusText(srv),
+        shortcut: srv.isDefault ? 'DEFAULT' : '',
+        keywords: [srv.name, srv.host, srv.env, srv.region, srv.agentState].join(' ').toLowerCase(),
+        run: function () {
+          st.setActiveServer(srv.id);
+          navigate('servers', { serverId: srv.id });
+        }
+      });
+    });
+
+    // 3. All MCP instances
+    state.mcps.forEach(function (mcp) {
+      var srv = st.getServerById(mcp.serverId);
+      cmds.push({
+        group: 'MCP 实例',
+        icon: 'deployed_code',
+        title: mcp.name,
+        subtitle: ((srv && srv.name) || 'unknown') + ' · ' + mcp.exposedProtocol + ' · ' + mcp.status,
+        shortcut: (mcp.toolsCount || 0) + ' tools',
+        keywords: [mcp.name, mcp.slug, mcp.status, mcp.exposedProtocol, srv ? srv.name : ''].join(' ').toLowerCase(),
+        run: function () {
+          if (srv) st.setActiveServer(srv.id);
+          navigate('mcp-hub', { inspectMcpId: mcp.id, serverId: mcp.serverId });
+        }
+      });
+    });
+
+    // 4. Quick actions
+    var isLive = state.settings.connectionMode === 'live';
+    cmds.push({
+      group: '快捷操作',
+      icon: 'add_circle',
+      title: '新增服务器节点',
+      subtitle: '打开服务器配置页并创建新的 Linux / Docker 节点',
+      shortcut: 'Action',
+      keywords: 'new add server node host 新增 服务器 节点',
+      run: function () {
+        navigate('servers', { createNew: true });
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: state.settings.themeVariant === 'light' ? 'dark_mode' : 'light_mode',
+      title: state.settings.themeVariant === 'light' ? '切换至深色工作台模式' : '切换至 Daylight 浅色模式',
+      subtitle: '当前主题: ' + (state.settings.themeVariant || 'obsidian'),
+      shortcut: 'Theme',
+      keywords: 'light dark theme mode 浅色 深色 主题 外观 日间 夜间',
+      run: function () {
+        toggleLightDarkTheme();
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'cloud_upload',
+      title: '立即同步状态至服务端',
+      subtitle: '立即将当前工作台全部配置持久化保存至同源服务端 (/api/workbench/state)',
+      shortcut: 'Sync',
+      keywords: 'server sync push save backup 服务端 保存 同步 持久化',
+      run: function () {
+        if (!st || typeof st.saveToServerNow !== 'function') return;
+        st.saveToServerNow().then(function () {
+          toast('已成功将工作台状态同步至服务端', 'success');
+        }).catch(function (err) {
+          toast('同步至服务端失败：' + (err && err.message ? err.message : '请检查连接'), 'error', 4000);
+        });
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'cloud_download',
+      title: '从服务端重新拉取最新状态',
+      subtitle: '从同源服务端重新读取工作台状态与已托管 MCP 列表',
+      shortcut: 'Pull',
+      keywords: 'server sync pull restore 服务端 拉取 恢复 同步',
+      run: function () {
+        if (!st || typeof st.hydrateFromServer !== 'function') return;
+        st.hydrateFromServer().then(function (res) {
+          if (res && res.ok) {
+            toast('已从服务端重新拉取 ' + res.serversCount + ' 台服务器配置', 'success');
+          } else {
+            toast((res && res.error) || '当前为离线预览模式', 'info');
+          }
+        });
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'lock',
+      title: '锁定工作台 / 退出登录',
+      subtitle: '立即清空当前会话并返回账号密码登录门禁',
+      shortcut: 'Lock',
+      keywords: 'lock logout signout auth 锁定 退出 登录',
+      run: function () {
+        lockWorkbench();
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'sync_alt',
+      title: isLive ? '切换至 Mock 模拟演示模式' : '切换至 Live Agent 实连模式',
+      subtitle: '当前模式: ' + (isLive ? 'Live Mode' : 'Mock Mode'),
+      shortcut: 'Mode',
+      keywords: 'mock live mode switch toggle 模式 切换 实连 模拟',
+      run: function () {
+        toggleConnectionMode();
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'network_check',
+      title: '批量检测所有服务器连通性',
+      subtitle: '对全部 ' + state.servers.length + ' 台节点执行 5 阶段诊断并打开诊断控制台',
+      shortcut: 'Diag',
+      keywords: 'test all servers diagnostics health check 批量 测试 检测 连通性',
+      run: function () {
+        openConsole('diagnostics');
+        toast('开始批量检测 ' + state.servers.length + ' 台服务器连通性…', 'info', 2200);
+        var adp = getAdapter();
+        Promise.all(state.servers.map(function (srv) {
+          return adp.testServerConnection(srv);
+        })).then(function (results) {
+          var passed = results.filter(function (r) { return r && r.ok; }).length;
+          toast('批量诊断完成：' + passed + '/' + results.length + ' 台节点 Agent 就绪', passed > 0 ? 'success' : 'warning', 3200);
+        });
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'terminal',
+      title: state.console.collapsed ? '展开底部控制台抽屉' : '折叠底部控制台抽屉',
+      subtitle: '切换部署日志 / 传输队列 / 连接诊断面板',
+      shortcut: 'Ctrl+`',
+      keywords: 'console terminal logs drawer 控制台 终端 日志',
+      run: function () {
+        toggleConsoleCollapsed();
+      }
+    });
+
+    cmds.push({
+      group: '快捷操作',
+      icon: 'extension',
+      title: '打开扩展插槽与注册 API 说明',
+      subtitle: '在设置页动态挂载自定义页面插件',
+      shortcut: 'Plugin',
+      keywords: 'extensions plugins registerPage 扩展 插件',
+      run: function () {
+        navigate('settings', { tab: 'extensions' });
+      }
+    });
+
+    return cmds;
+  }
+
+  function openPalette() {
+    ensureOverlayRoots();
+    paletteOpen = true;
+    paletteSelectedIdx = 0;
+    els.paletteInput.value = '';
+    renderPaletteResults('');
+    els.paletteBackdrop.setAttribute('aria-hidden', 'false');
+    els.paletteBackdrop.classList.add('is-open');
+    global.setTimeout(function () {
+      if (els.paletteInput) els.paletteInput.focus();
+    }, 10);
+  }
+
+  function closePalette() {
+    if (!paletteOpen || !els.paletteBackdrop) return;
+    paletteOpen = false;
+    els.paletteBackdrop.classList.remove('is-open');
+    els.paletteBackdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function renderPaletteResults(query) {
+    var q = String(query || '').trim().toLowerCase();
+    var all = buildPaletteCommands();
+    paletteItems = q
+      ? all.filter(function (c) { return c.keywords.indexOf(q) >= 0 || c.title.toLowerCase().indexOf(q) >= 0; })
+      : all;
+
+    if (!paletteItems.length) {
+      els.paletteResults.innerHTML = '<div class="wb-empty" style="padding:26px;border:none"><div class="wb-empty-title">没有匹配结果</div><div class="wb-empty-desc">尝试搜索节点名称、MCP 服务名或快捷命令。</div></div>';
+      return;
+    }
+
+    if (paletteSelectedIdx >= paletteItems.length) paletteSelectedIdx = 0;
+
+    var grouped = {};
+    var order = [];
+    paletteItems.forEach(function (item, idx) {
+      item._idx = idx;
+      if (!grouped[item.group]) {
+        grouped[item.group] = [];
+        order.push(item.group);
+      }
+      grouped[item.group].push(item);
+    });
+
+    els.paletteResults.innerHTML = order.map(function (grp) {
+      var rows = grouped[grp].map(function (item) {
+        return (
+          '<button type="button" class="wb-palette-item' + (item._idx === paletteSelectedIdx ? ' is-selected' : '') + '" data-pal-idx="' + item._idx + '">' +
+            '<div class="wb-palette-item-left">' +
+              '<span class="wb-palette-item-icon"><span class="material-symbols-outlined" style="font-size:16px">' + escapeHtml(item.icon) + '</span></span>' +
+              '<div style="min-width:0">' +
+                '<div class="wb-palette-item-title">' + escapeHtml(item.title) + '</div>' +
+                '<div class="wb-palette-item-sub">' + escapeHtml(item.subtitle) + '</div>' +
+              '</div>' +
+            '</div>' +
+            (item.shortcut ? '<span class="wb-kbd">' + escapeHtml(item.shortcut) + '</span>' : '') +
+          '</button>'
+        );
+      }).join('');
+      return '<div class="wb-palette-group-title">' + escapeHtml(grp) + '</div>' + rows;
+    }).join('');
+
+    els.paletteResults.querySelectorAll('[data-pal-idx]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        executePaletteIndex(Number(btn.getAttribute('data-pal-idx')));
+      });
+      btn.addEventListener('mouseenter', function () {
+        paletteSelectedIdx = Number(btn.getAttribute('data-pal-idx'));
+        highlightPaletteItem(false);
+      });
+    });
+  }
+
+  function highlightPaletteItem(shouldScroll) {
+    if (!els.paletteResults) return;
+    var nodes = els.paletteResults.querySelectorAll('[data-pal-idx]');
+    nodes.forEach(function (el) {
+      var active = Number(el.getAttribute('data-pal-idx')) === paletteSelectedIdx;
+      el.classList.toggle('is-selected', active);
+      if (active && shouldScroll !== false && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  function executePaletteIndex(idx) {
+    var item = paletteItems[idx];
+    if (!item) return;
+    closePalette();
+    try {
+      item.run();
+    } catch (err) {
+      toast('执行命令失败: ' + err.message, 'error');
+    }
+  }
+
+  /* ==========================================================================
+     Keyboard Shortcuts & Background Live Polling
+     ========================================================================== */
+
+  function bindGlobalEvents() {
+    global.addEventListener('hashchange', function () {
+      if (suppressHashChange) return;
+      var nextId = resolveInitialPageId();
+      if (nextId && nextId !== activePageId) {
+        navigate(nextId);
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (global.MCPRelay.auth && !global.MCPRelay.auth.isAuthenticated()) {
+        return;
+      }
+      var key = String(e.key || '').toLowerCase();
+
+      // Ctrl+K / Cmd+K -> Command Palette
+      if ((e.ctrlKey || e.metaKey) && key === 'k') {
+        e.preventDefault();
+        if (paletteOpen) closePalette();
+        else openPalette();
+        return;
+      }
+
+      // Ctrl+` -> Toggle Console
+      if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+        e.preventDefault();
+        toggleConsoleCollapsed();
+        return;
+      }
+
+      // Escape -> Close topmost overlay
+      if (e.key === 'Escape') {
+        if (paletteOpen) {
+          e.preventDefault();
+          closePalette();
+          return;
+        }
+        if (els.modalBackdrop && els.modalBackdrop.classList.contains('is-open')) {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (els.drawerBackdrop && els.drawerBackdrop.classList.contains('is-open')) {
+          e.preventDefault();
+          closeDrawer();
+          return;
+        }
+        closeServerMenu();
+        return;
+      }
+
+      // Alt+1..9 -> Navigate registered pages
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        var pages = getPages();
+        var match = pages.find(function (p) { return String(p.shortcut) === e.key; }) || pages[Number(e.key) - 1];
+        if (match) {
+          e.preventDefault();
+          navigate(match.id);
+        }
+      }
+    });
+  }
+
+  function setupHealthPolling() {
+    if (healthPollTimer) {
+      global.clearInterval(healthPollTimer);
+      healthPollTimer = null;
+    }
+    var st = getStore();
+    if (!st) return;
+    var settings = st.getState().settings;
+    var intervalSec = Number(settings.healthPollIntervalSec) || 0;
+    if (settings.connectionMode !== 'live' || intervalSec <= 0) return;
+
+    healthPollTimer = global.setInterval(function () {
+      var state = st.getState();
+      if (state.settings.connectionMode !== 'live') return;
+      var activeSrv = st.getActiveServer();
+      if (activeSrv && (activeSrv.isSelfHost || activeSrv.id === 'srv-self-host' || (activeSrv.host && activeSrv.token))) {
+        getAdapter().testServerConnection(activeSrv);
+      }
+    }, Math.max(10, intervalSec) * 1000);
+  }
+
+  /* ==========================================================================
+     Boot Entry Point
+     ========================================================================== */
+
+  function onStoreUpdate(nextState) {
+    renderSidebarNav();
+    renderTopbarChrome();
+    renderHeaderActions();
+    renderConsoleDrawer();
+
+    var page = pagesMap[activePageId];
+    if (page && typeof page.onStateChange === 'function' && els.pageContainer) {
+      try {
+        page.onStateChange(nextState, els.pageContainer, buildContext());
+      } catch (err) {
+        if (global.console && global.console.error) {
+          global.console.error('[MCPRelay] onStateChange error in "' + page.id + '":', err);
+        }
+      }
+    }
+  }
+
+  var shellListenersBound = false;
+
+  function startShell() {
+    var st = getStore();
+    if (st && typeof st.applyAppearance === 'function') {
+      st.applyAppearance(st.getState().settings);
+    }
+
+    buildShellDom();
+    ensureOverlayRoots();
+
+    if (!shellListenersBound) {
+      shellListenersBound = true;
+      bindGlobalEvents();
+      if (st) {
+        st.subscribe(onStoreUpdate);
+      }
+      global.addEventListener('mcprelay:syncstatus', function () {
+        renderCloudPill();
+      });
+      setupHealthPolling();
+    } else {
+      setupHealthPolling();
+    }
+
+    var initialPage = activePageId && pagesMap[activePageId] ? activePageId : resolveInitialPageId();
+    if (initialPage) {
+      activePageId = initialPage;
+    }
+
+    renderSidebarNav();
+    renderTopbarChrome();
+    renderConsoleDrawer();
+    mountActivePage();
+    booted = true;
+  }
+
+  function hydrateAndMountShell() {
+    var st = getStore();
+    var appEl = document.getElementById('app');
+    if (appEl && !booted) {
+      appEl.style.display = '';
+      appEl.innerHTML =
+        '<div class="wb-boot-splash">' +
+          '<div class="wb-boot-mark"><span class="material-symbols-outlined">hub</span></div>' +
+          '<div class="wb-boot-text">正在从同源服务端加载工作台状态…</div>' +
+        '</div>';
+      if (global.MCPRelayIcons && typeof global.MCPRelayIcons.hydrate === 'function') {
+        global.MCPRelayIcons.hydrate(appEl);
+      }
+    }
+
+    var hydratePromise = (st && typeof st.hydrateFromServer === 'function')
+      ? Promise.resolve(st.hydrateFromServer()).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return hydratePromise.then(function () {
+      startShell();
+    });
+  }
+
+  function boot() {
+    var st = getStore();
+    if (st && typeof st.applyAppearance === 'function') {
+      st.applyAppearance(st.getState().settings);
+    }
+
+    var authApi = global.MCPRelay.auth;
+    if (authApi && typeof authApi.requireUnlock === 'function') {
+      authApi.requireUnlock(function () {
+        hydrateAndMountShell();
+      });
+      return;
+    }
+    if (authApi && typeof authApi.ensureAuthenticated === 'function') {
+      authApi.ensureAuthenticated(function () {
+        hydrateAndMountShell();
+      });
+      return;
+    }
+
+    if (booted) return;
+    hydrateAndMountShell();
+  }
+
+  // Export public API onto window.MCPRelay without overwriting store/adapter
+  global.MCPRelay.ui = ui;
+  global.MCPRelay.registerPage = registerPage;
+  global.MCPRelay.unregisterPage = unregisterPage;
+  global.MCPRelay.getPages = getPages;
+  global.MCPRelay.navigate = navigate;
+  global.MCPRelay.openPalette = openPalette;
+  global.MCPRelay.boot = boot;
+})(window);

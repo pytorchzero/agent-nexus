@@ -1,0 +1,8 @@
+node_modules/
+dist/
+release/*.exe
+release/*.blob
+*.log
+.DS_Store
+.env
+.mcp-relay-local/

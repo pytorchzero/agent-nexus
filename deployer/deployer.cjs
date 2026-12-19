@@ -1,0 +1,2617 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * MCP Relay Deployer — Standalone Windows .exe Bootstrapper & Server Deployer (v2.0.0)
+ *
+ * Self-contained CommonJS entry point using ONLY built-in Node.js modules + optional `node:sea`.
+ * Compiles cleanly via Node 24 Single Executable Applications (`--experimental-sea-config`).
+ */
+
+const fs = require('node:fs');
+
+// Internal SSH_ASKPASS helper — must execute immediately before any heavy initialization
+// Works identically when invoked as `node deployer.cjs --internal-askpass <file>`
+// OR as compiled SEA `mcp-relay-deployer.exe --internal-askpass <file>`.
+const askPassFlagIdx = process.argv.indexOf('--internal-askpass');
+if (askPassFlagIdx !== -1 && process.argv[askPassFlagIdx + 1]) {
+  try {
+    const secretContent = fs.readFileSync(process.argv[askPassFlagIdx + 1], 'utf8');
+    process.stdout.write(secretContent);
+    process.exit(0);
+  } catch {
+    process.exit(1);
+  }
+}
+
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { execFile, spawn } = require('node:child_process');
+const { URL } = require('node:url');
+const zlib = require('node:zlib');
+
+let sea = null;
+try {
+  sea = require('node:sea');
+} catch {
+  sea = null;
+}
+
+const DEPLOYER_VERSION = '2.0.0';
+const DEFAULT_START_PORT = 17880;
+const AUTO_NODE_LTS_VER = 'v22.14.0';
+const PBKDF2_ITERATIONS = 120_000;
+const MASKED_SECRET = '__MCPR_SAVED__';
+const IS_WINDOWS = process.platform === 'win32';
+
+const CONFIG_DIR = path.join(os.homedir(), '.mcp-relay-deployer');
+const SERVERS_FILE = path.join(CONFIG_DIR, 'servers.json');
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+
+function isSeaMode() {
+  return Boolean(sea && typeof sea.isSea === 'function' && sea.isSea());
+}
+
+/* ============================================================================
+ * 1. Embedded Payload & UI Asset Loader (SEA + Local Disk Fallback)
+ * ========================================================================== */
+
+const TEXT_EXTENSIONS = new Set([
+  '.js', '.mjs', '.cjs', '.json', '.html', '.css', '.svg',
+  '.txt', '.md', '.sh', '.service', '.conf', '.env', '.yml', '.yaml',
+]);
+
+const IGNORED_NAMES = new Set([
+  'node_modules', '.git', '.DS_Store', 'Thumbs.db', 'data', 'instances',
+  'admin-auth.json', 'agent-config.json', 'workbench-state.json',
+  'registry.json', 'cron-jobs.json',
+]);
+
+function readSeaAssetUtf8(assetName) {
+  if (!isSeaMode()) {
+    throw new Error(`Not running in SEA mode (requested asset: ${assetName})`);
+  }
+  const raw = sea.getAsset(assetName, 'utf8');
+  if (typeof raw === 'string') return raw;
+  return Buffer.from(raw).toString('utf8');
+}
+
+function loadUiHtml() {
+  if (isSeaMode()) {
+    return readSeaAssetUtf8('ui.html');
+  }
+  const uiPath = path.join(__dirname, 'ui.html');
+  return fs.readFileSync(uiPath, 'utf8');
+}
+
+function walkDirectorySync(rootDir, prefix, outFiles) {
+  if (!fs.existsSync(rootDir)) return;
+  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (IGNORED_NAMES.has(entry.name)) continue;
+    if (entry.name.endsWith('.log') || entry.name.endsWith('.tmp')) continue;
+    const absPath = path.join(rootDir, entry.name);
+    const relPath = `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      walkDirectorySync(absPath, relPath, outFiles);
+    } else if (entry.isFile()) {
+      const buf = fs.readFileSync(absPath);
+      const ext = path.extname(entry.name).toLowerCase();
+      const isText = TEXT_EXTENSIONS.has(ext) && !buf.includes(0);
+      if (isText) {
+        outFiles.push({
+          relPath,
+          content: buf.toString('utf8'),
+          encoding: 'utf8',
+        });
+      } else {
+        outFiles.push({
+          relPath,
+          content: buf.toString('base64'),
+          encoding: 'base64',
+        });
+      }
+    }
+  }
+}
+
+let cachedPayload = null;
+
+function loadPayloadFiles(forceReload = false) {
+  if (cachedPayload && !forceReload && isSeaMode()) {
+    return cachedPayload;
+  }
+  if (isSeaMode()) {
+    const rawJson = readSeaAssetUtf8('payload.json');
+    const parsed = JSON.parse(rawJson);
+    const files = Array.isArray(parsed.files)
+      ? parsed.files.map((f) => ({
+          relPath: String(f.relPath || f.path || '').replace(/\\/g, '/').replace(/^\/+/, ''),
+          content: f.content ?? '',
+          encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+        })).filter((f) => f.relPath)
+      : [];
+    cachedPayload = {
+      version: parsed.version || DEPLOYER_VERSION,
+      files,
+    };
+    return cachedPayload;
+  }
+
+  const suiteRoot = path.resolve(__dirname, '..');
+  const files = [];
+  walkDirectorySync(path.join(suiteRoot, 'server'), 'server', files);
+  walkDirectorySync(path.join(suiteRoot, 'web'), 'web', files);
+  cachedPayload = {
+    version: DEPLOYER_VERSION,
+    files,
+  };
+  return cachedPayload;
+}
+
+/* ============================================================================
+ * 2. Pure-Node POSIX USTAR .tar.gz Builder (Zero External Dependencies)
+ * ========================================================================== */
+
+function createTarHeader(relPath, byteLength, modeOctal, mtimeSec) {
+  const header = Buffer.alloc(512, 0);
+  const cleanPath = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  let namePart = cleanPath;
+  let prefixPart = '';
+
+  if (Buffer.byteLength(cleanPath, 'utf8') > 100) {
+    const idx = cleanPath.lastIndexOf('/');
+    if (idx > 0) {
+      prefixPart = cleanPath.slice(0, idx);
+      namePart = cleanPath.slice(idx + 1);
+    }
+  }
+
+  header.write(namePart.slice(0, 100), 0, 100, 'utf8');
+  header.write(`${String(modeOctal).padStart(7, '0')}\0`, 100, 8, 'ascii');
+  header.write('0000000\0', 108, 8, 'ascii'); // uid
+  header.write('0000000\0', 116, 8, 'ascii'); // gid
+  header.write(`${byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+  header.write(`${mtimeSec.toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii');
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header.write('0', 156, 1, 'ascii'); // regular file
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  if (prefixPart) {
+    header.write(prefixPart.slice(0, 155), 345, 155, 'utf8');
+  }
+
+  let chksum = 0;
+  for (let i = 0; i < 512; i++) {
+    chksum += header[i];
+  }
+  header.write(`${chksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+  return header;
+}
+
+function buildPayloadTarGzBuffer(files) {
+  const chunks = [];
+  const mtimeSec = Math.floor(Date.now() / 1000);
+
+  for (const item of files) {
+    const relPath = String(item.relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!relPath || relPath.includes('..')) continue;
+
+    let contentBuf;
+    if (item.encoding === 'base64') {
+      contentBuf = Buffer.from(String(item.content || ''), 'base64');
+    } else {
+      // Normalize text files to POSIX LF (\n) so Linux shebangs and scripts run cleanly
+      const normalizedLf = String(item.content ?? '').replace(/\r\n/g, '\n');
+      contentBuf = Buffer.from(normalizedLf, 'utf8');
+    }
+
+    const isExecutable = relPath.endsWith('.sh') || relPath === 'server/server.mjs';
+    const mode = isExecutable ? '0755' : '0644';
+    chunks.push(createTarHeader(relPath, contentBuf.length, mode, mtimeSec));
+    chunks.push(contentBuf);
+
+    const remainder = contentBuf.length % 512;
+    if (remainder !== 0) {
+      chunks.push(Buffer.alloc(512 - remainder, 0));
+    }
+  }
+
+  // Two 512-byte zero blocks mark end-of-archive
+  chunks.push(Buffer.alloc(1024, 0));
+  const tarBuffer = Buffer.concat(chunks);
+  return zlib.gzipSync(tarBuffer, { level: 6 });
+}
+
+/* ============================================================================
+ * 3. Local Server Profiles Persistence (~/.mcp-relay-deployer/servers.json)
+ * ========================================================================== */
+
+async function ensureConfigDir() {
+  await fsp.mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
+}
+
+async function readSavedTargetsRaw() {
+  try {
+    const raw = await fsp.readFile(SERVERS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed.targets) ? parsed.targets : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeSavedTargetsRaw(targets) {
+  await ensureConfigDir();
+  const payload = JSON.stringify(
+    {
+      version: DEPLOYER_VERSION,
+      updatedAt: new Date().toISOString(),
+      targets,
+    },
+    null,
+    2
+  );
+  const tmpPath = `${SERVERS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+  try {
+    await fsp.rename(tmpPath, SERVERS_FILE);
+  } catch {
+    await fsp.writeFile(SERVERS_FILE, payload, { encoding: 'utf8', mode: 0o600 });
+    await fsp.unlink(tmpPath).catch(() => {});
+  }
+}
+
+function maskTargetForClient(t) {
+  return {
+    id: t.id,
+    name: t.name || t.host || '',
+    host: t.host || '',
+    sshPort: Number(t.sshPort) || 22,
+    sshUser: t.sshUser || 'root',
+    authType: ['agent', 'password', 'key'].includes(t.authType) ? t.authType : 'agent',
+    identityFilePath: t.identityFilePath || '',
+    sshHostAlias: t.sshHostAlias || '',
+    hasPassword: Boolean(t.sshPassword),
+    hasPrivateKey: Boolean(t.sshPrivateKey),
+    hasPassphrase: Boolean(t.sshPassphrase),
+    sshPassword: t.sshPassword ? MASKED_SECRET : '',
+    sshPrivateKey: t.sshPrivateKey ? MASKED_SECRET : '',
+    sshPassphrase: t.sshPassphrase ? MASKED_SECRET : '',
+    webPort: Number(t.webPort) || 8443,
+    deployRoot: t.deployRoot || '/opt/mcp-relay',
+    killPortConflict: Boolean(t.killPortConflict),
+    adminUser: t.adminUser || 'admin',
+    hasAdminPass: Boolean(t.adminPass),
+    adminPass: t.adminPass ? MASKED_SECRET : '',
+    domain: t.domain || '',
+    proxyMode: ['direct', 'nginx', 'caddy'].includes(t.proxyMode) ? t.proxyMode : 'direct',
+    lastTestStatus: t.lastTestStatus || '',
+    lastDeployedUrl: t.lastDeployedUrl || '',
+    lastDeployedAt: t.lastDeployedAt || '',
+    updatedAt: t.updatedAt || '',
+  };
+}
+
+function resolveSecretValue(incomingVal, existingVal) {
+  if (incomingVal === MASKED_SECRET) return existingVal || '';
+  return String(incomingVal ?? '');
+}
+
+async function resolveTargetSecrets(body) {
+  const out = { ...(body || {}) };
+  const targetId = String(out.id || out.targetId || '').trim();
+  if (!targetId) {
+    if (out.sshPassword === MASKED_SECRET) out.sshPassword = '';
+    if (out.sshPrivateKey === MASKED_SECRET) out.sshPrivateKey = '';
+    if (out.sshPassphrase === MASKED_SECRET) out.sshPassphrase = '';
+    if (out.adminPass === MASKED_SECRET) out.adminPass = '';
+    return out;
+  }
+
+  const saved = await readSavedTargetsRaw();
+  const match = saved.find((x) => x.id === targetId);
+  if (!match) {
+    if (out.sshPassword === MASKED_SECRET) out.sshPassword = '';
+    if (out.sshPrivateKey === MASKED_SECRET) out.sshPrivateKey = '';
+    if (out.sshPassphrase === MASKED_SECRET) out.sshPassphrase = '';
+    if (out.adminPass === MASKED_SECRET) out.adminPass = '';
+    return out;
+  }
+
+  out.sshPassword = resolveSecretValue(out.sshPassword, match.sshPassword);
+  out.sshPrivateKey = resolveSecretValue(out.sshPrivateKey, match.sshPrivateKey);
+  out.sshPassphrase = resolveSecretValue(out.sshPassphrase, match.sshPassphrase);
+  out.adminPass = resolveSecretValue(out.adminPass, match.adminPass);
+  if (!out.gatewayToken && match.gatewayToken) {
+    out.gatewayToken = match.gatewayToken;
+  }
+  return out;
+}
+
+async function upsertSavedTarget(body) {
+  const targets = await readSavedTargetsRaw();
+  const id = String(body.id || '').trim() || `srv_${crypto.randomBytes(6).toString('hex')}`;
+  const idx = targets.findIndex((t) => t.id === id);
+  const prev = idx >= 0 ? targets[idx] : {};
+
+  const record = {
+    id,
+    name: String(body.name || body.host || prev.name || '').trim(),
+    host: String(body.host || prev.host || '').trim(),
+    sshPort: Number(body.sshPort) || Number(prev.sshPort) || 22,
+    sshUser: String(body.sshUser || prev.sshUser || 'root').trim() || 'root',
+    authType: ['agent', 'password', 'key'].includes(body.authType) ? body.authType : (prev.authType || 'agent'),
+    identityFilePath: String(body.identityFilePath ?? prev.identityFilePath ?? '').trim(),
+    sshHostAlias: String(body.sshHostAlias ?? prev.sshHostAlias ?? '').trim(),
+    sshPassword: resolveSecretValue(body.sshPassword, prev.sshPassword),
+    sshPrivateKey: resolveSecretValue(body.sshPrivateKey, prev.sshPrivateKey),
+    sshPassphrase: resolveSecretValue(body.sshPassphrase, prev.sshPassphrase),
+    webPort: Number(body.webPort) || Number(prev.webPort) || 8443,
+    deployRoot: String(body.deployRoot || prev.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
+    killPortConflict: body.killPortConflict !== undefined ? Boolean(body.killPortConflict) : Boolean(prev.killPortConflict),
+    adminUser: String(body.adminUser || prev.adminUser || 'admin').trim() || 'admin',
+    adminPass: resolveSecretValue(body.adminPass, prev.adminPass),
+    gatewayToken: String(body.gatewayToken ?? prev.gatewayToken ?? '').trim(),
+    domain: cleanDomainInput(body.domain ?? prev.domain ?? ''),
+    proxyMode: ['direct', 'nginx', 'caddy'].includes(body.proxyMode) ? body.proxyMode : (prev.proxyMode || 'direct'),
+    lastTestStatus: String(body.lastTestStatus ?? prev.lastTestStatus ?? ''),
+    lastDeployedUrl: String(body.lastDeployedUrl ?? prev.lastDeployedUrl ?? ''),
+    lastDeployedAt: String(body.lastDeployedAt ?? prev.lastDeployedAt ?? ''),
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (idx >= 0) {
+    targets[idx] = record;
+  } else {
+    targets.unshift(record);
+  }
+  await writeSavedTargetsRaw(targets);
+  return { record, targets };
+}
+
+async function patchSavedTargetStatus(targetId, patch) {
+  if (!targetId) return;
+  const targets = await readSavedTargetsRaw();
+  const idx = targets.findIndex((t) => t.id === targetId);
+  if (idx < 0) return;
+  targets[idx] = {
+    ...targets[idx],
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeSavedTargetsRaw(targets);
+}
+
+/* ============================================================================
+ * 4. ~/.ssh/config Parser & Local SSH Keys Discovery
+ * ========================================================================== */
+
+const IGNORED_SSH_HOSTS = new Set([
+  'github.com',
+  'ssh.github.com',
+  'gist.github.com',
+  'gitlab.com',
+  'bitbucket.org',
+  'codeberg.org',
+  'vs-ssh.visualstudio.com',
+]);
+
+function expandHome(rawPath) {
+  const s = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+  if (!s) return '';
+  const home = os.homedir();
+  if (s === '~') return home;
+  if (s.startsWith('~/') || s.startsWith('~\\')) {
+    return path.normalize(path.join(home, s.slice(2)));
+  }
+  if (s.startsWith('%d/')) {
+    return path.normalize(path.join(home, s.slice(3)));
+  }
+  return path.normalize(s);
+}
+
+function discoverLocalSshKeys() {
+  const sshDir = path.join(os.homedir(), '.ssh');
+  if (!fs.existsSync(sshDir)) return [];
+  const results = [];
+  const skipNames = new Set(['config', 'known_hosts', 'known_hosts.old', 'authorized_keys', 'environment']);
+  try {
+    const entries = fs.readdirSync(sshDir, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      if (skipNames.has(e.name) || e.name.endsWith('.pub') || e.name.endsWith('.bak')) continue;
+      const full = path.join(sshDir, e.name);
+      try {
+        const fd = fs.openSync(full, 'r');
+        const headBuf = Buffer.alloc(128);
+        const bytesRead = fs.readSync(fd, headBuf, 0, 128, 0);
+        fs.closeSync(fd);
+        const headStr = headBuf.subarray(0, bytesRead).toString('utf8');
+        if (headStr.includes('PRIVATE KEY')) {
+          results.push({ name: e.name, path: full });
+        }
+      } catch {
+        // Ignore unreadable files
+      }
+    }
+  } catch {
+    // Ignore directory read errors
+  }
+  return results;
+}
+
+function parseSshConfigText(text) {
+  const blocks = [];
+  const globalDefaults = {};
+  let currentPatterns = null;
+  let currentOpts = {};
+
+  const flushBlock = () => {
+    if (!currentPatterns || currentPatterns.length === 0) return;
+    if (currentPatterns.length === 1 && currentPatterns[0] === '*') {
+      Object.assign(globalDefaults, currentOpts);
+    } else {
+      blocks.push({ patterns: currentPatterns, opts: { ...currentOpts } });
+    }
+  };
+
+  const lines = String(text || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    // Match `Key Value` or `Key=Value`
+    const m = trimmed.match(/^([A-Za-z][A-Za-z0-9]*)\s*(?:=|\s+)\s*(.+)$/);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    let val = m[2].trim();
+    // Strip inline unquoted comments
+    if (!val.startsWith('"') && val.includes(' #')) {
+      val = val.slice(0, val.indexOf(' #')).trim();
+    }
+    val = val.replace(/^["']|["']$/g, '');
+
+    if (key === 'host') {
+      flushBlock();
+      currentPatterns = val.split(/\s+/).map((p) => p.trim()).filter(Boolean);
+      currentOpts = {};
+    } else if (key === 'match') {
+      flushBlock();
+      currentPatterns = null;
+      currentOpts = {};
+    } else if (currentPatterns) {
+      if (currentOpts[key] === undefined) {
+        currentOpts[key] = val;
+      }
+    } else if (globalDefaults[key] === undefined) {
+      globalDefaults[key] = val;
+    }
+  }
+  flushBlock();
+
+  const hosts = [];
+  const seenAliases = new Set();
+
+  for (const block of blocks) {
+    for (const alias of block.patterns) {
+      if (!alias || alias.includes('*') || alias.includes('?') || alias.startsWith('!')) continue;
+      const lowerAlias = alias.toLowerCase();
+      if (IGNORED_SSH_HOSTS.has(lowerAlias)) continue;
+      const hostName = block.opts.hostname || globalDefaults.hostname || alias;
+      if (IGNORED_SSH_HOSTS.has(String(hostName).toLowerCase())) continue;
+      if (seenAliases.has(alias)) continue;
+      seenAliases.add(alias);
+
+      const rawIdFile = block.opts.identityfile || globalDefaults.identityfile || '';
+      const resolvedIdFile = rawIdFile ? expandHome(rawIdFile) : '';
+      const idFileExists = resolvedIdFile ? fs.existsSync(resolvedIdFile) : false;
+
+      hosts.push({
+        alias,
+        host: hostName,
+        user: block.opts.user || globalDefaults.user || 'root',
+        port: Number(block.opts.port || globalDefaults.port) || 22,
+        identityFile: resolvedIdFile,
+        identityFileExists: idFileExists,
+        proxyJump: block.opts.proxyjump || globalDefaults.proxyjump || '',
+      });
+    }
+  }
+
+  return hosts;
+}
+
+function importLocalSshConfig() {
+  const configPath = path.join(os.homedir(), '.ssh', 'config');
+  const localKeys = discoverLocalSshKeys();
+  if (!fs.existsSync(configPath)) {
+    return { ok: true, exists: false, configPath, hosts: [], localKeys };
+  }
+  try {
+    const content = fs.readFileSync(configPath, 'utf8');
+    const hosts = parseSshConfigText(content);
+    return { ok: true, exists: true, configPath, hosts, localKeys };
+  } catch (err) {
+    return { ok: false, exists: true, configPath, hosts: [], localKeys, error: err.message };
+  }
+}
+
+/* ============================================================================
+ * 5. Native OpenSSH / SCP Execution Engine (Windows & POSIX)
+ * ========================================================================== */
+
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function sshShellQuote(val) {
+  return `'${String(val == null ? '' : val).replace(/'/g, "'\\''")}'`;
+}
+
+function cleanDomainInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function validateSshTarget(body) {
+  const host = String(body?.host || '').trim();
+  const sshUser = String(body?.sshUser || 'root').trim() || 'root';
+  const sshPort = Number(body?.sshPort) || 22;
+  if (!host || /\s/.test(host) || host.startsWith('-')) {
+    throw new HttpError(400, '请填写有效的目标服务器 IP 或域名');
+  }
+  if (!sshUser || /[\s'"`;$&|<>]/.test(sshUser) || sshUser.startsWith('-')) {
+    throw new HttpError(400, '无效的 SSH 用户名');
+  }
+  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+    throw new HttpError(400, 'SSH 端口必须在 1–65535 之间');
+  }
+  return { host, sshUser, sshPort };
+}
+
+function probeTcpSocket(host, port, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const sock = net.createConnection({ host, port });
+    let settled = false;
+    const done = (ok, errMsg, errCode) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve({
+        ok,
+        latencyMs: Math.max(1, Date.now() - start),
+        error: errMsg || null,
+        code: errCode || null,
+      });
+    };
+    sock.setTimeout(timeoutMs);
+    sock.on('connect', () => done(true, null, null));
+    sock.on('timeout', () => done(false, `TCP 连接超时 (${timeoutMs}ms): ${host}:${port}`, 'ETIMEDOUT'));
+    sock.on('error', (err) => done(false, `${err.code || 'ERR'}: ${err.message}`, err.code || 'ERR'));
+  });
+}
+
+function runExecFile(cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    execFile(
+      cmd,
+      args,
+      { windowsHide: true, maxBuffer: 8 * 1024 * 1024, ...opts },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          error: err ? err.message : null,
+          durationMs: Math.max(1, Date.now() - start),
+        });
+      }
+    );
+  });
+}
+
+async function checkSshAvailable() {
+  const res = await runExecFile('ssh', ['-V'], { timeout: 4000 });
+  const combined = `${res.stdout} ${res.stderr}`.trim();
+  const available = combined.toLowerCase().includes('openssh') || combined.toLowerCase().includes('ssh');
+  return {
+    available,
+    version: combined.split(/\r?\n/)[0] || '',
+  };
+}
+
+async function lockPrivateKeyPermissions(keyFile) {
+  if (IS_WINDOWS) {
+    const winUser = process.env.USERNAME || os.userInfo().username;
+    if (winUser) {
+      await runExecFile(
+        'icacls',
+        [keyFile, '/inheritance:r', '/grant:r', `${winUser}:(R)`],
+        { timeout: 5000 }
+      );
+    }
+  } else {
+    await fsp.chmod(keyFile, 0o600).catch(() => {});
+  }
+}
+
+async function prepareSshInvocation(body, forScp = false) {
+  const { host, sshUser, sshPort } = validateSshTarget(body);
+  const authType = ['agent', 'password', 'key'].includes(body.authType) ? body.authType : 'agent';
+  const timeoutSec = Math.max(4, Math.min(30, Math.round((Number(body.connectTimeoutMs) || 10_000) / 1000)));
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mcpr-deployer-ssh-'));
+
+  const cleanup = () => fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+
+  try {
+    const env = { ...process.env };
+    const args = [
+      '-o', 'StrictHostKeyChecking=accept-new',
+      '-o', `ConnectTimeout=${timeoutSec}`,
+      '-o', 'ServerAliveInterval=15',
+      '-o', 'ServerAliveCountMax=3',
+      '-o', 'NumberOfPasswordPrompts=1',
+      forScp ? '-P' : '-p',
+      String(sshPort),
+    ];
+
+    if (body.proxyJump && String(body.proxyJump).trim() && !/\s/.test(String(body.proxyJump).trim())) {
+      args.push('-J', String(body.proxyJump).trim());
+    }
+
+    const setupAskPass = async (secretText) => {
+      const secretFile = path.join(tempDir, 'secret.txt');
+      await fsp.writeFile(secretFile, String(secretText), { encoding: 'utf8', mode: 0o600 });
+      let scriptPath;
+      if (IS_WINDOWS) {
+        scriptPath = path.join(tempDir, 'askpass.cmd');
+        const selfInvoke = isSeaMode()
+          ? `"${process.execPath}" --internal-askpass "${secretFile}"`
+          : `"${process.execPath}" "${__filename}" --internal-askpass "${secretFile}"`;
+        await fsp.writeFile(scriptPath, `@echo off\r\n${selfInvoke}\r\n`, 'utf8');
+      } else {
+        scriptPath = path.join(tempDir, 'askpass.sh');
+        await fsp.writeFile(
+          scriptPath,
+          `#!/bin/sh\ncat ${sshShellQuote(secretFile)}\n`,
+          { encoding: 'utf8', mode: 0o700 }
+        );
+      }
+      env.SSH_ASKPASS = scriptPath;
+      env.SSH_ASKPASS_REQUIRE = 'force';
+      env.DISPLAY = 'mcpr:0';
+    };
+
+    if (authType === 'password') {
+      const pwd = String(body.sshPassword || '');
+      if (!pwd) {
+        throw new HttpError(400, '已选择 SSH 密码认证，但未填写 SSH 密码');
+      }
+      args.push(
+        '-o', 'PubkeyAuthentication=no',
+        '-o', 'PreferredAuthentications=password,keyboard-interactive'
+      );
+      await setupAskPass(pwd);
+    } else if (authType === 'key') {
+      let rawKey = String(body.sshPrivateKey || '').trim();
+      const keyPathInput = expandHome(body.identityFilePath || '');
+      if (!rawKey && keyPathInput) {
+        if (!fs.existsSync(keyPathInput)) {
+          throw new HttpError(400, `指定的私钥文件不存在: ${keyPathInput}`);
+        }
+        rawKey = await fsp.readFile(keyPathInput, 'utf8');
+      }
+      if (!rawKey) {
+        throw new HttpError(400, '已选择 SSH 私钥认证，请粘贴私钥内容或选择私钥文件');
+      }
+      const keyFile = path.join(tempDir, 'id_key');
+      await fsp.writeFile(keyFile, rawKey.replace(/\r\n/g, '\n').trim() + '\n', {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      await lockPrivateKeyPermissions(keyFile);
+      args.push('-i', keyFile, '-o', 'IdentitiesOnly=yes');
+      if (String(body.sshPassphrase || '')) {
+        await setupAskPass(body.sshPassphrase);
+      } else {
+        args.push('-o', 'BatchMode=yes');
+      }
+    } else {
+      // authType === 'agent': uses local ~/.ssh/config + ssh-agent + optional identityFilePath
+      const idFile = expandHome(body.identityFilePath || '');
+      if (idFile && fs.existsSync(idFile)) {
+        // Copy to locked temp file on Windows in case original file has broad NTFS ACLs
+        const tempKey = path.join(tempDir, 'id_agent_key');
+        try {
+          await fsp.copyFile(idFile, tempKey);
+          await lockPrivateKeyPermissions(tempKey);
+          args.push('-i', tempKey);
+        } catch {
+          args.push('-i', idFile);
+        }
+      }
+      if (String(body.sshPassphrase || '')) {
+        await setupAskPass(body.sshPassphrase);
+      } else {
+        args.push('-o', 'BatchMode=yes');
+      }
+    }
+
+    const sshTargetHost = String(body.sshHostAlias || '').trim() && authType === 'agent' && !body.hostOverride
+      ? host
+      : host;
+
+    return {
+      host,
+      sshUser,
+      sshPort,
+      authType,
+      tempDir,
+      target: `${sshUser}@${sshTargetHost}`,
+      args,
+      env,
+      cleanup,
+    };
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+}
+
+async function execRemoteSsh(body, remoteScript, timeoutMs = 30_000) {
+  const ctx = await prepareSshInvocation(body, false);
+  try {
+    return await runExecFile('ssh', [...ctx.args, ctx.target, remoteScript], {
+      env: ctx.env,
+      timeout: timeoutMs,
+    });
+  } finally {
+    await ctx.cleanup();
+  }
+}
+
+async function execRemoteScpUpload(body, localFilePath, remoteDestPath, timeoutMs = 90_000) {
+  const ctx = await prepareSshInvocation(body, true);
+  try {
+    return await runExecFile('scp', [...ctx.args, localFilePath, `${ctx.target}:${remoteDestPath}`], {
+      env: ctx.env,
+      timeout: timeoutMs,
+    });
+  } finally {
+    await ctx.cleanup();
+  }
+}
+
+function parseSshKv(stdout) {
+  const out = {};
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim();
+    if (/^[A-Z0-9_]+$/.test(key)) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function formatFriendlySshError(stderrOrErr, authType) {
+  const s = String(stderrOrErr || '').trim();
+  if (/Permission denied/i.test(s)) {
+    if (authType === 'password') {
+      return 'SSH 密码认证被拒绝：请核对用户名与密码，或确认服务端 /etc/ssh/sshd_config 允许 PasswordAuthentication yes';
+    }
+    if (authType === 'key') {
+      return 'SSH 私钥认证被拒绝：请确认私钥与目标服务器 ~/.ssh/authorized_keys 匹配（如有私钥口令请填写）';
+    }
+    return '本机免密 SSH 登录被拒绝：目标服务器未授权本机公钥，请改用「SSH 密码」或「SSH 私钥」认证';
+  }
+  if (/UNPROTECTED PRIVATE KEY FILE/i.test(s)) {
+    return 'SSH 私钥权限过宽被 OpenSSH 拒绝，请改用粘贴私钥或检查文件权限';
+  }
+  if (/Connection refused/i.test(s)) {
+    return 'SSH 端口连接被拒绝 (Connection refused)，请核对服务器 IP 与 SSH 端口号';
+  }
+  if (/Operation timed out|Connection timed out|timed out/i.test(s)) {
+    return 'SSH 连接超时，请检查服务器公网 IP 以及云厂商安全组是否已放行 SSH 端口';
+  }
+  if (/Could not resolve hostname/i.test(s)) {
+    return '无法解析目标主机域名/别名，请检查 IP 或域名拼写';
+  }
+  const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.slice(-2).join(' | ') || 'SSH 连接失败';
+}
+
+/* ============================================================================
+ * 6. Real Native SSH & Environment Pre-Flight Check (`POST /api/ssh/test`)
+ * ========================================================================== */
+
+async function runSshPreflightTest(rawBody) {
+  const body = await resolveTargetSecrets(rawBody);
+  const { host, sshUser, sshPort } = validateSshTarget(body);
+  const webPort = Number(body.webPort) || 8443;
+  const deployRoot = String(body.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay';
+  const timeoutMs = Math.max(4000, Math.min(25_000, Number(body.connectTimeoutMs) || 10_000));
+
+  const checks = [];
+
+  // Step 1: Direct TCP socket RTT check
+  const tcpRes = await probeTcpSocket(host, sshPort, timeoutMs);
+  const allowAliasFallback = !tcpRes.ok && (tcpRes.code === 'ENOTFOUND' || Boolean(body.proxyJump));
+
+  if (tcpRes.ok) {
+    checks.push({
+      id: 'tcp',
+      label: `TCP SSH 端口连通性 (:${sshPort})`,
+      status: 'pass',
+      latencyMs: tcpRes.latencyMs,
+      detail: `${host}:${sshPort} TCP 握手成功 (${tcpRes.latencyMs} ms)`,
+    });
+  } else if (allowAliasFallback) {
+    checks.push({
+      id: 'tcp',
+      label: `TCP SSH 路由检查 (:${sshPort})`,
+      status: 'warn',
+      latencyMs: tcpRes.latencyMs,
+      detail: `使用本机 ~/.ssh/config 别名或跳板机路由连接 ${host}`,
+    });
+  } else {
+    checks.push(
+      {
+        id: 'tcp',
+        label: `TCP SSH 端口连通性 (:${sshPort})`,
+        status: 'fail',
+        latencyMs: tcpRes.latencyMs,
+        detail: tcpRes.error,
+      },
+      {
+        id: 'ssh',
+        label: 'SSH 登录鉴权验证',
+        status: 'fail',
+        latencyMs: 0,
+        detail: '跳过：TCP 端口不可达',
+      },
+      {
+        id: 'runtime',
+        label: '系统资源与 Node.js 运行时',
+        status: 'fail',
+        latencyMs: 0,
+        detail: '跳过：SSH 未连通',
+      },
+      {
+        id: 'port',
+        label: `目标网页与网关端口检测 (:${webPort})`,
+        status: 'fail',
+        latencyMs: 0,
+        detail: '跳过：SSH 未连通',
+      }
+    );
+    if (body.id || body.targetId) {
+      await patchSavedTargetStatus(body.id || body.targetId, { lastTestStatus: 'fail' });
+    }
+    return {
+      ok: false,
+      rttMs: null,
+      checks,
+      hostFacts: null,
+      error: tcpRes.error,
+    };
+  }
+
+  // Step 2: Single remote probe script
+  const probeScript = [
+    'export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/node22/bin',
+    'echo "__MCPR_PROBE_START__"',
+    'echo "WHOAMI=$(whoami 2>/dev/null || id -un 2>/dev/null || echo unknown)"',
+    'echo "UID_NUM=$(id -u 2>/dev/null || echo 1000)"',
+    'echo "OS_NAME=$( ( . /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" ) || uname -sr 2>/dev/null || echo Linux )"',
+    'echo "KERNEL=$(uname -sr 2>/dev/null || echo Linux)"',
+    'echo "ARCH=$(uname -m 2>/dev/null || echo unknown)"',
+    'echo "CPU_CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"',
+    'MEM_LINE=$(free -m 2>/dev/null | awk \'/^Mem:/{print $2"|"$7}\')',
+    'echo "MEM_INFO=${MEM_LINE:-0|0}"',
+    `DISK_FREE=$(df -BG ${sshShellQuote(deployRoot)} 2>/dev/null | awk 'NR==2{gsub(/G/,"",$4); print $4}')`,
+    'if [ -z "$DISK_FREE" ]; then DISK_FREE=$(df -BG / 2>/dev/null | awk \'NR==2{gsub(/G/,"",$4); print $4}\'); fi',
+    'echo "DISK_GB=${DISK_FREE:-0}"',
+    'echo "NODE_VER=$(node -v 2>/dev/null || echo none)"',
+    'NGX_VER="none"',
+    'if command -v nginx >/dev/null 2>&1; then NGX_VER=$(nginx -v 2>&1 | head -n 1); elif [ -x /www/server/nginx/sbin/nginx ]; then NGX_VER=$(/www/server/nginx/sbin/nginx -v 2>&1 | head -n 1); fi',
+    'echo "NGINX_INFO=$NGX_VER"',
+    'echo "BAOTA_NGINX=$( [ -d /www/server/panel/vhost/nginx ] && echo yes || echo no )"',
+    'echo "CADDY_INFO=$(caddy version 2>/dev/null | head -n 1 || echo none)"',
+    'echo "SYSTEMD_INFO=$(command -v systemctl >/dev/null 2>&1 && systemctl --version 2>/dev/null | head -n 1 || echo none)"',
+    'FW_INFO="none"',
+    'if command -v ufw >/dev/null 2>&1; then FW_INFO="ufw:$(ufw status 2>/dev/null | head -n 1)"; elif command -v firewall-cmd >/dev/null 2>&1; then FW_INFO="firewalld:$(firewall-cmd --state 2>/dev/null || echo inactive)"; fi',
+    'echo "FIREWALL_INFO=$FW_INFO"',
+    'SUDO_PREFIX=""',
+    'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1; then sudo -n true 2>/dev/null && SUDO_PREFIX="sudo -n"; fi',
+    `PORT_LINE=$($SUDO_PREFIX ss -H -tlnp "sport = :${webPort}" 2>/dev/null | head -n 1)`,
+    `if [ -z "$PORT_LINE" ]; then PORT_LINE=$($SUDO_PREFIX ss -tlnp 2>/dev/null | grep -E ":${webPort}[[:space:]]" | head -n 1); fi`,
+    `if [ -z "$PORT_LINE" ] && command -v netstat >/dev/null 2>&1; then PORT_LINE=$($SUDO_PREFIX netstat -tlnp 2>/dev/null | grep -E ":${webPort}[[:space:]]" | head -n 1); fi`,
+    'if [ -z "$PORT_LINE" ]; then',
+    '  echo "PORT_RAW=FREE"',
+    'else',
+    '  PORT_PID=$(printf "%s" "$PORT_LINE" | sed -nE \'s/.*pid=([0-9]+).*/\\1/p\')',
+    '  if [ -z "$PORT_PID" ]; then PORT_PID=$(printf "%s" "$PORT_LINE" | sed -nE \'s|.*[[:space:]]([0-9]+)/[^[:space:]]+.*|\\1|p\'); fi',
+    '  PORT_PROC=$(printf "%s" "$PORT_LINE" | sed -nE \'s/.*users:\\(\\("([^"]+)".*/\\1/p\')',
+    '  if [ -z "$PORT_PROC" ] && [ -n "$PORT_PID" ]; then PORT_PROC=$($SUDO_PREFIX ps -p "$PORT_PID" -o comm= 2>/dev/null | head -n 1); fi',
+    '  PORT_ARGS=""',
+    '  PORT_UNIT=""',
+    '  if [ -n "$PORT_PID" ]; then',
+    '    PORT_ARGS=$($SUDO_PREFIX ps -p "$PORT_PID" -o args= 2>/dev/null | head -n 1)',
+    '    PORT_UNIT=$($SUDO_PREFIX systemctl status "$PORT_PID" 2>/dev/null | head -n 1 | sed -nE \'s/^[^A-Za-z0-9]*([A-Za-z0-9_.@-]+\\.service).*/\\1/p\')',
+    '  fi',
+    `  PUBLIC_PROBE=$(curl -fsS --max-time 2 http://127.0.0.1:${webPort}/api/public-info 2>/dev/null || echo "")`,
+    '  echo "PORT_RAW=BUSY"',
+    '  echo "PORT_PID=$PORT_PID"',
+    '  echo "PORT_PROC=$PORT_PROC"',
+    '  echo "PORT_UNIT=$PORT_UNIT"',
+    '  echo "PORT_ARGS=$PORT_ARGS"',
+    '  echo "PORT_HTTP=$PUBLIC_PROBE"',
+    'fi',
+    'echo "__MCPR_PROBE_END__"',
+  ].join('\n');
+
+  let sshRes;
+  try {
+    sshRes = await execRemoteSsh(body, probeScript, timeoutMs + 12_000);
+  } catch (err) {
+    checks.push({
+      id: 'ssh',
+      label: 'SSH 登录鉴权验证',
+      status: 'fail',
+      latencyMs: 0,
+      detail: err.message,
+    });
+    return {
+      ok: false,
+      rttMs: tcpRes.ok ? tcpRes.latencyMs : null,
+      checks,
+      hostFacts: null,
+      error: err.message,
+    };
+  }
+
+  if (!sshRes.ok || !sshRes.stdout.includes('__MCPR_PROBE_START__')) {
+    const friendly = formatFriendlySshError(sshRes.stderr || sshRes.error, body.authType || 'agent');
+    checks.push(
+      {
+        id: 'ssh',
+        label: 'SSH 登录鉴权验证',
+        status: 'fail',
+        latencyMs: sshRes.durationMs,
+        detail: friendly,
+      },
+      {
+        id: 'runtime',
+        label: '系统资源与 Node.js 运行时',
+        status: 'fail',
+        latencyMs: 0,
+        detail: '跳过：SSH 鉴权未通过',
+      },
+      {
+        id: 'port',
+        label: `目标网页与网关端口检测 (:${webPort})`,
+        status: 'fail',
+        latencyMs: 0,
+        detail: '跳过：SSH 鉴权未通过',
+      }
+    );
+    if (body.id || body.targetId) {
+      await patchSavedTargetStatus(body.id || body.targetId, { lastTestStatus: 'fail' });
+    }
+    return {
+      ok: false,
+      rttMs: tcpRes.ok ? tcpRes.latencyMs : null,
+      checks,
+      hostFacts: null,
+      error: friendly,
+    };
+  }
+
+  const kv = parseSshKv(sshRes.stdout);
+  const authDesc =
+    body.authType === 'password'
+      ? 'SSH 密码认证'
+      : body.authType === 'key'
+      ? 'SSH 私钥认证'
+      : '本机密钥 / SSH Config';
+
+  const rttMs = tcpRes.ok ? tcpRes.latencyMs : Math.min(sshRes.durationMs, 250);
+  const osDisplay = kv.OS_NAME || kv.KERNEL || 'Linux';
+  const arch = kv.ARCH || 'x86_64';
+  const cpuCores = Math.max(1, parseInt(kv.CPU_CORES || '1', 10) || 1);
+  const [memTotalStr, memFreeStr] = String(kv.MEM_INFO || '0|0').split('|');
+  const memMb = parseInt(memTotalStr || '0', 10) || 0;
+  const memFreeMb = parseInt(memFreeStr || '0', 10) || 0;
+  const diskFreeGb = parseInt(kv.DISK_GB || '0', 10) || 0;
+  const nodeVersion = kv.NODE_VER && kv.NODE_VER !== 'none' ? kv.NODE_VER : null;
+  const nodeMajor = nodeVersion ? parseInt(nodeVersion.replace(/^v/i, ''), 10) || 0 : 0;
+  const hasNginx = Boolean(kv.NGINX_INFO && kv.NGINX_INFO !== 'none');
+  const isBaotaNginx = kv.BAOTA_NGINX === 'yes';
+  const hasCaddy = Boolean(kv.CADDY_INFO && kv.CADDY_INFO !== 'none');
+  const hasSystemd = Boolean(kv.SYSTEMD_INFO && kv.SYSTEMD_INFO !== 'none');
+  const firewall = kv.FIREWALL_INFO && kv.FIREWALL_INFO !== 'none' ? kv.FIREWALL_INFO : '未启用系统防火墙';
+
+  checks.push({
+    id: 'ssh',
+    label: 'SSH 登录鉴权验证',
+    status: 'pass',
+    latencyMs: sshRes.durationMs,
+    detail: `${kv.WHOAMI || sshUser}@${host}:${sshPort} (${authDesc}) · ${osDisplay} (${arch})`,
+  });
+
+  const nodeSummary =
+    nodeMajor >= 18
+      ? `Node.js ${nodeVersion} 已就绪`
+      : nodeVersion
+      ? `当前 Node ${nodeVersion} (< v18)，一键部署将自动升级至 Node ${AUTO_NODE_LTS_VER}`
+      : `未安装 Node.js（一键部署将自动安装官方 Node ${AUTO_NODE_LTS_VER} LTS）`;
+
+  checks.push({
+    id: 'runtime',
+    label: '系统资源与 Node.js 运行时',
+    status: nodeMajor >= 18 ? 'pass' : 'warn',
+    latencyMs: 1,
+    detail: `${cpuCores} 核 CPU · 内存可用 ${memFreeMb}/${memMb} MB · 磁盘剩余 ${diskFreeGb} GB · ${nodeSummary}`,
+  });
+
+  // Port Conflict Analysis
+  let portStatus = 'free';
+  let portOccupier = '';
+  const portPid = kv.PORT_PID || '';
+  const portProc = kv.PORT_PROC || '';
+  const portUnit = kv.PORT_UNIT || '';
+  const portArgs = kv.PORT_ARGS || '';
+  const portHttp = kv.PORT_HTTP || '';
+
+  if (kv.PORT_RAW === 'BUSY') {
+    const isMcpRelay =
+      portHttp.includes('MCP Relay') ||
+      /mcp-relay/i.test(portUnit) ||
+      /mcp-relay|server\.mjs/i.test(portArgs);
+
+    if (isMcpRelay) {
+      portStatus = 'mcp-relay';
+      portOccupier = `MCP Relay 服务运行中${portPid ? ` (PID ${portPid}` : ''}${portUnit ? `, ${portUnit})` : portPid ? ')' : ''}`;
+      checks.push({
+        id: 'port',
+        label: `目标网页与网关端口检测 (:${webPort})`,
+        status: 'pass',
+        latencyMs: 1,
+        detail: `端口 :${webPort} 当前已运行 MCP Relay（一键部署将平滑热更新并保留已有数据与网关 Token）`,
+      });
+    } else {
+      portStatus = 'occupied';
+      const parts = [
+        portProc || '未知进程',
+        portPid ? `PID ${portPid}` : '',
+        portUnit ? `systemd: ${portUnit}` : '',
+      ].filter(Boolean);
+      portOccupier = parts.join(' · ');
+      checks.push({
+        id: 'port',
+        label: `目标网页与网关端口检测 (:${webPort})`,
+        status: 'warn',
+        latencyMs: 1,
+        detail: `端口 :${webPort} 已被其它进程占用 (${portOccupier})！请更换端口，或勾选「自动停止冲突服务」`,
+      });
+    }
+  } else {
+    portStatus = 'free';
+    portOccupier = '';
+    checks.push({
+      id: 'port',
+      label: `目标网页与网关端口检测 (:${webPort})`,
+      status: 'pass',
+      latencyMs: 1,
+      detail: `端口 :${webPort} 空闲可用 (FREE)`,
+    });
+  }
+
+  const proxyStackParts = [
+    hasSystemd ? 'systemd 就绪' : '无 systemd (将使用后台守护)',
+    hasNginx ? (isBaotaNginx ? 'Nginx 已安装 (宝塔面板环境)' : 'Nginx 已安装') : 'Nginx 未安装',
+    hasCaddy ? 'Caddy 已安装' : 'Caddy 未安装',
+    firewall,
+  ];
+  checks.push({
+    id: 'env_stack',
+    label: '守护进程与反向代理环境',
+    status: 'pass',
+    latencyMs: 1,
+    detail: proxyStackParts.join(' · '),
+  });
+
+  const hostFacts = {
+    user: kv.WHOAMI || sshUser,
+    isRoot: kv.UID_NUM === '0',
+    os: osDisplay,
+    arch,
+    cpuCores,
+    memMb,
+    memFreeMb,
+    diskFreeGb,
+    nodeVersion,
+    hasNginx,
+    isBaotaNginx,
+    hasCaddy,
+    hasSystemd,
+    firewall,
+    portStatus,
+    portOccupier,
+    portPid: portPid ? Number(portPid) : null,
+    portUnit,
+  };
+
+  if (body.id || body.targetId) {
+    await patchSavedTargetStatus(body.id || body.targetId, { lastTestStatus: 'ok' });
+  }
+
+  return {
+    ok: true,
+    rttMs,
+    checks,
+    hostFacts,
+  };
+}
+
+/* ============================================================================
+ * 7. 6-Stage Server Suite Deployment Engine (`POST /api/deploy`)
+ * ========================================================================== */
+
+const deployJobs = new Map();
+
+function createInitialStages() {
+  return [
+    { id: 'prepare', index: 1, title: '环境准备与 Node.js 运行时', status: 'pending', detail: '等待执行', durationMs: 0 },
+    { id: 'upload', index: 2, title: '单包极速上传服务端与网页端', status: 'pending', detail: '等待执行', durationMs: 0 },
+    { id: 'auth_config', index: 3, title: '写入管理员凭证与网关配置', status: 'pending', detail: '等待执行', durationMs: 0 },
+    { id: 'service', index: 4, title: '启动 systemd 服务与防火墙放行', status: 'pending', detail: '等待执行', durationMs: 0 },
+    { id: 'domain_proxy', index: 5, title: '域名与 HTTPS 反向代理配置', status: 'pending', detail: '等待执行', durationMs: 0 },
+    { id: 'verify', index: 6, title: '本机到公网端到端可达性验收', status: 'pending', detail: '等待执行', durationMs: 0 },
+  ];
+}
+
+function createDeployJob() {
+  const jobId = `dep_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const job = {
+    jobId,
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    currentStage: 'prepare',
+    stages: createInitialStages(),
+    logs: [],
+    result: null,
+    error: null,
+    listeners: new Set(),
+  };
+  deployJobs.set(jobId, job);
+  return job;
+}
+
+function serializeJob(job) {
+  return {
+    jobId: job.jobId,
+    status: job.status,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    currentStage: job.currentStage,
+    stages: job.stages,
+    logs: job.logs,
+    result: job.result,
+    error: job.error,
+  };
+}
+
+function notifyJobListeners(job) {
+  if (!job.listeners || job.listeners.size === 0) return;
+  const payload = `data: ${JSON.stringify(serializeJob(job))}\n\n`;
+  for (const res of job.listeners) {
+    try {
+      res.write(payload);
+    } catch {
+      job.listeners.delete(res);
+    }
+  }
+}
+
+function jobLog(job, stageId, level, text, onCliLog) {
+  const entry = {
+    ts: new Date().toISOString(),
+    stage: stageId,
+    level,
+    text: String(text || ''),
+  };
+  job.logs.push(entry);
+  if (typeof onCliLog === 'function') {
+    onCliLog(entry);
+  }
+  notifyJobListeners(job);
+}
+
+function updateJobStage(job, stageId, patch) {
+  job.currentStage = stageId;
+  const st = job.stages.find((s) => s.id === stageId);
+  if (st) {
+    Object.assign(st, patch);
+  }
+  notifyJobListeners(job);
+}
+
+function probePublicHttpUrl(targetUrl, timeoutMs = 6500) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (err) {
+      resolve({ ok: false, statusCode: 0, body: '', error: err.message });
+      return;
+    }
+    const client = parsed.protocol === 'https:' ? https : http;
+    const start = Date.now();
+    const req = client.request(
+      targetUrl,
+      {
+        method: 'GET',
+        timeout: timeoutMs,
+        rejectUnauthorized: false,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': `mcp-relay-deployer/${DEPLOYER_VERSION}`,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const bodyStr = Buffer.concat(chunks).toString('utf8');
+          const statusCode = res.statusCode || 0;
+          resolve({
+            ok: statusCode >= 200 && statusCode < 400,
+            statusCode,
+            latencyMs: Math.max(1, Date.now() - start),
+            body: bodyStr,
+            error: null,
+          });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ ok: false, statusCode: 0, body: '', error: `Timeout after ${timeoutMs}ms` });
+    });
+    req.on('error', (err) => {
+      resolve({ ok: false, statusCode: 0, body: '', error: `${err.code || 'ERR'}: ${err.message}` });
+    });
+    req.end();
+  });
+}
+
+function generateStrongPassword(len = 14) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function buildPbkdf2AdminAuthRecord(username, password) {
+  const saltBytes = crypto.randomBytes(16);
+  const saltHex = saltBytes.toString('hex');
+  // Hash using raw 16-byte salt buffer (exact match with server/server.mjs verifyAdminPassword)
+  const hashHex = crypto.pbkdf2Sync(String(password), saltBytes, PBKDF2_ITERATIONS, 32, 'sha256').toString('hex');
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    username,
+    kdf: 'PBKDF2-SHA256',
+    algorithm: 'pbkdf2-sha256',
+    digest: 'sha256',
+    iterations: PBKDF2_ITERATIONS,
+    saltHex,
+    hashHex,
+    salt: saltHex,
+    hash: hashHex,
+    passwordHash: hashHex,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function buildNginxVhostConfig({ domain, webPort, sslCertPath, sslKeyPath }) {
+  const safeDomain = domain.replace(/[^a-z0-9.-]/gi, '');
+  const mapVar = `$mcpr_upgrade_${safeDomain.replace(/[.-]/g, '_')}`;
+
+  const proxyLocationBlock = [
+    '    client_max_body_size 60m;',
+    '',
+    '    location / {',
+    `        proxy_pass http://127.0.0.1:${webPort};`,
+    '        proxy_http_version 1.1;',
+    '        proxy_set_header Upgrade $http_upgrade;',
+    `        proxy_set_header Connection ${mapVar};`,
+    '        proxy_set_header Host $host;',
+    '        proxy_set_header X-Real-IP $remote_addr;',
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    '        proxy_set_header X-Forwarded-Proto $scheme;',
+    '        proxy_buffering off;',
+    '        proxy_cache off;',
+    '        proxy_read_timeout 3600s;',
+    '        proxy_send_timeout 3600s;',
+    '    }',
+  ].join('\n');
+
+  if (sslCertPath && sslKeyPath) {
+    return [
+      `# Managed by MCP Relay Deployer v${DEPLOYER_VERSION}`,
+      `map $http_upgrade ${mapVar} {`,
+      '    default upgrade;',
+      "    ''      close;",
+      '}',
+      '',
+      'server {',
+      '    listen 80;',
+      `    server_name ${safeDomain};`,
+      '    return 301 https://$host$request_uri;',
+      '}',
+      '',
+      'server {',
+      '    listen 443 ssl;',
+      `    server_name ${safeDomain};`,
+      '',
+      `    ssl_certificate ${sslCertPath};`,
+      `    ssl_certificate_key ${sslKeyPath};`,
+      '    ssl_protocols TLSv1.2 TLSv1.3;',
+      '    ssl_session_cache shared:MCPRSSL:10m;',
+      '    ssl_session_timeout 10m;',
+      '',
+      proxyLocationBlock,
+      '}',
+      '',
+    ].join('\n');
+  }
+
+  return [
+    `# Managed by MCP Relay Deployer v${DEPLOYER_VERSION}`,
+    `map $http_upgrade ${mapVar} {`,
+    '    default upgrade;',
+    "    ''      close;",
+    '}',
+    '',
+    'server {',
+    '    listen 80;',
+    `    server_name ${safeDomain};`,
+    '',
+    proxyLocationBlock,
+    '}',
+    '',
+  ].join('\n');
+}
+
+async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
+  let activeStage = 'prepare';
+  let localTempDir = null;
+
+  try {
+    const body = await resolveTargetSecrets(rawBody);
+    const { host, sshUser, sshPort } = validateSshTarget(body);
+    const webPort = Number(body.webPort) || 8443;
+    if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535 || webPort === sshPort) {
+      throw new HttpError(400, `无效的网页与网关端口: ${webPort}（不可与 SSH 端口 ${sshPort} 相同）`);
+    }
+
+    const deployRoot = String(body.deployRoot || '/opt/mcp-relay').trim().replace(/\/+$/, '') || '/opt/mcp-relay';
+    const nodeName = String(body.name || host).trim() || host;
+    const adminUser = String(body.adminUser || 'admin').trim() || 'admin';
+    let adminPass = String(body.adminPass || '').trim();
+    let adminPassGenerated = false;
+    if (!adminPass) {
+      adminPass = generateStrongPassword(14);
+      adminPassGenerated = true;
+    }
+    if (adminPass.length < 6) {
+      throw new HttpError(400, '网页端管理员密码长度至少需要 6 位');
+    }
+
+    const domain = cleanDomainInput(body.domain || '');
+    const proxyMode = domain
+      ? (['direct', 'nginx', 'caddy'].includes(body.proxyMode) ? body.proxyMode : 'direct')
+      : 'direct';
+    const killPortConflict = Boolean(body.killPortConflict);
+    const customToken = String(body.customToken || '').trim();
+
+    // Resolve real IP/hostname if `host` is an alias in ~/.ssh/config
+    let publicHost = host;
+    try {
+      const imported = importLocalSshConfig();
+      const aliasHit = imported.hosts.find((h) => h.alias === host && h.host);
+      if (aliasHit && aliasHit.host) {
+        publicHost = aliasHit.host;
+      }
+    } catch {
+      // keep host
+    }
+
+    /* ----------------------------------------------------------------------
+     * STAGE 1: prepare — SSH connect, mkdirs, ensure Node.js >= 18 (v22.14.0)
+     * -------------------------------------------------------------------- */
+    activeStage = 'prepare';
+    let stageStart = Date.now();
+    updateJobStage(job, 'prepare', { status: 'running', detail: `正在连接 ${sshUser}@${host}:${sshPort}...` });
+    jobLog(job, 'prepare', 'info', `正在建立 SSH 连接: ${sshUser}@${host}:${sshPort}，部署目录: ${deployRoot}`, onCliLog);
+
+    const stage1Script = [
+      'set -e',
+      'export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/node22/bin',
+      'SUDO=""',
+      'if [ "$(id -u)" != "0" ]; then',
+      '  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then',
+      '    SUDO="sudo -n"',
+      '  fi',
+      'fi',
+      `$SUDO mkdir -p ${sshShellQuote(`${deployRoot}/server`)} ${sshShellQuote(`${deployRoot}/web`)} ${sshShellQuote(`${deployRoot}/instances`)}`,
+      'NODE_BIN="$(command -v node || true)"',
+      'NODE_MAJOR=0',
+      'if [ -n "$NODE_BIN" ]; then',
+      '  NODE_MAJOR="$($NODE_BIN -v 2>/dev/null | sed -E \'s/^v([0-9]+).*/\\1/\' || echo 0)"',
+      'fi',
+      'AUTO_INSTALLED="false"',
+      'if [ -z "$NODE_BIN" ] || [ "${NODE_MAJOR:-0}" -lt 18 ] 2>/dev/null; then',
+      '  ARCH="$(uname -m)"',
+      '  case "$ARCH" in',
+      '    x86_64|amd64) NARCH="x64" ;;',
+      '    aarch64|arm64) NARCH="arm64" ;;',
+      '    *) echo "ERR_UNSUPPORTED_ARCH=$ARCH"; exit 11 ;;',
+      '  esac',
+      `  NVER="${AUTO_NODE_LTS_VER}"`,
+      '  TARBALL_GZ="node-${NVER}-linux-${NARCH}.tar.gz"',
+      '  TMP_TAR="/tmp/mcpr-${TARBALL_GZ}"',
+      '  rm -f "$TMP_TAR"',
+      '  if ! curl -fsSL --connect-timeout 10 --max-time 120 "https://npmmirror.com/mirrors/node/${NVER}/${TARBALL_GZ}" -o "$TMP_TAR" 2>/dev/null; then',
+      '    curl -fsSL --connect-timeout 12 --max-time 180 "https://nodejs.org/dist/${NVER}/${TARBALL_GZ}" -o "$TMP_TAR"',
+      '  fi',
+      '  if [ "$(id -u)" = "0" ] || [ -n "$SUDO" ]; then',
+      '    $SUDO mkdir -p /usr/local',
+      '    $SUDO tar -xzf "$TMP_TAR" -C /usr/local --strip-components=1',
+      '    NODE_BIN="/usr/local/bin/node"',
+      '  else',
+      '    mkdir -p "$HOME/.local/node22"',
+      '    tar -xzf "$TMP_TAR" -C "$HOME/.local/node22" --strip-components=1',
+      '    NODE_BIN="$HOME/.local/node22/bin/node"',
+      '  fi',
+      '  rm -f "$TMP_TAR"',
+      '  AUTO_INSTALLED="true"',
+      'fi',
+      'EXISTING_TOKEN=""',
+      'if [ -f /etc/mcp-relay/server.env ]; then',
+      '  EXISTING_TOKEN=$(grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/server.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      'elif [ -n "$SUDO" ] && $SUDO test -f /etc/mcp-relay/server.env 2>/dev/null; then',
+      '  EXISTING_TOKEN=$($SUDO grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/server.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      'fi',
+      'if [ -z "$EXISTING_TOKEN" ] && [ -f /etc/mcp-relay/agent.env ]; then',
+      '  EXISTING_TOKEN=$(grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/agent.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      'fi',
+      'SSL_FOUND="none"',
+      ...(domain
+        ? [
+            `if [ -f ${sshShellQuote(`/www/server/panel/vhost/cert/${domain}/fullchain.pem`)} ] && [ -f ${sshShellQuote(`/www/server/panel/vhost/cert/${domain}/privkey.pem`)} ]; then`,
+            '  SSL_FOUND="baota"',
+            `elif [ -f ${sshShellQuote(`/etc/letsencrypt/live/${domain}/fullchain.pem`)} ] && [ -f ${sshShellQuote(`/etc/letsencrypt/live/${domain}/privkey.pem`)} ]; then`,
+            '  SSL_FOUND="letsencrypt"',
+            'fi',
+          ]
+        : []),
+      'echo "NODE_BIN=$NODE_BIN"',
+      'echo "NODE_VER=$($NODE_BIN -v)"',
+      'echo "AUTO_INSTALLED=$AUTO_INSTALLED"',
+      'echo "EXISTING_TOKEN=$EXISTING_TOKEN"',
+      'echo "SSL_FOUND=$SSL_FOUND"',
+    ].join('\n');
+
+    const prepRes = await execRemoteSsh(body, stage1Script, 210_000);
+    if (!prepRes.ok) {
+      throw new Error(`阶段 1 环境准备失败: ${formatFriendlySshError(prepRes.stderr || prepRes.stdout || prepRes.error, body.authType)}`);
+    }
+    const prepKv = parseSshKv(prepRes.stdout);
+    const nodeBin = prepKv.NODE_BIN || '/usr/local/bin/node';
+    const nodeVer = prepKv.NODE_VER || AUTO_NODE_LTS_VER;
+    if (prepKv.AUTO_INSTALLED === 'true') {
+      jobLog(job, 'prepare', 'ok', `已自动下载并安装官方 Node.js ${nodeVer} (${nodeBin})`, onCliLog);
+    } else {
+      jobLog(job, 'prepare', 'ok', `远端 Node.js 运行时已就绪: ${nodeVer} (${nodeBin})`, onCliLog);
+    }
+    updateJobStage(job, 'prepare', {
+      status: 'done',
+      detail: `${prepKv.AUTO_INSTALLED === 'true' ? '已自动安装 ' : ''}Node ${nodeVer} · 目录已就绪`,
+      durationMs: Date.now() - stageStart,
+    });
+
+    /* ----------------------------------------------------------------------
+     * STAGE 2: upload — Pack embedded payload into single .tar.gz + 1 SCP!
+     * -------------------------------------------------------------------- */
+    activeStage = 'upload';
+    stageStart = Date.now();
+    const payload = loadPayloadFiles();
+    const hasServerEntry = payload.files.some((f) => f.relPath === 'server/server.mjs');
+    const hasWebEntry = payload.files.some((f) => f.relPath === 'web/index.html');
+    if (!hasServerEntry || !hasWebEntry) {
+      throw new Error('内置部署包不完整：缺少 server/server.mjs 或 web/index.html');
+    }
+
+    updateJobStage(job, 'upload', {
+      status: 'running',
+      detail: `正在打包 ${payload.files.length} 个服务端与网页文件...`,
+    });
+
+    localTempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mcpr-payload-'));
+    const tarGzBuf = buildPayloadTarGzBuffer(payload.files);
+    const localTarPath = path.join(localTempDir, 'mcpr-suite-payload.tar.gz');
+    await fsp.writeFile(localTarPath, tarGzBuf);
+    const sizeKb = (tarGzBuf.length / 1024).toFixed(1);
+
+    const remoteTmpTar = `/tmp/mcpr-suite-${job.jobId}.tar.gz`;
+    jobLog(
+      job,
+      'upload',
+      'info',
+      `已离线打包 ${payload.files.length} 个文件 (${sizeKb} KB .tar.gz)，正在通过单次 SCP 直传至服务器...`,
+      onCliLog
+    );
+
+    const scpRes = await execRemoteScpUpload(body, localTarPath, remoteTmpTar, 120_000);
+    if (!scpRes.ok) {
+      throw new Error(`阶段 2 SCP 上传失败: ${formatFriendlySshError(scpRes.stderr || scpRes.error, body.authType)}`);
+    }
+
+    const extractScript = [
+      'set -e',
+      'SUDO=""',
+      'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
+      `$SUDO tar -xzf ${sshShellQuote(remoteTmpTar)} -C ${sshShellQuote(deployRoot)}`,
+      `rm -f ${sshShellQuote(remoteTmpTar)}`,
+      `$SUDO test -f ${sshShellQuote(`${deployRoot}/server/server.mjs`)}`,
+      `$SUDO test -f ${sshShellQuote(`${deployRoot}/web/index.html`)}`,
+      'echo "EXTRACT_OK=true"',
+    ].join('\n');
+
+    const extRes = await execRemoteSsh(body, extractScript, 30_000);
+    if (!extRes.ok || !extRes.stdout.includes('EXTRACT_OK=true')) {
+      throw new Error(`阶段 2 解压套件失败: ${(extRes.stderr || extRes.stdout || 'tar extract failed').trim()}`);
+    }
+
+    jobLog(
+      job,
+      'upload',
+      'ok',
+      `单包 SCP 上传并解压完成：${payload.files.length} 个文件 (${sizeKb} KB) -> ${deployRoot}/{server,web}`,
+      onCliLog
+    );
+    updateJobStage(job, 'upload', {
+      status: 'done',
+      detail: `单包直传 ${payload.files.length} 个文件 (${sizeKb} KB, ${scpRes.durationMs} ms)`,
+      durationMs: Date.now() - stageStart,
+    });
+
+    /* ----------------------------------------------------------------------
+     * STAGE 3: auth_config — PBKDF2-SHA256 admin-auth.json + /etc/mcp-relay/server.env
+     * -------------------------------------------------------------------- */
+    activeStage = 'auth_config';
+    stageStart = Date.now();
+    updateJobStage(job, 'auth_config', {
+      status: 'running',
+      detail: `正在生成 PBKDF2-SHA256 管理员密钥与网关配置...`,
+    });
+
+    const preservedToken = String(prepKv.EXISTING_TOKEN || '').trim().replace(/^["']|["']$/g, '');
+    const gatewayToken =
+      customToken ||
+      preservedToken ||
+      `mcpr_live_${crypto.randomBytes(16).toString('hex')}`;
+
+    let publicUrl;
+    if (domain) {
+      if (proxyMode === 'caddy') {
+        publicUrl = `https://${domain}`;
+      } else if (proxyMode === 'nginx') {
+        publicUrl = prepKv.SSL_FOUND && prepKv.SSL_FOUND !== 'none' ? `https://${domain}` : `http://${domain}`;
+      } else {
+        publicUrl = `http://${domain}:${webPort}`;
+      }
+    } else {
+      const formattedHost = publicHost.includes(':') && !publicHost.startsWith('[') ? `[${publicHost}]` : publicHost;
+      publicUrl = `http://${formattedHost}:${webPort}`;
+    }
+
+    const adminAuthRecord = buildPbkdf2AdminAuthRecord(adminUser, adminPass);
+    const adminAuthB64 = Buffer.from(JSON.stringify(adminAuthRecord, null, 2) + '\n', 'utf8').toString('base64');
+
+    const serverEnvContent = [
+      `MCP_RELAY_NODE_ID=${nodeName}`,
+      'MCP_RELAY_HOST=0.0.0.0',
+      `MCP_RELAY_PORT=${webPort}`,
+      `MCP_RELAY_TOKEN=${gatewayToken}`,
+      `MCP_RELAY_ROOT=${deployRoot}`,
+      `MCP_RELAY_WEB_DIR=${deployRoot}/web`,
+      `MCP_RELAY_PUBLIC_URL=${publicUrl}`,
+      `MCP_RELAY_AUTH_USER=${adminUser}`,
+      'MCP_RELAY_CORS_ORIGIN=*',
+    ].join('\n') + '\n';
+    const serverEnvB64 = Buffer.from(serverEnvContent, 'utf8').toString('base64');
+
+    const stage3Script = [
+      'set -e',
+      'SUDO=""',
+      'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
+      `echo ${sshShellQuote(adminAuthB64)} | base64 -d | $SUDO tee ${sshShellQuote(`${deployRoot}/admin-auth.json`)} >/dev/null`,
+      `$SUDO chmod 600 ${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
+      `echo ${sshShellQuote(serverEnvB64)} | base64 -d | $SUDO tee ${sshShellQuote(`${deployRoot}/server.env`)} >/dev/null`,
+      `$SUDO chmod 600 ${sshShellQuote(`${deployRoot}/server.env`)}`,
+      '$SUDO mkdir -p /etc/mcp-relay 2>/dev/null || true',
+      `if [ -d /etc/mcp-relay ]; then`,
+      `  echo ${sshShellQuote(serverEnvB64)} | base64 -d | $SUDO tee /etc/mcp-relay/server.env >/dev/null`,
+      '  $SUDO chmod 600 /etc/mcp-relay/server.env',
+      'fi',
+      'echo "AUTH_CONFIG_OK=true"',
+    ].join('\n');
+
+    const authCfgRes = await execRemoteSsh(body, stage3Script, 25_000);
+    if (!authCfgRes.ok || !authCfgRes.stdout.includes('AUTH_CONFIG_OK=true')) {
+      throw new Error(`阶段 3 写入配置失败: ${(authCfgRes.stderr || authCfgRes.stdout || 'write failed').trim()}`);
+    }
+
+    jobLog(
+      job,
+      'auth_config',
+      'ok',
+      `已写入 PBKDF2-SHA256 (120,000 次迭代) 管理员凭证 (${adminUser}) 与 /etc/mcp-relay/server.env (${preservedToken && !customToken ? '已保留原有网关 Token' : '已生成全新网关 Token'})`,
+      onCliLog
+    );
+    updateJobStage(job, 'auth_config', {
+      status: 'done',
+      detail: `管理员 ${adminUser} · PUBLIC_URL=${publicUrl}`,
+      durationMs: Date.now() - stageStart,
+    });
+
+    /* ----------------------------------------------------------------------
+     * STAGE 4: service — Resolve port conflict, systemd mcp-relay.service, firewall, local check
+     * -------------------------------------------------------------------- */
+    activeStage = 'service';
+    stageStart = Date.now();
+    updateJobStage(job, 'service', {
+      status: 'running',
+      detail: `正在注册并启动 mcp-relay.service (:${webPort})...`,
+    });
+
+    const systemdUnitContent = [
+      '[Unit]',
+      `Description=MCP Relay Server & Web Workbench (${nodeName})`,
+      'After=network-online.target',
+      'Wants=network-online.target',
+      '',
+      '[Service]',
+      'Type=simple',
+      'Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'EnvironmentFile=/etc/mcp-relay/server.env',
+      `WorkingDirectory=${deployRoot}`,
+      `ExecStart=${nodeBin} ${deployRoot}/server/server.mjs`,
+      'Restart=always',
+      'RestartSec=3',
+      'LimitNOFILE=65535',
+      '',
+      '[Install]',
+      'WantedBy=multi-user.target',
+      '',
+    ].join('\n');
+    const unitB64 = Buffer.from(systemdUnitContent, 'utf8').toString('base64');
+    const loginPayloadB64 = Buffer.from(JSON.stringify({ username: adminUser, password: adminPass }), 'utf8').toString('base64');
+
+    const stage4Script = [
+      'set -e',
+      'export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'SUDO=""',
+      'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
+      // Stop legacy mcp-relay-agent.service if present
+      'if command -v systemctl >/dev/null 2>&1; then',
+      '  if systemctl list-unit-files 2>/dev/null | grep -q "^mcp-relay-agent.service"; then',
+      '    $SUDO systemctl stop mcp-relay-agent.service 2>/dev/null || true',
+      '    $SUDO systemctl disable mcp-relay-agent.service 2>/dev/null || true',
+      '    echo "STOPPED_LEGACY=true"',
+      '  fi',
+      'fi',
+      // Optional port conflict cleanup (never touch sshd!)
+      ...(killPortConflict
+        ? [
+            `CONFLICT_LINE=$($SUDO ss -H -tlnp "sport = :${webPort}" 2>/dev/null | head -n 1 || true)`,
+            `if [ -z "$CONFLICT_LINE" ]; then CONFLICT_LINE=$($SUDO ss -tlnp 2>/dev/null | grep -E ":${webPort}[[:space:]]" | head -n 1 || true); fi`,
+            'if [ -n "$CONFLICT_LINE" ]; then',
+            '  CPID=$(printf "%s" "$CONFLICT_LINE" | sed -nE \'s/.*pid=([0-9]+).*/\\1/p\')',
+            '  if [ -n "$CPID" ]; then',
+            '    CARGS=$($SUDO ps -p "$CPID" -o args= 2>/dev/null || true)',
+            '    CUNIT=$($SUDO systemctl status "$CPID" 2>/dev/null | head -n 1 | sed -nE \'s/^[^A-Za-z0-9]*([A-Za-z0-9_.@-]+\\.service).*/\\1/p\' || true)',
+            '    case "$CUNIT" in',
+            '      mcp-relay.service|ssh.service|sshd.service) ;;',
+            '      *.service)',
+            '        $SUDO systemctl stop "$CUNIT" 2>/dev/null || true',
+            '        $SUDO systemctl disable "$CUNIT" 2>/dev/null || true',
+            '        echo "KILLED_CONFLICT_UNIT=$CUNIT"',
+            '        ;;',
+            '    esac',
+            '    if ! printf "%s" "$CARGS" | grep -q "sshd"; then',
+            '      $SUDO kill -TERM "$CPID" 2>/dev/null || true',
+            '      sleep 0.5',
+            '    fi',
+            '  fi',
+            'fi',
+          ]
+        : []),
+      'SERVICE_MODE="nohup"',
+      'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
+      `  echo ${sshShellQuote(unitB64)} | base64 -d | $SUDO tee /etc/systemd/system/mcp-relay.service >/dev/null`,
+      '  $SUDO systemctl daemon-reload',
+      '  $SUDO systemctl enable mcp-relay.service >/dev/null 2>&1 || true',
+      '  $SUDO systemctl restart mcp-relay.service',
+      '  SERVICE_MODE="systemd"',
+      'else',
+      `  $SUDO pkill -f "${deployRoot}/server/server.mjs" 2>/dev/null || true`,
+      '  sleep 0.5',
+      `  ( set -a; . ${sshShellQuote(`${deployRoot}/server.env`)}; set +a; nohup ${sshShellQuote(nodeBin)} ${sshShellQuote(`${deployRoot}/server/server.mjs`)} > ${sshShellQuote(`${deployRoot}/mcp-relay.log`)} 2>&1 < /dev/null & )`,
+      '  SERVICE_MODE="nohup"',
+      'fi',
+      // Open firewall ports if ufw or firewalld is active
+      'if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then',
+      `  $SUDO ufw allow ${webPort}/tcp >/dev/null 2>&1 || true`,
+      ...(domain && proxyMode !== 'direct'
+        ? [
+            '  $SUDO ufw allow 80/tcp >/dev/null 2>&1 || true',
+            '  $SUDO ufw allow 443/tcp >/dev/null 2>&1 || true',
+          ]
+        : []),
+      '  echo "FW_OPENED=ufw"',
+      'elif command -v firewall-cmd >/dev/null 2>&1 && [ "$($SUDO firewall-cmd --state 2>/dev/null || true)" = "running" ]; then',
+      `  $SUDO firewall-cmd --permanent --add-port=${webPort}/tcp >/dev/null 2>&1 || true`,
+      ...(domain && proxyMode !== 'direct'
+        ? [
+            '  $SUDO firewall-cmd --permanent --add-port=80/tcp >/dev/null 2>&1 || true',
+            '  $SUDO firewall-cmd --permanent --add-port=443/tcp >/dev/null 2>&1 || true',
+          ]
+        : []),
+      '  $SUDO firewall-cmd --reload >/dev/null 2>&1 || true',
+      '  echo "FW_OPENED=firewalld"',
+      'fi',
+      // Verify local HTTP endpoint (up to 8 attempts)
+      'LOCAL_OK="false"',
+      'PUB_INFO=""',
+      'for i in 1 2 3 4 5 6 7 8; do',
+      `  PUB_INFO=$(curl -fsS --max-time 3 http://127.0.0.1:${webPort}/api/public-info 2>/dev/null || true)`,
+      '  if [ -n "$PUB_INFO" ]; then LOCAL_OK="true"; break; fi',
+      `  HEALTH_FALLBACK=$(curl -fsS --max-time 3 -H ${sshShellQuote(`Authorization: Bearer ${gatewayToken}`)} http://127.0.0.1:${webPort}/api/health 2>/dev/null || true)`,
+      '  if [ -n "$HEALTH_FALLBACK" ]; then LOCAL_OK="true"; PUB_INFO="$HEALTH_FALLBACK"; break; fi',
+      '  sleep 1',
+      'done',
+      // Verify admin login works end-to-end against server's PBKDF2 implementation; self-heal via /api/auth/setup if needed
+      'if [ "$LOCAL_OK" = "true" ]; then',
+      `  LOGIN_PAYLOAD=$(echo ${sshShellQuote(loginPayloadB64)} | base64 -d)`,
+      `  LOGIN_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/login 2>/dev/null || echo 000)`,
+      '  if [ "$LOGIN_CODE" = "401" ] || [ "$LOGIN_CODE" = "403" ]; then',
+      `    $SUDO rm -f ${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
+      '    if [ "$SERVICE_MODE" = "systemd" ]; then $SUDO systemctl restart mcp-relay.service; sleep 1; fi',
+      `    curl -fsS --max-time 4 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/setup >/dev/null 2>&1 || true`,
+      `    $SUDO chmod 600 ${sshShellQuote(`${deployRoot}/admin-auth.json`)} 2>/dev/null || true`,
+      '  fi',
+      'fi',
+      'echo "SERVICE_MODE=$SERVICE_MODE"',
+      'echo "LOCAL_OK=$LOCAL_OK"',
+      'echo "PUB_INFO=$PUB_INFO"',
+      'if [ "$LOCAL_OK" != "true" ] && [ "$SERVICE_MODE" = "systemd" ]; then',
+      '  $SUDO journalctl -u mcp-relay.service -n 25 --no-pager 2>&1 || true',
+      'fi',
+    ].join('\n');
+
+    const svcRes = await execRemoteSsh(body, stage4Script, 45_000);
+    const svcKv = parseSshKv(svcRes.stdout);
+    if (svcKv.KILLED_CONFLICT_UNIT) {
+      jobLog(job, 'service', 'warn', `已自动停止并禁用占用端口的旧服务: ${svcKv.KILLED_CONFLICT_UNIT}`, onCliLog);
+    }
+    if (svcKv.STOPPED_LEGACY === 'true') {
+      jobLog(job, 'service', 'info', '已平滑停用旧版 mcp-relay-agent.service 并切换至全新 mcp-relay.service', onCliLog);
+    }
+    if (!svcRes.ok || svcKv.LOCAL_OK !== 'true') {
+      const tail = String(svcRes.stderr || svcRes.stdout || '').trim().split(/\r?\n/).slice(-8).join(' | ');
+      throw new Error(`阶段 4 服务启动或本机健康检查失败 (127.0.0.1:${webPort}): ${tail || '无响应'}`);
+    }
+
+    jobLog(
+      job,
+      'service',
+      'ok',
+      `守护服务 (${svcKv.SERVICE_MODE || 'systemd'}) 已启动并通过 http://127.0.0.1:${webPort}/api/public-info 健康校验`,
+      onCliLog
+    );
+    updateJobStage(job, 'service', {
+      status: 'done',
+      detail: `${svcKv.SERVICE_MODE || 'systemd'} 运行中 · 127.0.0.1:${webPort} 200 OK`,
+      durationMs: Date.now() - stageStart,
+    });
+
+    /* ----------------------------------------------------------------------
+     * STAGE 5: domain_proxy — Optional Nginx (Standard / Baota) or Caddy HTTPS
+     * -------------------------------------------------------------------- */
+    activeStage = 'domain_proxy';
+    stageStart = Date.now();
+
+    if (!domain || proxyMode === 'direct') {
+      jobLog(job, 'domain_proxy', 'info', `当前使用直连模式 (${publicUrl})，跳过 Nginx / Caddy 反向代理配置`, onCliLog);
+      updateJobStage(job, 'domain_proxy', {
+        status: 'skipped',
+        detail: '直连模式 (未启用 Nginx/Caddy 反代)',
+        durationMs: 0,
+      });
+    } else if (proxyMode === 'nginx') {
+      updateJobStage(job, 'domain_proxy', {
+        status: 'running',
+        detail: `正在为域名 ${domain} 配置 Nginx 反向代理...`,
+      });
+
+      let sslCertPath = '';
+      let sslKeyPath = '';
+      if (prepKv.SSL_FOUND === 'baota') {
+        sslCertPath = `/www/server/panel/vhost/cert/${domain}/fullchain.pem`;
+        sslKeyPath = `/www/server/panel/vhost/cert/${domain}/privkey.pem`;
+      } else if (prepKv.SSL_FOUND === 'letsencrypt') {
+        sslCertPath = `/etc/letsencrypt/live/${domain}/fullchain.pem`;
+        sslKeyPath = `/etc/letsencrypt/live/${domain}/privkey.pem`;
+      }
+
+      const nginxConfText = buildNginxVhostConfig({
+        domain,
+        webPort,
+        sslCertPath,
+        sslKeyPath,
+      });
+      const nginxConfB64 = Buffer.from(nginxConfText, 'utf8').toString('base64');
+
+      const nginxScript = [
+        'set -e',
+        'export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        'SUDO=""',
+        'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
+        'NGX_BIN=""',
+        'if [ -x /www/server/nginx/sbin/nginx ]; then NGX_BIN="/www/server/nginx/sbin/nginx"; elif command -v nginx >/dev/null 2>&1; then NGX_BIN="$(command -v nginx)"; fi',
+        'if [ -z "$NGX_BIN" ]; then',
+        '  if command -v apt-get >/dev/null 2>&1; then',
+        '    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true',
+        '    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y nginx >/dev/null',
+        '  elif command -v dnf >/dev/null 2>&1; then',
+        '    $SUDO dnf install -y nginx >/dev/null',
+        '  elif command -v yum >/dev/null 2>&1; then',
+        '    $SUDO yum install -y nginx >/dev/null',
+        '  fi',
+        '  NGX_BIN="$(command -v nginx || echo "")"',
+        'fi',
+        'if [ -z "$NGX_BIN" ]; then echo "ERR_NO_NGINX=true"; exit 21; fi',
+        'if [ -d /www/server/panel/vhost/nginx ]; then',
+        `  CONF_PATH="/www/server/panel/vhost/nginx/mcp-relay-${domain}.conf"`,
+        'else',
+        '  $SUDO mkdir -p /etc/nginx/conf.d',
+        `  CONF_PATH="/etc/nginx/conf.d/mcp-relay-${domain}.conf"`,
+        'fi',
+        `echo ${sshShellQuote(nginxConfB64)} | base64 -d | $SUDO tee "$CONF_PATH" >/dev/null`,
+        '$SUDO "$NGX_BIN" -t',
+        'if ! $SUDO "$NGX_BIN" -s reload 2>/dev/null; then',
+        '  if command -v systemctl >/dev/null 2>&1; then',
+        '    $SUDO systemctl enable nginx >/dev/null 2>&1 || true',
+        '    $SUDO systemctl restart nginx',
+        '  else',
+        '    $SUDO "$NGX_BIN"',
+        '  fi',
+        'fi',
+        'echo "NGX_CONF_PATH=$CONF_PATH"',
+        'echo "NGX_OK=true"',
+      ].join('\n');
+
+      const ngxRes = await execRemoteSsh(body, nginxScript, 90_000);
+      if (!ngxRes.ok || !ngxRes.stdout.includes('NGX_OK=true')) {
+        throw new Error(`阶段 5 Nginx 配置或重载失败: ${(ngxRes.stderr || ngxRes.stdout || 'nginx -t failed').trim()}`);
+      }
+      const ngxKv = parseSshKv(ngxRes.stdout);
+      const sslNote = sslCertPath ? `已自动挂载 SSL 证书 (${sslCertPath})` : '未检测到现成证书，已启用 HTTP :80 反代';
+      jobLog(job, 'domain_proxy', 'ok', `Nginx 反向代理已生效 (${ngxKv.NGX_CONF_PATH || ''}) · ${sslNote}`, onCliLog);
+      updateJobStage(job, 'domain_proxy', {
+        status: 'done',
+        detail: `Nginx 已重载 · ${publicUrl}`,
+        durationMs: Date.now() - stageStart,
+      });
+    } else if (proxyMode === 'caddy') {
+      updateJobStage(job, 'domain_proxy', {
+        status: 'running',
+        detail: `正在为域名 ${domain} 配置 Caddy 自动 HTTPS...`,
+      });
+
+      const caddyBlock = [
+        `# BEGIN MCP-RELAY ${domain}`,
+        `${domain} {`,
+        '    request_body {',
+        '        max_size 60MB',
+        '    }',
+        `    reverse_proxy 127.0.0.1:${webPort} {`,
+        '        flush_interval -1',
+        '    }',
+        '}',
+        `# END MCP-RELAY ${domain}`,
+      ].join('\n');
+      const caddyBlockB64 = Buffer.from(caddyBlock + '\n', 'utf8').toString('base64');
+
+      const caddyScript = [
+        'set -e',
+        'export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        'SUDO=""',
+        'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
+        'if ! command -v caddy >/dev/null 2>&1; then',
+        '  if command -v apt-get >/dev/null 2>&1; then',
+        '    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true',
+        '    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y caddy >/dev/null 2>&1 || true',
+        '  elif command -v dnf >/dev/null 2>&1; then',
+        '    $SUDO dnf install -y caddy >/dev/null 2>&1 || true',
+        '  fi',
+        'fi',
+        'if ! command -v caddy >/dev/null 2>&1; then echo "ERR_NO_CADDY=true"; exit 22; fi',
+        '$SUDO mkdir -p /etc/caddy',
+        '$SUDO touch /etc/caddy/Caddyfile',
+        `$SUDO sed -i '/# BEGIN MCP-RELAY ${domain.replace(/\./g, '\\.')}/,/# END MCP-RELAY ${domain.replace(/\./g, '\\.')}/d' /etc/caddy/Caddyfile`,
+        `echo ${sshShellQuote(caddyBlockB64)} | base64 -d | $SUDO tee -a /etc/caddy/Caddyfile >/dev/null`,
+        'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
+        '  $SUDO systemctl enable caddy >/dev/null 2>&1 || true',
+        '  $SUDO systemctl reload caddy 2>/dev/null || $SUDO systemctl restart caddy',
+        'else',
+        '  $SUDO caddy reload --config /etc/caddy/Caddyfile',
+        'fi',
+        'echo "CADDY_OK=true"',
+      ].join('\n');
+
+      const caddyRes = await execRemoteSsh(body, caddyScript, 90_000);
+      if (!caddyRes.ok || !caddyRes.stdout.includes('CADDY_OK=true')) {
+        throw new Error(`阶段 5 Caddy 自动 HTTPS 配置失败（请确认服务端已安装或可安装 Caddy）: ${(caddyRes.stderr || caddyRes.stdout || '').trim()}`);
+      }
+      jobLog(job, 'domain_proxy', 'ok', `Caddy 自动 HTTPS 反向代理已生效: ${publicUrl} -> 127.0.0.1:${webPort}`, onCliLog);
+      updateJobStage(job, 'domain_proxy', {
+        status: 'done',
+        detail: `Caddy 自动 HTTPS 已重载 · ${publicUrl}`,
+        durationMs: Date.now() - stageStart,
+      });
+    }
+
+    /* ----------------------------------------------------------------------
+     * STAGE 6: verify — Probe publicUrl + '/api/public-info' from local PC!
+     * -------------------------------------------------------------------- */
+    activeStage = 'verify';
+    stageStart = Date.now();
+    const baseUrlNoSlash = publicUrl.replace(/\/+$/, '');
+    const webUrl = `${baseUrlNoSlash}/`;
+    const publicInfoUrl = `${baseUrlNoSlash}/api/public-info`;
+    const mcpGatewayPrefix = `${baseUrlNoSlash}/mcp/<slug>`;
+
+    updateJobStage(job, 'verify', {
+      status: 'running',
+      detail: `正在从本机直接探测公网地址 ${publicInfoUrl}...`,
+    });
+    jobLog(job, 'verify', 'info', `正在从本机验证公网可达性: ${publicInfoUrl}`, onCliLog);
+
+    let probeRes = await probePublicHttpUrl(publicInfoUrl, 6000);
+    if (!probeRes.ok) {
+      // One brief retry (e.g., Caddy TLS cert issuance or Nginx reload warmup)
+      await new Promise((r) => setTimeout(r, 1500));
+      probeRes = await probePublicHttpUrl(publicInfoUrl, 6500);
+    }
+
+    const publicReachable = Boolean(probeRes.ok);
+    let securityGroupTip = '';
+
+    if (publicReachable) {
+      securityGroupTip = '公网直连验证通过！服务端网页工作台与 MCP 网关均已对外就绪。';
+      jobLog(
+        job,
+        'verify',
+        'ok',
+        `公网可达性验证成功 (${probeRes.statusCode} OK, ${probeRes.latencyMs} ms) -> ${webUrl}`,
+        onCliLog
+      );
+      updateJobStage(job, 'verify', {
+        status: 'done',
+        detail: `本机公网直连 200 OK (${probeRes.latencyMs} ms)`,
+        durationMs: Date.now() - stageStart,
+      });
+    } else {
+      if (proxyMode === 'direct') {
+        securityGroupTip = `服务端已在远端 127.0.0.1:${webPort} 启动成功，但本机暂无法从公网连入 ${webUrl}（${probeRes.error || '连接超时'}）。请前往云厂商控制台（阿里云/腾讯云/AWS 安全组）放行入站 TCP ${webPort} 端口！`;
+      } else {
+        securityGroupTip = `服务端与 ${proxyMode.toUpperCase()} 反代已启动，但本机暂无法访问 ${webUrl}（${probeRes.error || '连接未通'}）。请确认域名 ${domain} 已设置 A 记录指向 ${publicHost}，且云安全组已放行 TCP 80 / 443 端口。`;
+      }
+      jobLog(job, 'verify', 'warn', securityGroupTip, onCliLog);
+      updateJobStage(job, 'verify', {
+        status: 'done',
+        detail: '服务端已就绪（需在云安全组放行端口）',
+        durationMs: Date.now() - stageStart,
+      });
+    }
+
+    // Save/update target profile locally
+    if (body.saveProfile !== false) {
+      await upsertSavedTarget({
+        ...body,
+        id: body.id || body.targetId || '',
+        adminUser,
+        adminPass,
+        gatewayToken,
+        lastTestStatus: 'ok',
+        lastDeployedUrl: webUrl,
+        lastDeployedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
+    const finalResult = {
+      ok: true,
+      webUrl,
+      mcpGatewayPrefix,
+      adminUser,
+      adminPass: adminPassGenerated ? adminPass : undefined,
+      adminPassGenerated,
+      gatewayToken,
+      publicReachable,
+      securityGroupTip,
+      nodeVersion: nodeVer,
+      proxyMode,
+      domain: domain || null,
+      webPort,
+      deployRoot,
+    };
+
+    job.result = finalResult;
+    job.status = 'done';
+    job.finishedAt = new Date().toISOString();
+    notifyJobListeners(job);
+    return finalResult;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    updateJobStage(job, activeStage, {
+      status: 'failed',
+      detail: errMsg,
+    });
+    jobLog(job, activeStage, 'error', errMsg, onCliLog);
+    job.error = errMsg;
+    job.status = 'failed';
+    job.finishedAt = new Date().toISOString();
+    notifyJobListeners(job);
+    throw err;
+  } finally {
+    if (localTempDir) {
+      await fsp.rm(localTempDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (job.listeners && job.listeners.size > 0) {
+      for (const res of job.listeners) {
+        try {
+          res.end();
+        } catch {}
+      }
+      job.listeners.clear();
+    }
+  }
+}
+
+/* ============================================================================
+ * 8. Local HTTP Server (`127.0.0.1` Only)
+ * ========================================================================== */
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_JSON_BYTES) {
+        req.destroy();
+        reject(new HttpError(413, 'Request body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8').trim();
+      if (!text) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON request body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function createLocalHttpServer() {
+  return http.createServer(async (req, res) => {
+    try {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = urlObj.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+
+      // 1. GET / -> serves embedded ui.html
+      if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        const html = loadUiHtml();
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      // 2. GET /api/info
+      if (method === 'GET' && pathname === '/api/info') {
+        const payload = loadPayloadFiles();
+        const sshCheck = await checkSshAvailable();
+        const localKeys = discoverLocalSshKeys();
+        sendJson(res, 200, {
+          ok: true,
+          version: DEPLOYER_VERSION,
+          isSea: isSeaMode(),
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.version,
+          payloadFilesCount: payload.files.length,
+          sshAvailable: sshCheck.available,
+          sshVersion: sshCheck.version,
+          serversConfigPath: SERVERS_FILE,
+          localKeys,
+        });
+        return;
+      }
+
+      // 3. CRUD /api/targets
+      if (method === 'GET' && pathname === '/api/targets') {
+        const raw = await readSavedTargetsRaw();
+        sendJson(res, 200, {
+          ok: true,
+          targets: raw.map(maskTargetForClient),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/targets') {
+        const body = await readJsonBody(req);
+        if (!String(body.host || '').trim()) {
+          throw new HttpError(400, '请填写目标服务器 Host / IP');
+        }
+        const { record, targets } = await upsertSavedTarget(body);
+        sendJson(res, 200, {
+          ok: true,
+          target: maskTargetForClient(record),
+          targets: targets.map(maskTargetForClient),
+        });
+        return;
+      }
+
+      const deleteMatch = pathname.match(/^\/api\/targets\/([^/]+)$/);
+      if (method === 'DELETE' && deleteMatch) {
+        const targetId = decodeURIComponent(deleteMatch[1]);
+        const targets = await readSavedTargetsRaw();
+        const filtered = targets.filter((t) => t.id !== targetId);
+        await writeSavedTargetsRaw(filtered);
+        sendJson(res, 200, {
+          ok: true,
+          deletedId: targetId,
+          targets: filtered.map(maskTargetForClient),
+        });
+        return;
+      }
+
+      // 4. GET /api/ssh-config/import
+      if (method === 'GET' && pathname === '/api/ssh-config/import') {
+        const result = importLocalSshConfig();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // 5. POST /api/ssh/test
+      if (method === 'POST' && pathname === '/api/ssh/test') {
+        const body = await readJsonBody(req);
+        const result = await runSshPreflightTest(body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // 6. POST /api/deploy & GET /api/deploy/:jobId/status (polling + optional SSE)
+      if (method === 'POST' && pathname === '/api/deploy') {
+        const body = await readJsonBody(req);
+        validateSshTarget(body);
+        const job = createDeployJob();
+        // Launch deployment asynchronously
+        executeDeploymentPipeline(job, body).catch(() => {});
+        sendJson(res, 200, {
+          ok: true,
+          jobId: job.jobId,
+          status: job.status,
+          stages: job.stages,
+        });
+        return;
+      }
+
+      const statusMatch = pathname.match(/^\/api\/deploy\/([^/]+)\/(status|stream)$/);
+      if (method === 'GET' && statusMatch) {
+        const jobId = decodeURIComponent(statusMatch[1]);
+        const mode = statusMatch[2];
+        const job = deployJobs.get(jobId);
+        if (!job) {
+          throw new HttpError(404, `找不到部署任务: ${jobId}`);
+        }
+
+        const wantsSse =
+          mode === 'stream' ||
+          urlObj.searchParams.get('stream') === '1' ||
+          String(req.headers.accept || '').includes('text/event-stream');
+
+        if (wantsSse) {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          });
+          res.write(`data: ${JSON.stringify(serializeJob(job))}\n\n`);
+          if (job.status === 'done' || job.status === 'failed') {
+            res.end();
+            return;
+          }
+          job.listeners.add(res);
+          req.on('close', () => {
+            job.listeners.delete(res);
+          });
+          return;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          ...serializeJob(job),
+        });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: `Not Found: ${method} ${pathname}` });
+    } catch (err) {
+      const code = err instanceof HttpError && err.statusCode ? err.statusCode : 500;
+      sendJson(res, code, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+}
+
+function listenOnAvailablePort(server, requestedPort) {
+  if (requestedPort > 0) {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(requestedPort, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve(server.address().port);
+      });
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    let candidate = DEFAULT_START_PORT;
+    const maxCandidate = DEFAULT_START_PORT + 40;
+
+    const tryNext = () => {
+      const portToTry = candidate <= maxCandidate ? candidate : 0;
+      const onError = (err) => {
+        if ((err.code === 'EADDRINUSE' || err.code === 'EACCES') && portToTry !== 0) {
+          candidate += 1;
+          tryNext();
+        } else {
+          reject(err);
+        }
+      };
+      server.once('error', onError);
+      server.listen(portToTry, '127.0.0.1', () => {
+        server.removeListener('error', onError);
+        resolve(server.address().port);
+      });
+    };
+
+    tryNext();
+  });
+}
+
+function openBrowserUrl(url) {
+  try {
+    if (IS_WINDOWS) {
+      const child = spawn('cmd.exe', ['/c', 'start', '', url], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } else if (process.platform === 'darwin') {
+      const child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+      child.unref();
+    } else {
+      const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+      child.unref();
+    }
+  } catch {
+    // Non-fatal if headless environment has no browser
+  }
+}
+
+/* ============================================================================
+ * 9. CLI Argument Parser & Entrypoint Modes
+ * ========================================================================== */
+
+function parseCliArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok === '-v' || tok === '--version') {
+      args.version = true;
+      continue;
+    }
+    if (tok === '-h' || tok === '--help') {
+      args.help = true;
+      continue;
+    }
+    if (!tok.startsWith('--')) continue;
+    const eq = tok.indexOf('=');
+    if (eq !== -1) {
+      args[tok.slice(2, eq)] = tok.slice(eq + 1);
+    } else {
+      const key = tok.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        args[key] = next;
+        i += 1;
+      } else {
+        args[key] = true;
+      }
+    }
+  }
+  return args;
+}
+
+function printCliHelp() {
+  console.log(`mcp-relay-deployer v${DEPLOYER_VERSION}
+
+Usage:
+  mcp-relay-deployer [options]
+
+GUI Mode Options:
+  --port <n>               Local HTTP port on 127.0.0.1 (default: 0 -> auto from 17880)
+  --no-open                Do not automatically launch browser on startup
+  --version, -v            Print version and exit
+  --self-test              Verify embedded UI & payload assets and print JSON status
+
+Headless CLI Deploy Mode:
+  --deploy                 Run non-interactive SSH deployment from CLI
+  --host <ip>              Remote Linux server IP or hostname (required with --deploy)
+  --ssh-port <p>           SSH port (default: 22)
+  --user <u>               SSH username (default: root)
+  --agent                  Authenticate using local ~/.ssh/config or ssh-agent (default)
+  --key-file <path>        Authenticate using local SSH private key file
+  --passphrase <secret>    Optional passphrase for encrypted SSH private key
+  --password <pwd>         Authenticate using SSH password
+  --web-port <port>        Remote Web Workbench & MCP Gateway port (default: 8443)
+  --deploy-root <dir>      Remote install directory (default: /opt/mcp-relay)
+  --admin-user <user>      Web Workbench admin username (default: admin)
+  --admin-pass <pass>      Web Workbench admin password (auto-generated if omitted)
+  --domain <domain>        Optional domain name (e.g. mcp.yourdomain.com)
+  --proxy-mode <mode>      direct | nginx | caddy (default: direct)
+  --kill-port-conflict     Automatically stop conflicting non-MCP service on --web-port
+`);
+}
+
+async function runSelfTest() {
+  try {
+    const uiHtml = loadUiHtml();
+    if (!uiHtml || !uiHtml.toLowerCase().includes('<html')) {
+      throw new Error('ui.html failed validation or is empty');
+    }
+    const payload = loadPayloadFiles(true);
+    const hasServer = payload.files.some((f) => f.relPath === 'server/server.mjs');
+    const hasWeb = payload.files.some((f) => f.relPath === 'web/index.html');
+    if (!hasServer || !hasWeb) {
+      throw new Error('Payload missing required server/server.mjs or web/index.html');
+    }
+    // Verify USTAR .tar.gz packer works cleanly
+    const tarGz = buildPayloadTarGzBuffer(payload.files);
+    console.log(
+      JSON.stringify({
+        ok: true,
+        version: DEPLOYER_VERSION,
+        isSea: isSeaMode(),
+        filesCount: payload.files.length,
+        uiBytes: Buffer.byteLength(uiHtml, 'utf8'),
+        archiveBytes: tarGz.length,
+      })
+    );
+    process.exit(0);
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        ok: false,
+        isSea: isSeaMode(),
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+    process.exit(1);
+  }
+}
+
+async function runHeadlessDeploy(cli) {
+  const host = String(cli.host || '').trim();
+  if (!host) {
+    console.error('[mcp-relay-deployer] Error: --host <ip> is required with --deploy');
+    process.exit(1);
+  }
+
+  let authType = 'agent';
+  if (cli.password) {
+    authType = 'password';
+  } else if (cli['key-file']) {
+    authType = 'key';
+  } else if (cli.agent) {
+    authType = 'agent';
+  }
+
+  const deployParams = {
+    name: String(cli.name || host),
+    host,
+    sshPort: Number(cli['ssh-port']) || 22,
+    sshUser: String(cli.user || 'root'),
+    authType,
+    identityFilePath: cli['key-file'] ? String(cli['key-file']) : '',
+    sshPassword: cli.password ? String(cli.password) : '',
+    sshPassphrase: cli.passphrase ? String(cli.passphrase) : '',
+    webPort: Number(cli['web-port']) || 8443,
+    deployRoot: String(cli['deploy-root'] || '/opt/mcp-relay'),
+    adminUser: String(cli['admin-user'] || 'admin'),
+    adminPass: cli['admin-pass'] ? String(cli['admin-pass']) : '',
+    customToken: cli.token ? String(cli.token) : '',
+    domain: cli.domain ? String(cli.domain) : '',
+    proxyMode: cli['proxy-mode'] ? String(cli['proxy-mode']) : (cli.domain ? 'nginx' : 'direct'),
+    killPortConflict: Boolean(cli['kill-port-conflict']),
+  };
+
+  console.log(`=== MCP Relay Deployer v${DEPLOYER_VERSION} (Headless CLI Mode) ===`);
+  const job = createDeployJob();
+  try {
+    const result = await executeDeploymentPipeline(job, deployParams, (entry) => {
+      const tag = entry.level.toUpperCase().padEnd(5, ' ');
+      console.log(`[${entry.stage}] ${tag} ${entry.text}`);
+    });
+    console.log('\n=== Deployment Complete ===');
+    console.log(`Web Workbench URL : ${result.webUrl}`);
+    console.log(`MCP Gateway URL   : ${result.mcpGatewayPrefix}`);
+    console.log(`Admin Username    : ${result.adminUser}`);
+    if (result.adminPass) {
+      console.log(`Admin Password    : ${result.adminPass} (auto-generated)`);
+    }
+    console.log(`Gateway Token     : ${result.gatewayToken}`);
+    console.log(`Public Reachable  : ${result.publicReachable ? 'YES' : 'NO'}`);
+    console.log(`Note              : ${result.securityGroupTip}`);
+    process.exit(0);
+  } catch (err) {
+    console.error(`\n[DEPLOY FAILED] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
+
+async function main() {
+  const rawArgv =
+    isSeaMode() && process.argv[1] && process.argv[1].startsWith('-')
+      ? process.argv.slice(1)
+      : process.argv.slice(2);
+  const cli = parseCliArgs(rawArgv);
+
+  if (cli.version) {
+    console.log(`mcp-relay-deployer v${DEPLOYER_VERSION}`);
+    process.exit(0);
+  }
+
+  if (cli.help) {
+    printCliHelp();
+    process.exit(0);
+  }
+
+  if (cli['self-test']) {
+    await runSelfTest();
+    return;
+  }
+
+  if (cli.deploy) {
+    await runHeadlessDeploy(cli);
+    return;
+  }
+
+  const requestedPort = cli.port !== undefined ? Number(cli.port) : 0;
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    console.error(`[mcp-relay-deployer] Invalid --port: ${cli.port}`);
+    process.exit(1);
+  }
+
+  const server = createLocalHttpServer();
+  const port = await listenOnAvailablePort(server, requestedPort);
+  const localUrl = `http://127.0.0.1:${port}/`;
+  const payload = loadPayloadFiles();
+
+  console.log('');
+  console.log('================================================================');
+  console.log(`  MCP Relay Deployer v${DEPLOYER_VERSION} ${isSeaMode() ? '(Standalone EXE)' : '(Node Mode)'}`);
+  console.log('----------------------------------------------------------------');
+  console.log(`  Deployer GUI  : ${localUrl}`);
+  console.log(`  Embedded Files: ${payload.files.length} suite files ready for offline SCP`);
+  console.log(`  Local Profiles: ${SERVERS_FILE}`);
+  console.log('  Press Ctrl+C to close this deployer window after setup.');
+  console.log('================================================================');
+  console.log('');
+
+  if (!cli['no-open']) {
+    openBrowserUrl(localUrl);
+  }
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((err) => {
+  console.error('[mcp-relay-deployer] Fatal error:', err);
+  process.exit(1);
+});

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="obsidian" data-density="comfortable" data-reduced-motion="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCP Relay — 远程 MCP 部署与运行时工作台</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B0D12'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='5.5' fill='none' stroke='%2322D3EE' stroke-opacity='0.45'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2322D3EE'/%3E%3Ccircle cx='8.5' cy='10' r='2.2' fill='%2322D3EE' fill-opacity='0.85'/%3E%3Ccircle cx='23.5' cy='10' r='2.2' fill='%2322D3EE' fill-opacity='0.85'/%3E%3Ccircle cx='16' cy='25' r='2.2' fill='%2310B981'/%3E%3Cpath d='M10.4 11.4L13.5 14M21.6 11.4L18.5 14M16 19.5V22.8' stroke='%2322D3EE' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="styles/workbench.css" />
+</head>
+<body>
+  <div id="app" class="wb-app" aria-label="MCP Relay Workbench">
+    <div class="wb-boot-splash">
+      <div class="wb-boot-mark">
+        <span class="material-symbols-outlined">hub</span>
+      </div>
+      <div class="wb-boot-text">正在初始化 MCP Relay 工作台…</div>
+    </div>
+  </div>
+
+  <!-- Classic zero-build scripts (strict load order, compatible with file:// & 100% offline) -->
+  <script src="core/icons.js"></script>
+  <script src="core/mock-data.js"></script>
+  <script src="core/store.js"></script>
+  <script src="core/auth.js"></script>
+  <script src="core/adapter.js"></script>
+  <script src="core/workbench.js"></script>
+  <script src="pages/mcp-hub.js"></script>
+  <script src="pages/skills.js"></script>
+  <script src="pages/servers.js"></script>
+  <script src="pages/agent-configs.js"></script>
+  <script src="pages/vault.js"></script>
+  <script src="pages/playground.js"></script>
+  <script src="pages/node-ops.js"></script>
+  <script src="pages/observability.js"></script>
+  <script src="pages/catalog.js"></script>
+  <script src="pages/settings.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      if (window.MCPRelay && typeof window.MCPRelay.boot === 'function') {
+        window.MCPRelay.boot();
+      }
+      if (window.MCPRelayIcons && typeof window.MCPRelayIcons.hydrate === 'function') {
+        window.MCPRelayIcons.hydrate(document.body);
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "mcp-relay-suite",
+  "version": "2.0.0",
+  "description": "Standalone EXE Bootstrapper + Server-Hosted MCP Relay Web Workbench",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "deployer": "node deployer/deployer.cjs",
+    "server": "node server/server.mjs",
+    "build:payload": "node scripts/build-exe.mjs --payload-only",
+    "build:exe": "node scripts/build-exe.mjs"
+  },
+  "devDependencies": {
+    "postject": "^1.0.0-alpha.6"
+  }
+}

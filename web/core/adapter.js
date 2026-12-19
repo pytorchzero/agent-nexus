@@ -533,6 +533,9 @@
     isSelfHostServer: isSelfHostServer,
     getServerGatewayBaseUrl: getServerGatewayBaseUrl,
     getMcpExposedUrl: getMcpExposedUrl,
+    buildAuthenticatedServerDownloadUrl: function (serverInput, apiPathWithQuery) {
+      return buildAuthenticatedServerDownloadUrl(serverInput, apiPathWithQuery);
+    },
 
     testServerConnection: function (serverInput, onStep) {
       var server = resolveServer(serverInput);
@@ -3115,6 +3118,1392 @@
         }
       };
     });
+  };
+
+  /* ---- Migration, Archive Export, Super-Gateway & Magpie Sync APIs ---- */
+
+  function resolveServerAuthToken(srv) {
+    var selfHosted = isSelfHostServer(srv);
+    if (selfHosted) {
+      return (
+        (global.MCPRelay && global.MCPRelay.auth && typeof global.MCPRelay.auth.getSessionToken === 'function' && global.MCPRelay.auth.getSessionToken()) ||
+        (srv && srv.token) ||
+        (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken) ||
+        ''
+      );
+    }
+    return (
+      (srv && srv.token) ||
+      (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken) ||
+      ''
+    );
+  }
+
+  function buildAuthenticatedServerDownloadUrl(serverInput, apiPathWithQuery) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var cleanPath = String(apiPathWithQuery || '');
+    if (cleanPath && cleanPath.charAt(0) !== '/') cleanPath = '/' + cleanPath;
+    var selfHosted = isSelfHostServer(srv);
+    var base = (selfHosted && isHttpOrigin()) ? global.location.origin : getServerGatewayBaseUrl(srv);
+    if (!base) {
+      base = isHttpOrigin() ? global.location.origin : 'http://127.0.0.1:8443';
+    }
+    var fullUrl = String(base).replace(/\/+$/, '') + cleanPath;
+    var authToken = resolveServerAuthToken(srv);
+    if (authToken) {
+      var sep = fullUrl.indexOf('?') >= 0 ? '&' : '?';
+      fullUrl += sep + 'token=' + encodeURIComponent(authToken);
+    }
+    return fullUrl;
+  }
+
+  adapter.getSuperGatewayUrl = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (!srv) {
+      var fallbackBase =
+        (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.publicUrl) ||
+        (isHttpOrigin() ? global.location.origin : '') ||
+        'http://127.0.0.1:8443';
+      return String(fallbackBase).replace(/\/+$/, '') + '/mcp/all';
+    }
+    return getMcpExposedUrl(srv, 'all');
+  };
+
+  adapter.getSingleMcpExportUrl = function (serverInput, mcpId, opts) {
+    var srv = resolveServer(serverInput);
+    var stored = (mcpId && typeof mcpId === 'object') ? mcpId : findStoredMcp(mcpId);
+    if (!srv && stored && stored.serverId) {
+      var st = getStore();
+      if (st) srv = st.getServerById(stored.serverId);
+    }
+    if (!srv) srv = resolveAiTargetServer(null);
+    var remoteId = (mcpId && typeof mcpId === 'object')
+      ? (mcpId.remoteId || mcpId.slug || mcpId.id)
+      : getRemoteMcpId(mcpId);
+    var incRt = (opts && opts.includeRuntime) ? '1' : '0';
+    var pathWithQuery =
+      '/api/mcps/' +
+      encodeURIComponent(String(remoteId || 'mcp')) +
+      '/export-archive?includeRuntime=' +
+      incRt;
+    return buildAuthenticatedServerDownloadUrl(srv, pathWithQuery);
+  };
+
+  var mockMigrationProgressState = {
+    active: false,
+    status: 'idle',
+    phase: 'idle',
+    currentItem: '',
+    completedCount: 0,
+    totalCount: 0,
+    percent: 0,
+    logLines: [],
+    startedAt: null,
+    finishedAt: null,
+    error: null
+  };
+
+  adapter.fetchMigrationPreview = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+
+    if (isLiveMode()) {
+      return liveFetch(srv, '/api/migration/preview', { method: 'GET', timeoutMs: 20000 }).then(function (res) {
+        var d = res.data || {};
+        var rawList = Array.isArray(d.instances) ? d.instances : (Array.isArray(d.mcps) ? d.mcps : []);
+        return Object.assign({ ok: true, instances: rawList, mcps: rawList }, d);
+      });
+    }
+
+    return sleep(180).then(function () {
+      var st = getStore();
+      var state = st ? st.getState() : {};
+      var allMcps = Array.isArray(state.mcps) ? state.mcps : [];
+      var serverMcps = allMcps.filter(function (m) { return m.serverId === srv.id; });
+      if (!serverMcps.length && allMcps.length) serverMcps = allMcps;
+
+      var totalPure = 0;
+      var totalFull = 0;
+      var instances = serverMcps.map(function (m, idx) {
+        var toolsCnt = m.toolsCount != null ? m.toolsCount : (Array.isArray(m.tools) ? m.tools.length : 0);
+        var pureBytes = 148000 + ((idx + 1) * 215000);
+        var runtimeBytes = (m.command === 'python3' || m.command === 'uv' || m.command === 'uvx')
+          ? (64 * 1024 * 1024 + idx * 12 * 1024 * 1024)
+          : (42 * 1024 * 1024 + idx * 9 * 1024 * 1024);
+        totalPure += pureBytes;
+        totalFull += (pureBytes + runtimeBytes);
+        return {
+          id: m.remoteId || m.id,
+          localId: m.id,
+          slug: m.slug || sanitizeSlug(m.name),
+          name: m.name || m.slug,
+          version: m.version || '1.0.0',
+          status: m.status || 'running',
+          transport: m.transport || 'stdio',
+          exposedProtocol: m.exposedProtocol || 'stdio->HTTP',
+          command: m.command || 'node',
+          toolsCount: toolsCnt,
+          slimBytes: pureBytes,
+          totalBytes: pureBytes + runtimeBytes,
+          sizeBytes: pureBytes,
+          pureBytes: pureBytes,
+          runtimeBytes: runtimeBytes,
+          fullBytes: pureBytes + runtimeBytes,
+          deployDir: m.deployDir || ((srv.deployRoot || '/opt/mcp-relay') + '/instances/' + (m.slug || 'mcp'))
+        };
+      });
+
+      var stateBytes = 96 * 1024;
+      var cronBytes = 8 * 1024;
+      var magpieBytes = 68 * 1024;
+      var uploadsBytes = 14 * 1024 * 1024;
+
+      return {
+        ok: true,
+        nodeId: srv.name || 'mock-relay-node',
+        version: srv.agentVersion || '2.0.0',
+        agentVersion: srv.agentVersion || '2.0.0',
+        deployRoot: srv.deployRoot || '/opt/mcp-relay',
+        instances: instances,
+        mcps: instances,
+        hasWorkbenchState: true,
+        workbenchStateBytes: stateBytes,
+        hasCronJobs: true,
+        cronJobsBytes: cronBytes,
+        hasMagpieRepo: true,
+        magpieBytes: magpieBytes,
+        uploadsTotalBytes: uploadsBytes,
+        totalEstimatedSlimBytes: totalPure + stateBytes + cronBytes + magpieBytes,
+        totalEstimatedFullBytes: totalFull + uploadsBytes + stateBytes + cronBytes + magpieBytes,
+        workbenchState: {
+          exists: true,
+          sizeBytes: stateBytes,
+          skillsCount: (state.skills || []).length,
+          vaultSecretsCount: (state.vaultSecrets || []).length,
+          cronJobsCount: (state.cronJobs || []).length,
+          alertWebhooksCount: (state.alertWebhooks || []).length
+        },
+        magpie: {
+          exists: true,
+          snapshotsCount: mockMagpieRepo.snapshots.length,
+          sizeBytes: magpieBytes
+        },
+        uploads: {
+          exists: true,
+          filesCount: 2,
+          sizeBytes: uploadsBytes
+        },
+        estimatedPureBytes: totalPure + stateBytes + cronBytes + magpieBytes,
+        estimatedFullBytes: totalFull + stateBytes + cronBytes + magpieBytes,
+        capturedAt: new Date().toISOString()
+      };
+    });
+  };
+
+  adapter.getMigrationBundleDownloadUrl = function (serverInput, opts) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var o = opts || {};
+    var toFlag = function (val, defaultTrue) {
+      if (val === undefined || val === null) return defaultTrue ? '1' : '0';
+      if (val === '0' || val === 0 || val === false) return '0';
+      return '1';
+    };
+    var slugsParam = 'all';
+    if (Array.isArray(o.slugs)) {
+      slugsParam = o.slugs.length ? o.slugs.join(',') : 'none';
+    } else if (typeof o.slugs === 'string' && o.slugs.trim()) {
+      slugsParam = o.slugs.trim();
+    }
+
+    var query = [
+      'includeInstances=' + toFlag(o.includeInstances, true),
+      'includeUploads=' + toFlag(o.includeUploads, false),
+      'includeState=' + toFlag(o.includeState, true),
+      'includeMagpie=' + toFlag(o.includeMagpie, true),
+      'includeRuntime=' + toFlag(o.includeRuntime, false),
+      'slugs=' + encodeURIComponent(slugsParam)
+    ].join('&');
+
+    return buildAuthenticatedServerDownloadUrl(srv, '/api/migration/export-bundle?' + query);
+  };
+
+  adapter.uploadMigrationBundle = function (serverInput, file, opts, onUploadProgress) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+    if (!file) return Promise.reject(new Error('请先选择全量迁移归档包 (.tar.gz / .tgz)'));
+
+    var o = opts || {};
+    var toFlag = function (val, defaultTrue) {
+      if (val === undefined || val === null) return defaultTrue ? '1' : '0';
+      if (val === '0' || val === 0 || val === false) return '0';
+      return '1';
+    };
+
+    var query = [
+      'autoStart=' + toFlag(o.autoStart, true),
+      'runInstall=' + toFlag(o.runInstall, true),
+      'overwriteExisting=' + toFlag(o.overwriteExisting, true),
+      'importState=' + toFlag(o.importState, true),
+      'importMagpie=' + toFlag(o.importMagpie !== undefined ? o.importMagpie : o.importState, true),
+      'filename=' + encodeURIComponent(file.name || 'migration-bundle.tar.gz')
+    ].join('&');
+
+    if (!isLiveMode()) {
+      var st = getStore();
+      var mcps = (st ? st.getState().mcps : []).filter(function (m) { return m.serverId === srv.id; });
+      if (!mcps.length && st) mcps = st.getState().mcps.slice(0, 4);
+      var totalBytes = Math.max(1024 * 256, Number(file.size) || (4 * 1024 * 1024));
+      var startMs = Date.now();
+
+      mockMigrationProgressState = {
+        active: true,
+        status: 'running',
+        phase: 'uploading',
+        currentItem: file.name || 'migration-bundle.tar.gz',
+        completedCount: 0,
+        totalCount: Math.max(2, mcps.length),
+        percent: 5,
+        logLines: [
+          '[' + nowTimeLabel() + '] 正在接收跨机迁移包 ' + (file.name || 'migration-bundle.tar.gz') + ' ...'
+        ],
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        error: null
+      };
+
+      var emitUp = function (pct) {
+        if (typeof onUploadProgress === 'function') {
+          var loaded = Math.round((totalBytes * pct) / 100);
+          var elapsedSec = Math.max(0.15, (Date.now() - startMs) / 1000);
+          var speedMbps = Number((loaded / (1024 * 1024) / elapsedSec).toFixed(2)) || 28.4;
+          try {
+            onUploadProgress({ loaded: loaded, total: totalBytes, percent: pct, speedMbps: speedMbps });
+          } catch (_) {}
+        }
+      };
+
+      emitUp(18);
+      return sleep(260).then(function () {
+        emitUp(56);
+        return sleep(260);
+      }).then(function () {
+        emitUp(92);
+        return sleep(220);
+      }).then(function () {
+        emitUp(100);
+        mockMigrationProgressState.phase = 'extracting';
+        mockMigrationProgressState.percent = 30;
+        mockMigrationProgressState.currentItem = 'manifest.json & instances/*';
+        mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 二进制流接收完成，校验 tar.gz 归档结构通过，正在流式解包...');
+        return sleep(450);
+      }).then(function () {
+        mockMigrationProgressState.phase = 'restoring_state';
+        mockMigrationProgressState.percent = 52;
+        mockMigrationProgressState.currentItem = 'workbench-state.json & magpie-sync';
+        if (toFlag(o.importState, true) === '1') {
+          mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 已同步恢复工作台配置并自动重写新节点网关地址 (' + getServerGatewayBaseUrl(srv) + ')');
+        }
+        if (toFlag(o.importMagpie !== undefined ? o.importMagpie : o.importState, true) === '1') {
+          mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 已恢复 Magpie 远程同步仓库 (master + ' + mockMagpieRepo.snapshots.length + ' 个设备快照)');
+        }
+        return sleep(480);
+      }).then(function () {
+        mockMigrationProgressState.phase = 'installing_deps';
+        mockMigrationProgressState.percent = 76;
+        var firstSlug = (mcps[0] && mcps[0].slug) || 'filesystem';
+        mockMigrationProgressState.currentItem = firstSlug;
+        mockMigrationProgressState.completedCount = Math.max(1, Math.floor(mcps.length / 2));
+        if (toFlag(o.runInstall, true) === '1') {
+          mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 正在执行依赖重建 (npm install --omit=dev / uv sync / deploy.sh)...');
+        } else {
+          mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 已按选项跳过依赖安装脚本');
+        }
+        return sleep(520);
+      }).then(function () {
+        mockMigrationProgressState.phase = 'starting_mcps';
+        mockMigrationProgressState.percent = 92;
+        mockMigrationProgressState.completedCount = mcps.length || 2;
+        mockMigrationProgressState.currentItem = 'MCP initialize handshake';
+        if (toFlag(o.autoStart, true) === '1') {
+          mcps.forEach(function (m) {
+            if (st && m.status !== 'running') {
+              st.updateMcp(m.id, {
+                status: 'running',
+                pid: 16000 + Math.floor(Math.random() * 20000),
+                uptimeSec: 2,
+                cpuPct: 2.4,
+                memoryMb: 48
+              });
+            }
+          });
+          mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 已拉起全部 ' + (mcps.length || 2) + ' 个 MCP 守护进程，JSON-RPC initialize & tools/list 握手全部通过！');
+        }
+        return sleep(380);
+      }).then(function () {
+        var durMs = Math.max(1, Date.now() - startMs);
+        mockMigrationProgressState.active = false;
+        mockMigrationProgressState.status = 'completed';
+        mockMigrationProgressState.phase = 'completed';
+        mockMigrationProgressState.percent = 100;
+        mockMigrationProgressState.currentItem = '全部迁移重部署任务已完成';
+        mockMigrationProgressState.finishedAt = new Date().toISOString();
+        mockMigrationProgressState.logLines.push('[' + nowTimeLabel() + '] 跨机一键重部署成功完成 (' + durMs + 'ms) · 超级网关 ' + adapter.getSuperGatewayUrl(srv) + ' 已就绪');
+        logConsole('SUCCESS', srv.name, 'migration', '[Mock] 全量迁移包上传并一键重部署完成 (' + (mcps.length || 2) + ' 个 MCP 实例)', 'logs');
+        var cnt = mcps.length || 2;
+        var isStarted = toFlag(o.autoStart, true) === '1';
+        var isState = toFlag(o.importState, true) === '1';
+        var isMagpie = toFlag(o.importMagpie !== undefined ? o.importMagpie : o.importState, true) === '1';
+        return {
+          ok: true,
+          nodeId: srv.name,
+          restoredMcps: cnt,
+          startedMcps: isStarted ? cnt : 0,
+          restoredState: isState,
+          restoredMagpie: isMagpie,
+          errors: [],
+          restoredCount: cnt,
+          startedCount: isStarted ? cnt : 0,
+          installedCount: toFlag(o.runInstall, true) === '1' ? cnt : 0,
+          stateRestored: isState,
+          magpieRestored: isMagpie,
+          superGatewayUrl: adapter.getSuperGatewayUrl(srv),
+          durationMs: durMs,
+          instances: mcps.map(function (m) {
+            return { slug: m.slug, name: m.name, status: 'running', toolsCount: m.toolsCount || 0 };
+          })
+        };
+      });
+    }
+
+    var selfHosted = isSelfHostServer(srv);
+    var base = getServerGatewayBaseUrl(srv);
+    if (!base && !(selfHosted && isHttpOrigin())) {
+      return Promise.reject(new Error('服务器网关地址未配置完整'));
+    }
+    var cleanPath = '/api/migration/import-bundle?' + query;
+    var url = (selfHosted && isHttpOrigin()) ? (global.location.origin + cleanPath) : (base + cleanPath);
+    var authToken = resolveServerAuthToken(srv);
+    var customHeaders = parseCustomHeaders(srv && srv.customHeaders);
+
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      var startMs = Date.now();
+      xhr.open('POST', url, true);
+      Object.keys(customHeaders).forEach(function (hk) {
+        try { xhr.setRequestHeader(hk, customHeaders[hk]); } catch (_) {}
+      });
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', 'Bearer ' + authToken);
+        xhr.setRequestHeader('X-MCP-Relay-Token', authToken);
+      }
+
+      if (xhr.upload && typeof onUploadProgress === 'function') {
+        xhr.upload.onprogress = function (ev) {
+          if (!ev.lengthComputable) return;
+          var pct = ev.total > 0 ? Math.min(100, Math.round((ev.loaded / ev.total) * 100)) : 50;
+          var elapsedSec = Math.max(0.25, (Date.now() - startMs) / 1000);
+          var speedMbps = Number((ev.loaded / (1024 * 1024) / elapsedSec).toFixed(2));
+          try {
+            onUploadProgress({ loaded: ev.loaded, total: ev.total, percent: pct, speedMbps: speedMbps });
+          } catch (_) {}
+        };
+      }
+
+      xhr.onload = function () {
+        var parsed = {};
+        try { parsed = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300 && parsed && parsed.ok !== false) {
+          logConsole('SUCCESS', srv.name, 'migration', '跨机迁移包重部署完成: ' + (file.name || 'bundle.tar.gz'), 'logs');
+          resolve(Object.assign({ ok: true }, parsed));
+        } else {
+          var errMsg = (parsed && (parsed.error || parsed.message)) || ('迁移包导入失败 (HTTP ' + xhr.status + ')');
+          logConsole('ERROR', srv.name, 'migration', errMsg, 'logs');
+          reject(new Error(errMsg));
+        }
+      };
+      xhr.onerror = function () {
+        reject(new Error('网络中断，迁移包流式上传与重部署请求失败'));
+      };
+      xhr.onabort = function () {
+        reject(new Error('迁移包上传已取消'));
+      };
+      xhr.send(file);
+    });
+  };
+
+  adapter.fetchMigrationProgress = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (!srv) return Promise.resolve({ ok: false, phase: 'idle', status: 'idle', logLines: [] });
+
+    if (isLiveMode()) {
+      return liveFetch(srv, '/api/migration/progress', { method: 'GET', timeoutMs: 8000 }).then(function (res) {
+        var d = res.data || {};
+        var inner = (d.progress && typeof d.progress === 'object') ? d.progress : {};
+        return Object.assign({ ok: true, logLines: [] }, inner, d);
+      });
+    }
+
+    return Promise.resolve(Object.assign({ ok: true }, mockMigrationProgressState, {
+      logLines: (mockMigrationProgressState.logLines || []).slice()
+    }));
+  };
+
+  /* ---- Magpie Remote Sync & Multi-Device Visual Merge APIs ---- */
+
+  function quickTextHash(str) {
+    var s = String(str || '').replace(/\r\n/g, '\n');
+    var h1 = 0x811c9dc5;
+    var h2 = 5381;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul ? Math.imul(h1, 0x01000193) : ((h1 * 0x01000193) | 0);
+      h2 = (((h2 << 5) + h2) ^ c) | 0;
+    }
+    return ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0')).slice(0, 12);
+  }
+
+  function normalizeMagpieFilesArray(inputFiles) {
+    var list = [];
+    if (Array.isArray(inputFiles)) {
+      inputFiles.forEach(function (item) {
+        if (!item || !item.path) return;
+        var p = String(item.path).replace(/\\/g, '/').replace(/^\/+/, '');
+        var content = String(item.content == null ? '' : item.content);
+        var bytes = content.length;
+        list.push({
+          path: p,
+          content: content,
+          encoding: item.encoding || 'utf8',
+          size: item.size != null ? Number(item.size) : bytes,
+          bytes: bytes,
+          hash: item.hash || quickTextHash(content),
+          updatedAt: item.updatedAt || new Date().toISOString()
+        });
+      });
+    } else if (inputFiles && typeof inputFiles === 'object') {
+      Object.keys(inputFiles).forEach(function (k) {
+        var val = inputFiles[k];
+        var p = String(k).replace(/\\/g, '/').replace(/^\/+/, '');
+        var content = (val && typeof val === 'object' && val.content !== undefined)
+          ? String(val.content)
+          : String(val == null ? '' : val);
+        var bytes = content.length;
+        list.push({
+          path: p,
+          content: content,
+          encoding: 'utf8',
+          size: bytes,
+          bytes: bytes,
+          hash: quickTextHash(content),
+          updatedAt: new Date().toISOString()
+        });
+      });
+    }
+    list.sort(function (a, b) { return a.path.localeCompare(b.path); });
+    return list;
+  }
+
+  function buildMagpieFileMap(filesArr) {
+    var map = {};
+    (filesArr || []).forEach(function (f) {
+      map[f.path] = f.content;
+    });
+    return map;
+  }
+
+  function computeMagpieBundleMeta(filesArr) {
+    var totalBytes = 0;
+    var sigParts = [];
+    (filesArr || []).forEach(function (f) {
+      totalBytes += (Number(f.bytes || f.size) || String(f.content || '').length);
+      sigParts.push(f.path + ':' + (f.hash || quickTextHash(f.content)));
+    });
+    return {
+      fileCount: (filesArr || []).length,
+      totalBytes: totalBytes,
+      hash: quickTextHash(sigParts.join('|'))
+    };
+  }
+
+  function createSeededMockMagpieRepo() {
+    var tBase = new Date(Date.now() - 3600 * 1000 * 18).toISOString();
+    var tWin = new Date(Date.now() - 3600 * 1000 * 3).toISOString();
+    var tWsl = new Date(Date.now() - 3600 * 1000 * 1).toISOString();
+
+    var masterMap = {
+      'providers.json': JSON.stringify({
+        version: 1,
+        defaultProvider: 'anthropic-relay',
+        timeoutMs: 45000,
+        providers: [
+          {
+            id: 'anthropic-relay',
+            name: 'Anthropic Claude Relay',
+            protocol: 'anthropic',
+            baseUrl: 'https://api.anthropic.com',
+            model: 'claude-sonnet-4-20250514',
+            apiKeyRef: '${VAULT.ANTHROPIC_API_KEY}',
+            enabled: true
+          },
+          {
+            id: 'openai-prod',
+            name: 'OpenAI Production',
+            protocol: 'openai',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4.1',
+            apiKeyRef: '${VAULT.OPENAI_API_KEY}',
+            enabled: true
+          }
+        ]
+      }, null, 2),
+      'library.json': JSON.stringify({
+        version: 1,
+        mcpServers: {
+          'mcp-relay-all': {
+            transport: 'streamable-http',
+            url: 'http://10.0.8.12:8443/mcp/all',
+            headers: { Authorization: 'Bearer ${VAULT.MCP_RELAY_TOKEN}' },
+            description: '统一聚合超级网关 (/mcp/all) — 自动聚合节点全部运行中 MCP 工具'
+          },
+          'filesystem-local': {
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', '@modelcontextprotocol/server-filesystem', '/workspace']
+          }
+        },
+        prompts: [
+          { id: 'sre-triage', title: 'SRE 线上排障分析', tags: ['ops', 'mcp'] }
+        ]
+      }, null, 2),
+      'plugins.json': JSON.stringify({
+        installed: [
+          { id: 'mcp-super-bridge', version: '1.4.0', enabled: true },
+          { id: 'webdav-auto-backup', version: '1.1.2', enabled: true }
+        ]
+      }, null, 2),
+      'applied.json': JSON.stringify({
+        targets: {
+          'claude-code': { enabled: true, configPath: '~/.claude.json', lastAppliedAt: tBase },
+          'cursor': { enabled: true, configPath: '~/.cursor/mcp.json', lastAppliedAt: tBase },
+          'codex': { enabled: true, configPath: '~/.codex/config.toml', lastAppliedAt: tBase }
+        }
+      }, null, 2),
+      'settings.json': JSON.stringify({
+        theme: 'system',
+        autoSyncOnStartup: true,
+        backupBeforeApply: true,
+        backupRetentionCount: 15,
+        preferSuperGateway: true
+      }, null, 2),
+      'notes/eda-env.md': [
+        '# EDA & MCP Multi-Device Environment Notes',
+        '',
+        '## Unified Super-Gateway Routing',
+        '- Primary Endpoint: `http://10.0.8.12:8443/mcp/all`',
+        '- Waveform Viewer: `gtkwave`',
+        '',
+        '## Verification Baseline',
+        '- Simulator: `verilator --binary -j 8 --Wall`',
+        '- SystemVerilog Standard: `IEEE 1800-2017`'
+      ].join('\n') + '\n'
+    };
+
+    // Snapshot 1: Desktop-Win11 (modifies providers.json [CONFLICT #1], library.json, settings.json, notes/eda-env.md [CONFLICT #2])
+    var winMap = {
+      'providers.json': JSON.stringify({
+        version: 1,
+        defaultProvider: 'claude-opus-win11',
+        timeoutMs: 60000,
+        providers: [
+          {
+            id: 'anthropic-relay',
+            name: 'Anthropic Claude Relay',
+            protocol: 'anthropic',
+            baseUrl: 'https://api.anthropic.com',
+            model: 'claude-sonnet-4-20250514',
+            apiKeyRef: '${VAULT.ANTHROPIC_API_KEY}',
+            enabled: true
+          },
+          {
+            id: 'claude-opus-win11',
+            name: 'Claude Opus 4.6 (Desktop Workstation)',
+            protocol: 'anthropic',
+            baseUrl: 'https://api.anthropic.com',
+            model: 'claude-opus-4-6',
+            apiKeyRef: '${VAULT.ANTHROPIC_API_KEY}',
+            enabled: true
+          },
+          {
+            id: 'openai-prod',
+            name: 'OpenAI Production',
+            protocol: 'openai',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4.1',
+            apiKeyRef: '${VAULT.OPENAI_API_KEY}',
+            enabled: true
+          }
+        ]
+      }, null, 2),
+      'library.json': JSON.stringify({
+        version: 1,
+        mcpServers: {
+          'mcp-relay-all': {
+            transport: 'streamable-http',
+            url: 'http://10.0.8.12:8443/mcp/all',
+            headers: { Authorization: 'Bearer ${VAULT.MCP_RELAY_TOKEN}' },
+            description: '统一聚合超级网关 (/mcp/all) — 自动聚合节点全部运行中 MCP 工具'
+          },
+          'filesystem-local': {
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', '@modelcontextprotocol/server-filesystem', 'D:/Projects']
+          }
+        },
+        prompts: [
+          { id: 'sre-triage', title: 'SRE 线上排障分析', tags: ['ops', 'mcp'] },
+          { id: 'ui-light-dark-review', title: '双主题 UI 对比度走查', tags: ['frontend', 'design'] }
+        ]
+      }, null, 2),
+      'plugins.json': masterMap['plugins.json'],
+      'applied.json': JSON.stringify({
+        targets: {
+          'claude-code': { enabled: true, configPath: 'C:/Users/dev/.claude.json', lastAppliedAt: tWin },
+          'cursor': { enabled: true, configPath: 'C:/Users/dev/.cursor/mcp.json', lastAppliedAt: tWin },
+          'antigravity': { enabled: true, configPath: 'C:/Users/dev/.gemini/antigravity/mcp_config.json', lastAppliedAt: tWin }
+        }
+      }, null, 2),
+      'settings.json': JSON.stringify({
+        theme: 'light',
+        autoSyncOnStartup: true,
+        backupBeforeApply: true,
+        backupRetentionCount: 20,
+        preferSuperGateway: true
+      }, null, 2),
+      'notes/eda-env.md': [
+        '# EDA & MCP Multi-Device Environment Notes',
+        '',
+        '## Unified Super-Gateway Routing',
+        '- Primary Endpoint: `https://relay.dev-workstation.local:8443/mcp/all`',
+        '- Waveform Viewer: `gtkwave.exe --dark --rcvar "fontname_signals JetBrains Mono 10"`',
+        '',
+        '## Verification Baseline',
+        '- Simulator: `verilator --binary -j 8 --Wall`',
+        '- SystemVerilog Standard: `IEEE 1800-2017`',
+        '- Windows Deployer Helper: `http://127.0.0.1:17880`'
+      ].join('\n') + '\n'
+    };
+
+    // Snapshot 2: Rocky-EDA-WSL (modifies providers.json [CONFLICT #1], plugins.json, notes/eda-env.md [CONFLICT #2])
+    var wslMap = {
+      'providers.json': JSON.stringify({
+        version: 1,
+        defaultProvider: 'vllm-eda-intranet',
+        timeoutMs: 120000,
+        providers: [
+          {
+            id: 'anthropic-relay',
+            name: 'Anthropic Claude Relay',
+            protocol: 'anthropic',
+            baseUrl: 'https://api.anthropic.com',
+            model: 'claude-sonnet-4-20250514',
+            apiKeyRef: '${VAULT.ANTHROPIC_API_KEY}',
+            enabled: true
+          },
+          {
+            id: 'openai-prod',
+            name: 'OpenAI Production',
+            protocol: 'openai',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4.1',
+            apiKeyRef: '${VAULT.OPENAI_API_KEY}',
+            enabled: true
+          },
+          {
+            id: 'vllm-eda-intranet',
+            name: 'EDA Intranet vLLM (RTL & UVM Coder)',
+            protocol: 'openai',
+            baseUrl: 'http://10.20.8.50:8000/v1',
+            model: 'Qwen2.5-Coder-32B-EDA',
+            apiKeyRef: '${VAULT.EDA_VLLM_KEY}',
+            enabled: true
+          }
+        ]
+      }, null, 2),
+      'library.json': masterMap['library.json'],
+      'plugins.json': JSON.stringify({
+        installed: [
+          { id: 'mcp-super-bridge', version: '1.4.0', enabled: true },
+          { id: 'webdav-auto-backup', version: '1.1.2', enabled: true },
+          { id: 'dvt-rtl-diagnostics', version: '2.0.1', enabled: true }
+        ]
+      }, null, 2),
+      'applied.json': masterMap['applied.json'],
+      'settings.json': masterMap['settings.json'],
+      'notes/eda-env.md': [
+        '# EDA & MCP Multi-Device Environment Notes',
+        '',
+        '## Unified Super-Gateway Routing',
+        '- Primary Endpoint: `http://172.18.0.1:8443/mcp/all`',
+        '- Waveform Viewer: `verdi -ssf build/sim_top.fsdb -nologo &`',
+        '',
+        '## Verification Baseline',
+        '- Simulator: `vcs -full64 -sverilog +v2k -debug_access+all`',
+        '- SystemVerilog Standard: `IEEE 1800-2017`',
+        '- DVT Eclipse Home: `/opt/eda/amiq/dvt_eclipse`'
+      ].join('\n') + '\n'
+    };
+
+    var masterFiles = normalizeMagpieFilesArray(masterMap);
+    var masterMeta = computeMagpieBundleMeta(masterFiles);
+
+    var winFiles = normalizeMagpieFilesArray(winMap);
+    var winMeta = computeMagpieBundleMeta(winFiles);
+
+    var wslFiles = normalizeMagpieFilesArray(wslMap);
+    var wslMeta = computeMagpieBundleMeta(wslFiles);
+
+    return {
+      master: {
+        id: 'master',
+        name: 'master',
+        deviceName: 'master',
+        revision: 3,
+        updatedAt: tBase,
+        lastMergedFrom: 'Initial Baseline',
+        message: 'Seeded Magpie master configuration baseline',
+        fileCount: masterMeta.fileCount,
+        totalBytes: masterMeta.totalBytes,
+        hash: masterMeta.hash,
+        files: masterFiles,
+        fileMap: buildMagpieFileMap(masterFiles)
+      },
+      snapshots: [
+        {
+          id: 'snap-desktop-win11',
+          deviceName: 'Desktop-Win11',
+          name: 'Desktop-Win11',
+          label: 'Desktop-Win11',
+          platform: 'win32',
+          os: 'Windows 11 Pro x64',
+          sourcePath: 'C:\\Users\\dev\\.magpie',
+          note: '主力 Win11 工作站 — 新增 Claude Opus 4.6 路由与双主题 Prompt，更新本地网关地址',
+          message: '主力 Win11 工作站 — 新增 Claude Opus 4.6 路由与双主题 Prompt',
+          createdAt: tWin,
+          pushedAt: tWin,
+          updatedAt: tWin,
+          fileCount: winMeta.fileCount,
+          totalBytes: winMeta.totalBytes,
+          hash: winMeta.hash,
+          files: winFiles,
+          fileMap: buildMagpieFileMap(winFiles)
+        },
+        {
+          id: 'snap-rocky-eda-wsl',
+          deviceName: 'Rocky-EDA-WSL',
+          name: 'Rocky-EDA-WSL',
+          label: 'Rocky-EDA-WSL',
+          platform: 'linux',
+          os: 'Rocky Linux 9.4 (WSL2 / EDA)',
+          sourcePath: '~/.magpie',
+          note: 'EDA 芯片验证环境 — 新增内网 vLLM RTL 模型、DVT 插件与 Verdi/VCS 环境笔记',
+          message: 'EDA 芯片验证环境 — 新增内网 vLLM RTL 模型与 Verdi/VCS 笔记',
+          createdAt: tWsl,
+          pushedAt: tWsl,
+          updatedAt: tWsl,
+          fileCount: wslMeta.fileCount,
+          totalBytes: wslMeta.totalBytes,
+          hash: wslMeta.hash,
+          files: wslFiles,
+          fileMap: buildMagpieFileMap(wslFiles)
+        }
+      ],
+      webdavFiles: masterFiles.map(function (f) {
+        return {
+          path: f.path,
+          href: '/webdav/' + f.path,
+          sizeBytes: f.size,
+          sha256: f.hash,
+          updatedAt: tBase
+        };
+      }),
+      webdavHistory: [
+        {
+          id: 'webdav-bak-001',
+          historyId: 'webdav-bak-001',
+          path: 'providers.json',
+          originalPath: 'providers.json',
+          filename: 'magpie-backup-20260418-213000.tar.gz',
+          name: 'providers.json (Desktop-Win11 PUT 前快照)',
+          deviceName: 'Desktop-Win11',
+          sizeBytes: winMap['providers.json'].length,
+          fileCount: winMeta.fileCount,
+          sha256: winMeta.hash,
+          hash: winMeta.hash,
+          createdAt: tWin,
+          backedUpAt: tWin,
+          reason: 'WebDAV PUT 自动防覆盖快照 (Desktop-Win11)',
+          files: winFiles
+        },
+        {
+          id: 'webdav-bak-002',
+          historyId: 'webdav-bak-002',
+          path: 'notes/eda-env.md',
+          originalPath: 'notes/eda-env.md',
+          filename: 'magpie-backup-20260417-184500.tar.gz',
+          name: 'notes/eda-env.md (Rocky-EDA-WSL PUT 前快照)',
+          deviceName: 'Rocky-EDA-WSL',
+          sizeBytes: wslMap['notes/eda-env.md'].length,
+          fileCount: wslMeta.fileCount,
+          sha256: wslMeta.hash,
+          hash: wslMeta.hash,
+          createdAt: tBase,
+          backedUpAt: tBase,
+          reason: 'WebDAV PUT 自动防覆盖快照 (Rocky-EDA-WSL)',
+          files: masterFiles
+        }
+      ],
+      mergeHistory: [
+        {
+          id: 'mcommit-003',
+          revision: 3,
+          message: 'Initialize multi-device Magpie sync repository baseline',
+          sourceDevices: ['Desktop-Win11', 'Rocky-EDA-WSL'],
+          author: 'admin',
+          fileCount: masterMeta.fileCount,
+          hash: masterMeta.hash,
+          createdAt: tBase
+        }
+      ],
+      github: {
+        configured: false,
+        repo: '',
+        branch: 'main',
+        subDir: 'magpie',
+        lastSyncedAt: null,
+        lastCommitSha: '',
+        lastDirection: ''
+      }
+    };
+  }
+
+  var mockMagpieRepo = createSeededMockMagpieRepo();
+
+  function cloneJsonSafe(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  adapter.fetchMagpieOverview = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/overview', { method: 'GET', timeoutMs: 15000 }).then(function (res) {
+        var d = res.data || {};
+        if (Array.isArray(d.webdavHistory)) {
+          d.webdavHistory = d.webdavHistory.map(function (h) {
+            return Object.assign({}, h, {
+              id: h.id || h.historyId,
+              historyId: h.historyId || h.id,
+              path: h.path || h.originalPath || h.filename,
+              originalPath: h.originalPath || h.path || h.filename,
+              createdAt: h.createdAt || h.backedUpAt,
+              backedUpAt: h.backedUpAt || h.createdAt
+            });
+          });
+        }
+        return Object.assign({ ok: true }, d);
+      });
+    }
+
+    return sleep(140).then(function () {
+      var gwBase = srv ? getServerGatewayBaseUrl(srv) : 'http://127.0.0.1:8443';
+      var webdavEndpoint = (gwBase || 'http://127.0.0.1:8443').replace(/\/+$/, '') + '/webdav/';
+      var webdavList = cloneJsonSafe(mockMagpieRepo.webdavHistory).map(function (item) {
+        var copy = Object.assign({}, item);
+        delete copy.files;
+        return copy;
+      });
+      return {
+        ok: true,
+        nodeId: (srv && srv.name) || 'mock-relay-node',
+        repoDir: ((srv && srv.deployRoot) || '/opt/mcp-relay') + '/magpie-sync',
+        webdavUrl: webdavEndpoint,
+        revision: mockMagpieRepo.master.revision,
+        updatedAt: mockMagpieRepo.master.updatedAt,
+        master: cloneJsonSafe(mockMagpieRepo.master),
+        snapshots: cloneJsonSafe(mockMagpieRepo.snapshots),
+        webdavFiles: cloneJsonSafe(mockMagpieRepo.webdavFiles || []),
+        webdavHistory: webdavList,
+        webdav: {
+          enabled: true,
+          endpointUrl: webdavEndpoint,
+          history: webdavList
+        },
+        mergeHistory: cloneJsonSafe(mockMagpieRepo.mergeHistory),
+        commits: cloneJsonSafe(mockMagpieRepo.mergeHistory),
+        github: cloneJsonSafe(mockMagpieRepo.github)
+      };
+    });
+  };
+
+  adapter.fetchMagpieSnapshot = function (serverInput, snapshotId) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var targetId = String(snapshotId || 'master').trim() || 'master';
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/snapshots/' + encodeURIComponent(targetId), {
+        method: 'GET',
+        timeoutMs: 15000
+      }).then(function (res) {
+        var d = res.data || {};
+        var snap = (d.snapshot && typeof d.snapshot === 'object') ? d.snapshot : d;
+        return Object.assign({ ok: true, snapshot: snap }, snap, d);
+      });
+    }
+
+    return sleep(110).then(function () {
+      if (targetId === 'master') {
+        var mCopy = cloneJsonSafe(mockMagpieRepo.master);
+        return Object.assign({ ok: true, snapshot: mCopy }, mCopy);
+      }
+      var found = mockMagpieRepo.snapshots.find(function (s) {
+        return s.id === targetId || s.deviceName === targetId || s.name === targetId;
+      });
+      if (!found) {
+        throw new Error('未找到 Magpie 快照: ' + targetId);
+      }
+      var sCopy = cloneJsonSafe(found);
+      return Object.assign({ ok: true, snapshot: sCopy }, sCopy);
+    });
+  };
+
+  adapter.pushMagpieSnapshot = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var body = payload && typeof payload === 'object' ? payload : {};
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/snapshots', {
+        method: 'POST',
+        body: body,
+        timeoutMs: 60000
+      }).then(function (res) {
+        var d = res.data || {};
+        logConsole('SUCCESS', srv.name, 'magpie-sync', '已上传设备快照至远端仓库: ' + (body.deviceName || body.name || 'device'), 'logs');
+        return Object.assign({ ok: true }, d);
+      });
+    }
+
+    return sleep(220).then(function () {
+      var devName = String(body.deviceName || body.name || body.label || 'Local-Workstation').trim() || 'Local-Workstation';
+      var filesInput = body.files !== undefined ? body.files : (body.fileMap || {});
+      var filesArr = normalizeMagpieFilesArray(filesInput);
+      if (!filesArr.length) {
+        throw new Error('快照中未包含任何有效的 Magpie 配置文件');
+      }
+      var meta = computeMagpieBundleMeta(filesArr);
+      var nowIso = new Date().toISOString();
+      var snapId = body.id || ('snap-' + sanitizeSlug(devName));
+      var existingIdx = mockMagpieRepo.snapshots.findIndex(function (s) {
+        return s.id === snapId || s.deviceName.toLowerCase() === devName.toLowerCase();
+      });
+      var snapObj = {
+        id: existingIdx >= 0 ? mockMagpieRepo.snapshots[existingIdx].id : snapId,
+        deviceName: devName,
+        name: devName,
+        label: devName,
+        platform: body.platform || 'win32',
+        os: body.os || body.platform || 'Local Workstation',
+        sourcePath: body.sourcePath || '~/.magpie',
+        note: String(body.note || body.message || '从工作台上传的设备配置快照'),
+        message: String(body.message || body.note || '从工作台上传的设备配置快照'),
+        createdAt: existingIdx >= 0 ? mockMagpieRepo.snapshots[existingIdx].createdAt : nowIso,
+        pushedAt: nowIso,
+        updatedAt: nowIso,
+        fileCount: meta.fileCount,
+        totalBytes: meta.totalBytes,
+        hash: meta.hash,
+        files: filesArr,
+        fileMap: buildMagpieFileMap(filesArr)
+      };
+      if (existingIdx >= 0) {
+        mockMagpieRepo.snapshots[existingIdx] = snapObj;
+      } else {
+        mockMagpieRepo.snapshots.unshift(snapObj);
+      }
+      var promoted = Boolean(body.promoteToMaster);
+      if (promoted) {
+        var nextRev = (Number(mockMagpieRepo.master.revision) || 1) + 1;
+        mockMagpieRepo.master = {
+          id: 'master',
+          name: 'master',
+          deviceName: devName,
+          label: String(body.label || snapObj.note),
+          revision: nextRev,
+          updatedAt: nowIso,
+          lastMergedFrom: devName,
+          message: String(body.label || snapObj.message),
+          fileCount: meta.fileCount,
+          totalBytes: meta.totalBytes,
+          hash: meta.hash,
+          files: filesArr,
+          fileMap: buildMagpieFileMap(filesArr)
+        };
+      }
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] 已推送 Magpie 设备快照: ' + devName + ' (' + meta.fileCount + ' 个文件)', 'logs');
+      return {
+        ok: true,
+        promotedToMaster: promoted,
+        revision: mockMagpieRepo.master.revision,
+        master: cloneJsonSafe(mockMagpieRepo.master),
+        snapshot: cloneJsonSafe(snapObj),
+        snapshots: cloneJsonSafe(mockMagpieRepo.snapshots)
+      };
+    });
+  };
+
+  adapter.commitMagpieMerge = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var body = payload && typeof payload === 'object' ? payload : {};
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/commit-merge', {
+        method: 'POST',
+        body: body,
+        timeoutMs: 60000
+      }).then(function (res) {
+        var d = res.data || {};
+        logConsole('SUCCESS', srv.name, 'magpie-sync', '已提交合并结果至远端 Magpie master 主干', 'logs');
+        return Object.assign({ ok: true }, d);
+      });
+    }
+
+    return sleep(260).then(function () {
+      var filesInput = body.files !== undefined ? body.files : (body.fileMap || mockMagpieRepo.master.files);
+      var filesArr = normalizeMagpieFilesArray(filesInput);
+      if (!filesArr.length) {
+        throw new Error('合并提交内容不能为空');
+      }
+      var meta = computeMagpieBundleMeta(filesArr);
+      var nowIso = new Date().toISOString();
+      var nextRev = (Number(mockMagpieRepo.master.revision) || 1) + 1;
+      var msg = String(body.label || body.message || body.commitMessage || body.note || ('Merge multi-device Magpie configuration (rev ' + nextRev + ')'));
+      var sourceDev = String(body.sourceDevice || 'Workbench-Merge');
+      var baseIds = Array.isArray(body.baseSnapshotIds) ? body.baseSnapshotIds : [];
+      var srcDevices = Array.isArray(body.sourceDevices)
+        ? body.sourceDevices
+        : (baseIds.length ? baseIds : [sourceDev]);
+
+      mockMagpieRepo.master = {
+        id: 'master',
+        name: 'master',
+        deviceName: sourceDev,
+        label: msg,
+        revision: nextRev,
+        updatedAt: nowIso,
+        lastMergedFrom: srcDevices.join(' + '),
+        message: msg,
+        fileCount: meta.fileCount,
+        totalBytes: meta.totalBytes,
+        hash: meta.hash,
+        files: filesArr,
+        fileMap: buildMagpieFileMap(filesArr)
+      };
+
+      var mergeSnap = {
+        id: 'merge-v' + nextRev + '-' + Date.now().toString(36).slice(-4),
+        revision: nextRev,
+        deviceName: sourceDev,
+        name: sourceDev,
+        label: 'v' + nextRev + ' · ' + msg,
+        kind: 'merge',
+        baseSnapshotIds: baseIds,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        fileCount: meta.fileCount,
+        totalBytes: meta.totalBytes,
+        hash: meta.hash,
+        files: filesArr,
+        fileMap: buildMagpieFileMap(filesArr)
+      };
+      mockMagpieRepo.snapshots.unshift(mergeSnap);
+
+      var commitRec = {
+        id: 'mcommit-00' + nextRev,
+        revision: nextRev,
+        message: msg,
+        sourceDevices: srcDevices,
+        author: 'admin',
+        fileCount: meta.fileCount,
+        hash: meta.hash,
+        createdAt: nowIso
+      };
+      mockMagpieRepo.mergeHistory.unshift(commitRec);
+
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] Magpie master 合并提交完成 (rev ' + nextRev + ', ' + meta.fileCount + ' 文件)', 'logs');
+      return {
+        ok: true,
+        revision: nextRev,
+        master: cloneJsonSafe(mockMagpieRepo.master),
+        snapshot: cloneJsonSafe(mergeSnap),
+        commit: cloneJsonSafe(commitRec)
+      };
+    });
+  };
+
+  adapter.deleteMagpieSnapshot = function (serverInput, snapshotId) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var targetId = String(snapshotId || '').trim();
+    if (!targetId) return Promise.reject(new Error('未指定要删除的快照 ID'));
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/snapshots/' + encodeURIComponent(targetId), {
+        method: 'DELETE',
+        timeoutMs: 15000
+      }).then(function (res) {
+        logConsole('WARN', srv.name, 'magpie-sync', '已删除远端 Magpie 快照: ' + targetId, 'logs');
+        return Object.assign({ ok: true, deletedId: targetId }, res.data || {});
+      });
+    }
+
+    return sleep(140).then(function () {
+      mockMagpieRepo.snapshots = mockMagpieRepo.snapshots.filter(function (s) {
+        return s.id !== targetId && s.deviceName !== targetId;
+      });
+      logConsole('WARN', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] 已删除设备快照: ' + targetId, 'logs');
+      return { ok: true, deletedId: targetId };
+    });
+  };
+
+  adapter.getMagpieExportTarUrl = function (serverInput, target) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var pathWithQuery = '/api/magpie/export-tar?target=master';
+    if (typeof target === 'string' && target.trim()) {
+      pathWithQuery = '/api/magpie/export-tar?target=' + encodeURIComponent(target.trim());
+    } else if (target && typeof target === 'object') {
+      var parts = [];
+      Object.keys(target).forEach(function (k) {
+        if (target[k] !== undefined && target[k] !== null && target[k] !== '') {
+          parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(target[k])));
+        }
+      });
+      pathWithQuery = '/api/magpie/export-tar' + (parts.length ? ('?' + parts.join('&')) : '?target=master');
+    }
+    return buildAuthenticatedServerDownloadUrl(srv, pathWithQuery);
+  };
+
+  adapter.restoreMagpieWebdavHistory = function (serverInput, historyId) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var reqBody = (historyId && typeof historyId === 'object')
+      ? Object.assign({}, historyId)
+      : { historyId: String(historyId || ''), id: String(historyId || '') };
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/webdav-restore', {
+        method: 'POST',
+        body: reqBody,
+        timeoutMs: 30000
+      }).then(function (res) {
+        logConsole('SUCCESS', srv.name, 'magpie-sync', '已从 WebDAV 历史归档恢复快照: ' + (reqBody.historyId || reqBody.id), 'logs');
+        return Object.assign({ ok: true }, res.data || {});
+      });
+    }
+
+    return sleep(220).then(function () {
+      var hid = reqBody.historyId || reqBody.id;
+      var item = mockMagpieRepo.webdavHistory.find(function (h) {
+        return h.id === hid || h.historyId === hid || h.filename === hid;
+      }) || mockMagpieRepo.webdavHistory[0];
+      if (!item) {
+        throw new Error('未找到对应的 WebDAV 历史备份归档');
+      }
+      var nowIso = new Date().toISOString();
+      var restoredPath = item.originalPath || item.path || 'providers.json';
+      var restoredWebdavFile = {
+        path: restoredPath,
+        href: '/webdav/' + restoredPath,
+        sizeBytes: item.sizeBytes || 1024,
+        sha256: item.sha256 || item.hash || '',
+        updatedAt: nowIso
+      };
+      if (!Array.isArray(mockMagpieRepo.webdavFiles)) mockMagpieRepo.webdavFiles = [];
+      var wIdx = mockMagpieRepo.webdavFiles.findIndex(function (f) { return f.path === restoredPath; });
+      if (wIdx >= 0) mockMagpieRepo.webdavFiles[wIdx] = restoredWebdavFile;
+      else mockMagpieRepo.webdavFiles.unshift(restoredWebdavFile);
+
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] 已从 WebDAV 历史备份恢复文件: ' + restoredPath, 'logs');
+      return {
+        ok: true,
+        historyId: item.historyId || item.id,
+        restoredPath: restoredPath,
+        restored: restoredWebdavFile
+      };
+    });
+  };
+
+  adapter.syncMagpieGithub = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var st = getStore();
+    var rawBody = payload && typeof payload === 'object' ? Object.assign({}, payload) : {};
+    var resolvedBody = (st && typeof st.resolveVaultReferences === 'function')
+      ? st.resolveVaultReferences(rawBody)
+      : rawBody;
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/magpie/github-sync', {
+        method: 'POST',
+        body: resolvedBody,
+        timeoutMs: 60000
+      }).then(function (res) {
+        var d = res.data || {};
+        logConsole('SUCCESS', srv.name, 'magpie-sync', 'Magpie GitHub 远程仓库同步成功 (' + (resolvedBody.direction || resolvedBody.action || 'push') + ')', 'logs');
+        return Object.assign({ ok: true }, d);
+      });
+    }
+
+    return sleep(420).then(function () {
+      var fullRepo = resolvedBody.owner && resolvedBody.repo
+        ? (resolvedBody.owner + '/' + resolvedBody.repo)
+        : String(resolvedBody.repo || mockMagpieRepo.github.repo || 'user/magpie-config-backup').trim();
+      var branch = String(resolvedBody.branch || mockMagpieRepo.github.branch || 'main').trim() || 'main';
+      var folder = String(resolvedBody.folder || resolvedBody.subDir || 'magpie-sync');
+      var direction = String(resolvedBody.direction || resolvedBody.action || 'push').toLowerCase();
+      var nowIso = new Date().toISOString();
+      var sha = quickTextHash(fullRepo + ':' + nowIso).slice(0, 7);
+      mockMagpieRepo.github = {
+        configured: Boolean(fullRepo),
+        repo: fullRepo,
+        branch: branch,
+        subDir: folder,
+        lastSyncedAt: nowIso,
+        lastCommitSha: sha,
+        lastDirection: direction
+      };
+      var pulledSnap = null;
+      if (direction === 'pull') {
+        var pulledFiles = cloneJsonSafe(mockMagpieRepo.master.files);
+        var pMeta = computeMagpieBundleMeta(pulledFiles);
+        pulledSnap = {
+          id: 'snap-gh-' + Date.now().toString(36),
+          deviceName: 'GitHub:' + fullRepo,
+          name: 'GitHub:' + fullRepo,
+          label: '从 GitHub ' + branch + ':' + folder + ' 拉取快照',
+          kind: 'github',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          fileCount: pMeta.fileCount,
+          totalBytes: pMeta.totalBytes,
+          hash: pMeta.hash,
+          files: pulledFiles,
+          fileMap: buildMagpieFileMap(pulledFiles)
+        };
+        mockMagpieRepo.snapshots.unshift(pulledSnap);
+      }
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] GitHub (' + fullRepo + '@' + branch + ') ' + direction + ' 同步完成 · commit ' + sha, 'logs');
+      return {
+        ok: true,
+        direction: direction,
+        repo: fullRepo,
+        repoUrl: 'https://github.com/' + fullRepo,
+        branch: branch,
+        commitSha: sha,
+        filesCount: mockMagpieRepo.master.files.length,
+        filesSynced: mockMagpieRepo.master.files.length,
+        snapshot: pulledSnap ? cloneJsonSafe(pulledSnap) : null,
+        syncedAt: nowIso,
+        github: cloneJsonSafe(mockMagpieRepo.github)
+      };
+    });
+  };
+
+  adapter.scanLocalMagpieViaDeployer = function (deployerUrl) {
+    var base = String(deployerUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '');
+    return global.fetch(base + '/api/magpie/local-scan', {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }).then(
+      function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('本地 Deployer 扫描失败 (HTTP ' + res.status + ')'));
+          }
+          var d = data || {};
+          var dir = d.configDir || d.magpieDir || d.dir || '';
+          return Object.assign({ ok: true, deployerUrl: base, configDir: dir, magpieDir: dir }, d);
+        });
+      },
+      function () {
+        if (!isLiveMode()) {
+          var sampleFiles = cloneJsonSafe((mockMagpieRepo.snapshots[0] && mockMagpieRepo.snapshots[0].files) || mockMagpieRepo.master.files);
+          return {
+            ok: true,
+            exists: true,
+            deployerUrl: base,
+            configDir: '~/.config/magpie',
+            magpieDir: '~/.config/magpie',
+            deviceName: 'Local-Dev-PC',
+            files: sampleFiles
+          };
+        }
+        throw new Error('无法连接本机 Deployer (' + base + ')，请先在当前电脑启动 mcp-relay-deployer，或直接使用浏览器拖拽/选择本地 ~/.config/magpie 目录');
+      }
+    );
+  };
+
+  adapter.applyLocalMagpieViaDeployer = function (deployerUrl, files) {
+    var base = String(deployerUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '');
+    var reqBody;
+    if (Array.isArray(files)) {
+      reqBody = { files: files, fileMap: buildMagpieFileMap(normalizeMagpieFilesArray(files)), backup: true };
+    } else if (files && typeof files === 'object' && (Array.isArray(files.files) || (files.files && typeof files.files === 'object') || files.fileMap)) {
+      reqBody = Object.assign({ backup: true }, files);
+    } else if (files && typeof files === 'object') {
+      var norm = normalizeMagpieFilesArray(files);
+      reqBody = { files: norm, fileMap: buildMagpieFileMap(norm), backup: true };
+    } else {
+      return Promise.reject(new Error('未提供要写入本机的 Magpie 配置文件列表'));
+    }
+
+    return global.fetch(base + '/api/magpie/local-apply', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify(reqBody)
+    }).then(
+      function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('写入本机 ~/.config/magpie 失败 (HTTP ' + res.status + ')'));
+          }
+          var d = data || {};
+          var dir = d.configDir || d.magpieDir || '';
+          return Object.assign({ ok: true, deployerUrl: base, configDir: dir, magpieDir: dir }, d);
+        });
+      },
+      function () {
+        if (!isLiveMode()) {
+          var cnt = Array.isArray(reqBody.files) ? reqBody.files.length : 0;
+          return {
+            ok: true,
+            deployerUrl: base,
+            writtenCount: cnt,
+            backupCount: cnt,
+            configDir: '~/.config/magpie',
+            magpieDir: '~/.config/magpie'
+          };
+        }
+        throw new Error('无法连接本机 Deployer (' + base + ')，请先启动 mcp-relay-deployer 或下载 .tar.gz 解压至 ~/.config/magpie');
+      }
+    );
   };
 
   global.MCPRelay.adapter = adapter;

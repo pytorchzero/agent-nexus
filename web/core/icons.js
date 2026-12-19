@@ -142,7 +142,8 @@
     restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 8v4l2.5 2.5"/>',
     devices: '<rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M6 18h6M9 15v3"/><rect x="15" y="9" width="6" height="10" rx="1.2"/>',
     difference: '<path d="M13 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7l-4-4z"/><path d="M8.5 9.5h4M10.5 7.5v4M8.5 14.5h4M19 8v11a2 2 0 0 1-2 2H8"/>',
-    all_inclusive: '<path d="M18.2 8c-2.2 0-3.8 1.8-6.2 4s-4 4-6.2 4a3.8 3.8 0 1 1 0-7.6c2.2 0 3.8 1.8 6.2 4s4 4 6.2 4a3.8 3.8 0 1 0 0-7.6z"/>'
+    all_inclusive: '<path d="M18.2 8c-2.2 0-3.8 1.8-6.2 4s-4 4-6.2 4a3.8 3.8 0 1 1 0-7.6c2.2 0 3.8 1.8 6.2 4s4 4 6.2 4a3.8 3.8 0 1 0 0-7.6z"/>',
+    hard_drive: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5.5 5h13L21 13H3L5.5 5z"/><circle cx="7" cy="16.5" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="16.5" r="1" fill="currentColor" stroke="none"/>'
   };
 
   var FALLBACK_PATH = '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="2.5"/>';

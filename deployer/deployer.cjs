@@ -2340,8 +2340,71 @@ function isWebWorkbenchBridgePath(pathname) {
     pathname === '/api/bridge/ping' ||
     pathname === '/api/local/pick-file' ||
     pathname === '/api/ssh/upload-package' ||
-    pathname.startsWith('/api/ssh/upload-package/')
+    pathname.startsWith('/api/ssh/upload-package/') ||
+    pathname === '/api/magpie/local-scan' ||
+    pathname === '/api/magpie/local-apply'
   );
+}
+
+async function isTrustedSavedServerOrigin(originStr) {
+  if (!originStr || typeof originStr !== 'string') return false;
+  if (isLoopbackOrigin(originStr)) return true;
+  let parsed;
+  try {
+    parsed = new URL(originStr.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const reqHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const reqOriginNorm = parsed.origin.toLowerCase();
+  const saved = await readSavedTargetsRaw();
+  for (const t of saved) {
+    if (!t || typeof t !== 'object') continue;
+    const tHost = String(t.host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const tDomain = String(t.domain || '').trim().toLowerCase();
+    if (tHost && tHost === reqHost) return true;
+    if (tDomain && tDomain === reqHost) return true;
+    if (t.lastDeployedUrl) {
+      try {
+        const u = new URL(String(t.lastDeployedUrl));
+        if (u.origin.toLowerCase() === reqOriginNorm) return true;
+        if (u.hostname.toLowerCase().replace(/^\[|\]$/g, '') === reqHost) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+async function assertTrustedWorkbenchBridgeOrigin(req) {
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    const trusted = await isTrustedSavedServerOrigin(origin);
+    if (!trusted) {
+      throw new HttpError(
+        403,
+        `安全拦截：网页来源 (${origin}) 未在本机 Deployer 已保存的服务器档案 (servers.json) 中受信任`
+      );
+    }
+    return;
+  }
+  if (req.headers.referer) {
+    let refOrigin = '';
+    try {
+      refOrigin = new URL(String(req.headers.referer)).origin;
+    } catch {
+      refOrigin = '';
+    }
+    if (!refOrigin || !(await isTrustedSavedServerOrigin(refOrigin))) {
+      throw new HttpError(403, '安全拦截：未受信任的跨站 Referer 来源');
+    }
+    return;
+  }
+  if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    throw new HttpError(403, '安全拦截：拒绝缺少受信任 Origin 的跨站桥接请求');
+  }
 }
 
 function assertLocalDeployerManagementAuth(req) {
@@ -2372,7 +2435,10 @@ function assertLocalDeployerManagementAuth(req) {
 function sendJson(res, statusCode, payload, { bridgeCors = false, reqOrigin = '' } = {}) {
   const body = JSON.stringify(payload);
   const corsHeaders = bridgeCors
-    ? LOCAL_BRIDGE_CORS_HEADERS
+    ? {
+        ...LOCAL_BRIDGE_CORS_HEADERS,
+        ...(reqOrigin ? { 'Access-Control-Allow-Origin': reqOrigin, Vary: 'Origin' } : {}),
+      }
     : (isLoopbackOrigin(reqOrigin)
         ? {
             'Access-Control-Allow-Origin': reqOrigin,
@@ -2573,13 +2639,318 @@ async function runScpPackageUploadJob(job, sshTarget, localFilePath) {
   }
 }
 
-function readJsonBody(req) {
+const MAGPIE_MAX_LOCAL_SCAN_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAGPIE_MAX_LOCAL_APPLY_BYTES = 30 * 1024 * 1024; // 30 MB
+const MAGPIE_ROOT_SYNC_FILES = new Set([
+  'settings.json',
+  'providers.json',
+  'plugins.json',
+  'plugins.yml',
+  'library.json',
+  'applied.json',
+  'auto-picks.json',
+  'autobackup.json',
+  'client-apps.json',
+  'reasoning-included.json',
+  'distill.json',
+]);
+const MAGPIE_FORBIDDEN_NAMES = new Set([
+  'usage.jsonl',
+  'quota-history.json',
+  'node_modules',
+  'redact.key',
+  '.git',
+  '.DS_Store',
+  'Thumbs.db',
+]);
+
+function isPathInsideDir(candidate, rootDir) {
+  const resolvedCand = path.resolve(candidate);
+  const resolvedRoot = path.resolve(rootDir);
+  const normCand = IS_WINDOWS ? resolvedCand.toLowerCase() : resolvedCand;
+  const normRoot = IS_WINDOWS ? resolvedRoot.toLowerCase() : resolvedRoot;
+  if (normCand === normRoot) return true;
+  const rootWithSep = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+  return normCand.startsWith(rootWithSep);
+}
+
+function resolveLocalMagpieDir() {
+  const envDir = String(process.env.MAGPIE_CONFIG_DIR || '').trim();
+  if (envDir) {
+    return path.resolve(expandHome(envDir));
+  }
+  const dotConfigDir = path.join(os.homedir(), '.config', 'magpie');
+  if (fs.existsSync(dotConfigDir)) {
+    return dotConfigDir;
+  }
+  if (IS_WINDOWS && process.env.APPDATA) {
+    const appDataDir = path.join(process.env.APPDATA, 'magpie');
+    if (fs.existsSync(appDataDir)) {
+      return appDataDir;
+    }
+  }
+  return dotConfigDir;
+}
+
+function shouldSkipMagpieName(name, includeSignins = false) {
+  const clean = String(name || '');
+  if (!clean) return true;
+  const lower = clean.toLowerCase();
+  if (MAGPIE_FORBIDDEN_NAMES.has(clean) || MAGPIE_FORBIDDEN_NAMES.has(lower)) return true;
+  if (lower === 'logins.json' && !includeSignins) return true;
+  if (lower.endsWith('.lock') || lower.endsWith('.bak') || lower.includes('.mcpr-bak-')) return true;
+  return false;
+}
+
+async function scanLocalMagpieConfig({ includeSignins = false } = {}) {
+  const magpieDir = resolveLocalMagpieDir();
+  let dirStat = null;
+  try {
+    dirStat = await fsp.lstat(magpieDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return {
+        ok: true,
+        exists: false,
+        magpieDir,
+        deviceName: os.hostname(),
+        files: [],
+      };
+    }
+    throw err;
+  }
+
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    return {
+      ok: true,
+      exists: false,
+      magpieDir,
+      deviceName: os.hostname(),
+      files: [],
+    };
+  }
+
+  const realRoot = await fsp.realpath(magpieDir);
+  const files = [];
+  let totalBytes = 0;
+
+  const tryReadTextFile = async (absPath, relPosix) => {
+    let lst;
+    try {
+      lst = await fsp.lstat(absPath);
+    } catch {
+      return;
+    }
+    if (!lst.isFile() || lst.isSymbolicLink()) return;
+    const realFile = await fsp.realpath(absPath).catch(() => null);
+    if (!realFile || !isPathInsideDir(realFile, realRoot)) return;
+    if (totalBytes + lst.size > MAGPIE_MAX_LOCAL_SCAN_BYTES) return;
+    const buf = await fsp.readFile(realFile);
+    if (buf.includes(0)) return; // Text config & skill files only
+    totalBytes += buf.length;
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    files.push({
+      path: relPosix,
+      content: buf.toString('utf8'),
+      encoding: 'utf8',
+      sizeBytes: buf.length,
+      sha256,
+    });
+  };
+
+  // 1. Scan allowed top-level Magpie config files
+  const rootAllowed = new Set(MAGPIE_ROOT_SYNC_FILES);
+  if (includeSignins) {
+    rootAllowed.add('logins.json');
+  }
+  const rootEntries = await fsp.readdir(realRoot, { withFileTypes: true });
+  rootEntries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const ent of rootEntries) {
+    if (shouldSkipMagpieName(ent.name, includeSignins)) continue;
+    if (!rootAllowed.has(ent.name)) continue;
+    await tryReadTextFile(path.join(realRoot, ent.name), ent.name);
+  }
+
+  // 2. Scan library/skills/** text files recursively
+  const skillsDir = path.join(realRoot, 'library', 'skills');
+  const walkSkills = async (curDir, relPrefix) => {
+    let entries;
+    try {
+      entries = await fsp.readdir(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (shouldSkipMagpieName(ent.name, includeSignins)) continue;
+      const full = path.join(curDir, ent.name);
+      let lst;
+      try {
+        lst = await fsp.lstat(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      const rel = `${relPrefix}/${ent.name}`;
+      if (lst.isDirectory()) {
+        await walkSkills(full, rel);
+      } else if (lst.isFile()) {
+        await tryReadTextFile(full, rel);
+      }
+    }
+  };
+
+  try {
+    const libLst = await fsp.lstat(path.join(realRoot, 'library'));
+    const skLst = await fsp.lstat(skillsDir);
+    if (!libLst.isSymbolicLink() && libLst.isDirectory() && !skLst.isSymbolicLink() && skLst.isDirectory()) {
+      await walkSkills(skillsDir, 'library/skills');
+    }
+  } catch {
+    // library/skills does not exist yet
+  }
+
+  return {
+    ok: true,
+    exists: true,
+    magpieDir: realRoot,
+    deviceName: os.hostname(),
+    totalBytes,
+    files,
+  };
+}
+
+function formatBackupTimestamp(date = new Date()) {
+  return (
+    `${date.getFullYear()}` +
+    `${String(date.getMonth() + 1).padStart(2, '0')}` +
+    `${String(date.getDate()).padStart(2, '0')}-` +
+    `${String(date.getHours()).padStart(2, '0')}` +
+    `${String(date.getMinutes()).padStart(2, '0')}` +
+    `${String(date.getSeconds()).padStart(2, '0')}`
+  );
+}
+
+async function assertNoSymlinkChainInside(rootReal, relSegments) {
+  let cur = rootReal;
+  for (const seg of relSegments) {
+    cur = path.join(cur, seg);
+    let lst = null;
+    try {
+      lst = await fsp.lstat(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') break;
+      throw err;
+    }
+    if (lst.isSymbolicLink()) {
+      throw new HttpError(403, `安全拦截：目标路径包含符号链接 (${cur})`);
+    }
+  }
+}
+
+async function applyLocalMagpieConfig(rawFiles) {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new HttpError(400, 'files 数组不能为空');
+  }
+
+  const magpieDir = resolveLocalMagpieDir();
+  if (fs.existsSync(magpieDir)) {
+    const rootLst = await fsp.lstat(magpieDir);
+    if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+      throw new HttpError(403, `安全拦截：Magpie 配置根目录异常或为符号链接 (${magpieDir})`);
+    }
+  } else {
+    await fsp.mkdir(magpieDir, { recursive: true, mode: 0o700 });
+  }
+  const realRoot = await fsp.realpath(magpieDir);
+
+  const planned = [];
+  for (const item of rawFiles) {
+    if (!item || typeof item !== 'object') {
+      throw new HttpError(400, 'files 中的每一项必须是包含 path 与 content 的对象');
+    }
+    const rawRel = String(item.path || '').trim();
+    if (!rawRel || rawRel.includes('\0')) {
+      throw new HttpError(400, '存在非法或空白文件路径');
+    }
+    if (/^[a-zA-Z]:/.test(rawRel) || rawRel.startsWith('/') || rawRel.startsWith('\\')) {
+      throw new HttpError(400, `禁止绝对路径: ${rawRel}`);
+    }
+    const segments = rawRel.replace(/\\/g, '/').split('/');
+    if (segments.some((s) => !s || s === '.' || s === '..')) {
+      throw new HttpError(400, `禁止路径穿越 (".."): ${rawRel}`);
+    }
+    if (segments.some((s) => shouldSkipMagpieName(s, true))) {
+      throw new HttpError(403, `安全拦截：禁止覆盖受保护文件 (${rawRel})`);
+    }
+
+    const destPath = path.resolve(realRoot, ...segments);
+    if (!isPathInsideDir(destPath, realRoot) || destPath === realRoot) {
+      throw new HttpError(403, `路径越界被拒绝: ${rawRel}`);
+    }
+    await assertNoSymlinkChainInside(realRoot, segments);
+
+    const buf =
+      item.encoding === 'base64'
+        ? Buffer.from(String(item.content || ''), 'base64')
+        : Buffer.from(String(item.content ?? ''), 'utf8');
+    planned.push({ segments, destPath, buf });
+  }
+
+  const stamp = formatBackupTimestamp(new Date());
+  let writtenCount = 0;
+  let backupCount = 0;
+
+  for (const entry of planned) {
+    await assertNoSymlinkChainInside(realRoot, entry.segments);
+    const parentDir = path.dirname(entry.destPath);
+    await fsp.mkdir(parentDir, { recursive: true });
+    const realParent = await fsp.realpath(parentDir);
+    if (!isPathInsideDir(realParent, realRoot)) {
+      throw new HttpError(403, `父目录符号链接越界: ${parentDir}`);
+    }
+
+    if (fs.existsSync(entry.destPath)) {
+      const existingLst = await fsp.lstat(entry.destPath);
+      if (existingLst.isSymbolicLink() || existingLst.isDirectory()) {
+        throw new HttpError(403, `目标路径不是普通文件: ${entry.destPath}`);
+      }
+      const backupPath = `${entry.destPath}.mcpr-bak-${stamp}`;
+      await fsp.copyFile(entry.destPath, backupPath);
+      backupCount += 1;
+    }
+
+    const tmpPath = `${entry.destPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    try {
+      await fsp.writeFile(tmpPath, entry.buf, { mode: 0o600 });
+      try {
+        await fsp.rename(tmpPath, entry.destPath);
+      } catch {
+        await fsp.writeFile(entry.destPath, entry.buf, { mode: 0o600 });
+        await fsp.unlink(tmpPath).catch(() => {});
+      }
+    } catch (err) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
+    writtenCount += 1;
+  }
+
+  return {
+    ok: true,
+    magpieDir: realRoot,
+    writtenCount,
+    backupCount,
+  };
+}
+
+function readJsonBody(req, maxBytes = MAX_JSON_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > MAX_JSON_BYTES) {
+      if (total > maxBytes) {
         req.destroy();
         reject(new HttpError(413, 'Request body too large'));
         return;
@@ -2623,7 +2994,10 @@ function createLocalHttpServer() {
 
       if (method === 'OPTIONS') {
         if (isBridgeRoute) {
-          res.writeHead(204, LOCAL_BRIDGE_CORS_HEADERS);
+          res.writeHead(204, {
+            ...LOCAL_BRIDGE_CORS_HEADERS,
+            ...(reqOrigin ? { 'Access-Control-Allow-Origin': reqOrigin, Vary: 'Origin' } : {}),
+          });
           res.end();
           return;
         }
@@ -2838,10 +3212,27 @@ function createLocalHttpServer() {
         return;
       }
 
-      // 7. Native Windows File Picker + SSH / SCP Large-File Direct Tunnel (Web Workbench Bridge)
+      // 7. Native Windows File Picker + SSH / SCP Large-File Direct Tunnel + Magpie Local Bridge
       if (method === 'POST' && pathname === '/api/local/pick-file') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
         const picked = await pickLocalArchiveViaDialog();
-        sendJson(res, 200, picked, { bridgeCors: true });
+        sendJson(res, 200, picked, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/magpie/local-scan') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
+        const includeSignins = urlObj.searchParams.get('includeSignins') === '1';
+        const scanned = await scanLocalMagpieConfig({ includeSignins });
+        sendJson(res, 200, scanned, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/magpie/local-apply') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
+        const body = await readJsonBody(req, MAGPIE_MAX_LOCAL_APPLY_BYTES);
+        const applied = await applyLocalMagpieConfig(body?.files);
+        sendJson(res, 200, applied, { bridgeCors: true, reqOrigin });
         return;
       }
 

@@ -2560,6 +2560,26 @@
                       '<span>导入配置 JSON</span>' +
                     '</button>' +
                   '</div>' +
+
+                  '<div class="st-callout is-live" style="margin-top:6px;">' +
+                    '<div class="st-callout-main">' +
+                      '<span class="material-symbols-outlined st-callout-icon">folder_zip</span>' +
+                      '<div>' +
+                        '<div class="st-callout-title" style="font-weight:600;">整机 MCP 压缩包导出与跨服务器一键迁移 (.tar.gz)</div>' +
+                        '<div class="st-callout-body">' +
+                          '上方 <strong>导出配置 JSON</strong> 仅备份轻量工作台元数据（节点清单、Skills、Vault 密钥引用与偏好，不含远端服务器磁盘上的 MCP 源码）；如需换服务器搬家或离线归档，请使用 <strong>全量 .tar.gz 迁移包</strong>：零内存缓冲流式打包全部 MCP 源码与运行数据（自动剔除 <code class="wb-mono">.venv</code> / <code class="wb-mono">node_modules</code> 缩减 80%+ 体积）并内嵌工作台状态与 Magpie 仓库，上传至新服务器即可一键重装依赖并自动拉起全部服务。' +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="st-callout-actions">' +
+                      '<button type="button" class="wb-btn" data-action="goto-migration-export">' +
+                        '<span>📦 打包导出全部 MCP 压缩包</span>' +
+                      '</button>' +
+                      '<button type="button" class="wb-btn wb-btn-primary" data-action="goto-migration-import">' +
+                        '<span>🚀 上传迁移包一键重部署</span>' +
+                      '</button>' +
+                    '</div>' +
+                  '</div>' +
                 '</div>' +
 
                 '<div class="st-row">' +
@@ -3013,6 +3033,16 @@
             openImportConfigModal(ctx, function () {
               syncDomWithState(ctx.store.getState());
             });
+            return;
+          }
+
+          if (act === 'goto-migration-export') {
+            ctx.navigate('mcp-hub', { openMigration: 'export' });
+            return;
+          }
+
+          if (act === 'goto-migration-import') {
+            ctx.navigate('mcp-hub', { openMigration: 'import' });
             return;
           }
 

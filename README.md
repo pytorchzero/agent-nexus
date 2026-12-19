@@ -136,13 +136,13 @@
 
 ---
 
-## 十一大工作台模块
+## 十二大工作台模块
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <b>1. 🚀 MCP 部署与状态 (MCP Hub)</b><br/>
-      <sub>支持源码目录、超大归档包、标准 <code>mcp.json</code> 与 <code>npx / uvx / git</code> 一键托管；5 步实时日志流部署流水线、5s 自动刷新调用指标与进程真实内存监控。</sub>
+      <b>1. 🚀 MCP 部署与状态 &amp; 超级聚合网关 (MCP Hub)</b><br/>
+      <sub>支持源码目录、超大归档包、标准 <code>mcp.json</code> 与 <code>npx / uvx / git</code> 一键托管；内置 <code>/mcp/all</code> 统一聚合超级网关（1 个 URL 聚合全部运行中工具）、5s 自动刷新调用指标以及<b>全量压缩包流式导出与跨服务器一键重部署</b>。</sub>
     </td>
     <td width="50%" valign="top">
       <b>2. 🧩 Skill 技能多机同步 (Skill Sync)</b><br/>
@@ -190,9 +190,13 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <b>11. 🎨 系统与外观设置 (Settings)</b><br/>
-      <sub>清爽白色与 3 套暗黑主题实时切换、自定义强调色与紧凑度、在线修改管理员密码、全量状态 JSON 备份导入导出与防误删快照恢复。</sub>
+    <td width="50%" valign="top">
+      <b>11. 🔀 Magpie 远程同步与冲突合并 (Magpie Sync)</b><br/>
+      <sub>内置标准 RFC 4918 WebDAV 服务（<code>/webdav/</code>，支持各端 <code>magpie webdav</code> 免网盘直连与防覆盖历史回滚）、多机配置与任意自定义文件备份仓库、GitHub 私有库双向镜像及语义级多端冲突可视化决策合并台。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <b>12. 🎨 系统与外观设置 (Settings)</b><br/>
+      <sub>清爽白色与 3 套暗黑主题实时切换、自定义强调色与紧凑度、在线修改管理员密码、全量状态 JSON / 整机 <code>.tar.gz</code> 迁移备份与防误删快照恢复。</sub>
     </td>
   </tr>
 </table>
@@ -205,13 +209,14 @@
 
 ```text
 /opt/mcp-relay/                      # 主控服务与网关根目录（重跑部署器升级代码不会覆盖数据文件）
-├── server/                          # 零依赖 Node.js ESM 服务端与 stdio<->HTTP/SSE 桥接内核
-├── web/                             # 同源托管的 Web 工作台前端（11 大模块）
+├── server/                          # 零依赖 Node.js ESM 服务端、WebDAV 与 stdio<->HTTP/SSE 桥接内核
+├── web/                             # 同源托管的 Web 工作台前端（12 大模块）
 ├── server.env                       # 监听端口、Bearer Token、公开 URL 环境变量（0600 权限）
 ├── admin-auth.json                  # 管理员 PBKDF2-SHA256 (120,000 次迭代) 密码哈希（0600 权限）
 ├── workbench-state.json             # 网页端中央持久化状态库（节点、Skill 资产库、Vault 密钥等，上限 100MB）
-├── registry.json                    # 已托管 MCP 进程注册表与工具元数据快照
+├── registry.json                    # 已托管 MCP 进程注册表、调用指标与工具元数据快照
 ├── cron-jobs.json                   # 服务端 MCP 定时任务持久化配置
+├── magpie-sync/                     # Magpie 内置 WebDAV 目录、防覆盖历史版本与多机合并主库/快照
 ├── uploads/                         # SSH/SCP 通道或 10GB 二进制流上传的大体积离线归档包暂存区
 └── instances/                       # 【所有部署运行的 MCP 独立工作目录】
     ├── <mcp-slug-1>/                # 每个 MCP 独占子目录（源码、依赖、运行日志互不干扰）

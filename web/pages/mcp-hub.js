@@ -631,7 +631,34 @@
       '.mh-empty-icon { width: 48px; height: 48px; border-radius: 12px; background: var(--bg-inset); border: 1px solid var(--border-default); display: flex; align-items: center; justify-content: center; color: var(--text-muted); margin-bottom: 2px; }',
       '.mh-empty-title { font-family: var(--font-display); font-size: 15px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.015em; }',
       '.mh-empty-desc { font-size: 13px; color: var(--text-muted); max-width: 420px; line-height: 1.6; }',
-      '.mh-empty-actions { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }'
+      '.mh-empty-actions { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }',
+
+      /* Super-Gateway (/mcp/all) Callout Bar */
+      '.mh-super-gw { background: linear-gradient(90deg, var(--accent-soft), var(--bg-card) 52%); border: 1px solid var(--border-accent); border-radius: 12px; padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }',
+      '.mh-super-gw-left { display: flex; align-items: flex-start; gap: 12px; flex: 1 1 340px; min-width: 0; }',
+      '.mh-super-gw-icon { width: 36px; height: 36px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-accent); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; }',
+      '.mh-super-gw-title { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; line-height: 1.35; }',
+      '.mh-super-gw-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px; }',
+      '.mh-super-gw-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; max-width: 100%; }',
+      '.mh-super-gw-chip { font-family: var(--font-mono); font-size: 12px; color: var(--accent); background: var(--bg-inset); border: 1px solid var(--border-default); border-radius: 7px; padding: 6px 11px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+
+      /* Migration & Bundle Export/Import Modal */
+      '.mh-mig-wrap { display: flex; flex-direction: column; gap: 16px; color: var(--text-primary); }',
+      '.mh-mig-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 11px 14px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-default); }',
+      '.mh-mig-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 9px; background: var(--bg-inset); border: 1px solid var(--border-default); }',
+      '.mh-mig-tab { appearance: none; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-family: var(--font-body); font-size: 12.5px; font-weight: 500; padding: 8px 12px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: all 150ms ease; text-align: center; }',
+      '.mh-mig-tab:hover { color: var(--text-primary); }',
+      '.mh-mig-tab.is-active { background: var(--bg-card); color: var(--accent); border-color: var(--border-accent); font-weight: 600; }',
+      '.mh-mig-list { max-height: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 9px; background: var(--bg-inset); border: 1px solid var(--border-default); }',
+      '.mh-mig-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: 7px; background: var(--bg-card); border: 1px solid var(--border-subtle); font-size: 12.5px; }',
+      '.mh-mig-opts { display: flex; flex-direction: column; gap: 9px; padding: 12px 14px; border-radius: 9px; background: var(--bg-inset); border: 1px solid var(--border-subtle); }',
+      '.mh-mig-check { display: flex; align-items: flex-start; gap: 9px; font-size: 12.5px; color: var(--text-primary); line-height: 1.45; cursor: pointer; user-select: none; }',
+      '.mh-mig-check input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }',
+      '.mh-mig-quick-grid { display: flex; flex-wrap: wrap; gap: 7px; }',
+      '.mh-mig-quick-btn { appearance: none; display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 7px; background: var(--bg-inset); border: 1px solid var(--border-default); color: var(--text-secondary); font-family: var(--font-mono); font-size: 11.5px; cursor: pointer; transition: all 140ms ease; }',
+      '.mh-mig-quick-btn:hover { border-color: var(--border-accent); color: var(--accent); background: var(--accent-soft); }',
+      '.mh-mig-progress-box { padding: 14px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-accent); display: flex; flex-direction: column; gap: 10px; }',
+      '.mh-mig-summary { padding: 16px; border-radius: 10px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); display: flex; flex-direction: column; gap: 10px; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -682,7 +709,8 @@
     var b = Number(bytes) || 0;
     if (b < 1024) return b + ' B';
     if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
-    return (b / (1024 * 1024)).toFixed(2) + ' MB';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + ' MB';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   function formatMs(ms) {
@@ -1867,9 +1895,14 @@
       '            <span class="material-symbols-outlined" data-role="sync-icon" style="font-size:15px;">sync</span>' +
       '            <span>同步</span>' +
       '          </button>' +
+      '          <button type="button" class="mh-btn mh-btn-toolbar" data-action="open-migration-modal" title="整机压缩包导出 (.tar.gz) 与跨服务器一键重部署">' +
+      '            <span class="material-symbols-outlined" style="font-size:15px;color:var(--accent);">folder_zip</span>' +
+      '            <span>导出全部 / 迁移</span>' +
+      '          </button>' +
       '          <div data-slot="view-switch"></div>' +
       '        </div>' +
       '      </div>' +
+      '      <div data-slot="super-gateway" style="display:none;"></div>' +
       '      <div data-slot="runtime-matrix"></div>' +
       '    </section>' +
       '  </div>' +
@@ -2739,8 +2772,84 @@
     });
   }
 
+  function resolveRuntimeTargetServer(state) {
+    var servers = (state && Array.isArray(state.servers)) ? state.servers : [];
+    if (!servers.length) return null;
+    if (pageState.filters && pageState.filters.serverId && pageState.filters.serverId !== 'all') {
+      var byFilter = findServer(state, pageState.filters.serverId);
+      if (byFilter) return byFilter;
+    }
+    if (state.activeServerId) {
+      var activeSrv = findServer(state, state.activeServerId);
+      if (activeSrv) return activeSrv;
+    }
+    var readySrv = servers.filter(function (s) { return s.agentState === 'ready'; })[0];
+    return readySrv || servers[0];
+  }
+
+  function renderSuperGatewaySlot(container, state, ctx) {
+    if (!container) return;
+    var slot = container.querySelector('[data-slot="super-gateway"]');
+    if (!slot) return;
+
+    if (!state.servers.length || !state.mcps.length) {
+      slot.style.display = 'none';
+      slot.innerHTML = '';
+      return;
+    }
+
+    var targetSrv = resolveRuntimeTargetServer(state);
+    if (!targetSrv) {
+      slot.style.display = 'none';
+      slot.innerHTML = '';
+      return;
+    }
+
+    var nodeMcps = state.mcps.filter(function (m) { return m.serverId === targetSrv.id; });
+    if (!nodeMcps.length && pageState.filters.serverId === 'all') {
+      nodeMcps = state.mcps;
+    }
+    var runningMcps = nodeMcps.filter(function (m) { return m.status === 'running' || m.status === 'degraded'; });
+    var runningCount = runningMcps.length;
+    var totalTools = runningMcps.reduce(function (sum, m) {
+      var tc = m.toolsCount != null ? Number(m.toolsCount) : (Array.isArray(m.tools) ? m.tools.length : 0);
+      return sum + (tc || 0);
+    }, 0);
+
+    var superUrl = (ctx && ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function')
+      ? ctx.adapter.getSuperGatewayUrl(targetSrv)
+      : ((targetSrv.gatewayProtocol || 'http') + '://' + (targetSrv.host || '127.0.0.1') + ':' + (targetSrv.gatewayPort || 8443) + '/mcp/all');
+
+    slot.style.display = '';
+    slot.innerHTML =
+      '<div class="mh-super-gw">' +
+      '  <div class="mh-super-gw-left">' +
+      '    <div class="mh-super-gw-icon"><span class="material-symbols-outlined" style="font-size:20px;">all_inclusive</span></div>' +
+      '    <div style="min-width:0;flex:1;">' +
+      '      <div class="mh-super-gw-title">' +
+      '        <span>统一聚合超级网关 (/mcp/all)</span>' +
+      (state.servers.length > 1 ? '<span class="mh-pill is-cyan">' + esc(targetSrv.name) + '</span>' : '') +
+      '      </div>' +
+      '      <div class="mh-super-gw-sub">已动态聚合当前节点 <strong>' + runningCount + '</strong> 个运行中服务的 <strong>' + totalTools + '</strong> 个 Tools — 在 Claude Code / Cursor / Codex / Magpie 中仅需配置这 1 个地址，后续新增 MCP 自动生效</div>' +
+      '    </div>' +
+      '  </div>' +
+      '  <div class="mh-super-gw-right">' +
+      '    <code class="mh-super-gw-chip" title="' + esc(superUrl) + '">' + esc(superUrl) + '</code>' +
+      '    <button type="button" class="mh-btn mh-btn-sm" data-copy-text="' + esc(superUrl) + '">' +
+      '      <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span>' +
+      '      <span>复制聚合地址</span>' +
+      '    </button>' +
+      '    <button type="button" class="mh-btn mh-btn-primary mh-btn-sm" data-action="open-super-gateway-config" data-server-id="' + esc(targetSrv.id) + '">' +
+      '      <span class="material-symbols-outlined" style="font-size:14px;">integration_instructions</span>' +
+      '      <span>一键接入配置</span>' +
+      '    </button>' +
+      '  </div>' +
+      '</div>';
+  }
+
   function renderRuntimeMatrix(container, state, ctx) {
     syncRuntimeToolbarControls(container, state);
+    renderSuperGatewaySlot(container, state, ctx);
     var filtered = getFilteredMcps(state);
     var hasActiveFilter = !!(pageState.filters.search || pageState.filters.serverId !== 'all' || pageState.filters.status !== 'all');
 
@@ -2818,6 +2927,9 @@
       '  <button type="button" class="mh-icon-btn is-accent" data-inspect-mcp="' + esc(mcp.id) + '" data-inspect-tab="inspector" title="调试与详情">' +
       '    <span class="material-symbols-outlined" style="font-size:16px;">troubleshoot</span>' +
       '  </button>' +
+      '  <button type="button" class="mh-icon-btn is-accent" data-export-mcp="' + esc(mcp.id) + '" title="导出离线压缩包 (.tar.gz)">' +
+      '    <span class="material-symbols-outlined" style="font-size:16px;">download</span>' +
+      '  </button>' +
       '  <button type="button" class="mh-icon-btn" data-mcp-control="restart" data-mcp-id="' + esc(mcp.id) + '" title="重启实例"' + (busy ? ' disabled' : '') + '>' +
       '    <span class="material-symbols-outlined' + (busy ? ' mh-spin' : '') + '" style="font-size:16px;">restart_alt</span>' +
       '  </button>' +
@@ -2838,6 +2950,7 @@
       '<div class="mh-card-actions">' +
       '  <button type="button" class="mh-icon-btn is-accent" data-inspect-mcp="' + esc(mcp.id) + '" data-inspect-tab="inspector" title="Tools Inspector 调试"><span class="material-symbols-outlined" style="font-size:16px;">troubleshoot</span></button>' +
       '  <button type="button" class="mh-icon-btn" data-inspect-mcp="' + esc(mcp.id) + '" data-inspect-tab="logs" title="查看实例日志"><span class="material-symbols-outlined" style="font-size:16px;">terminal</span></button>' +
+      '  <button type="button" class="mh-icon-btn is-accent" data-export-mcp="' + esc(mcp.id) + '" title="导出离线压缩包 (.tar.gz)"><span class="material-symbols-outlined" style="font-size:16px;">download</span></button>' +
       '  <button type="button" class="mh-icon-btn" data-mcp-control="restart" data-mcp-id="' + esc(mcp.id) + '" title="重启实例"' + (busy ? ' disabled' : '') + '><span class="material-symbols-outlined' + (busy ? ' mh-spin' : '') + '" style="font-size:16px;">restart_alt</span></button>' +
       (isRunning
         ? '<button type="button" class="mh-icon-btn is-danger" data-mcp-control="stop" data-mcp-id="' + esc(mcp.id) + '" title="停止实例"' + (busy ? ' disabled' : '') + '><span class="material-symbols-outlined" style="font-size:16px;">stop_circle</span></button>'
@@ -3479,6 +3592,7 @@
       return String(
         (window.MCPRelay && window.MCPRelay.gatewayInfo && window.MCPRelay.gatewayInfo.gatewayToken) ||
         srv.token ||
+        (window.MCPRelay && window.MCPRelay.auth && typeof window.MCPRelay.auth.getSessionToken === 'function' && window.MCPRelay.auth.getSessionToken()) ||
         ''
       );
     }
@@ -3706,6 +3820,7 @@
         ? '<button type="button" class="mh-btn mh-btn-sm" data-drawer-control="stop"><span class="material-symbols-outlined" style="font-size:15px;color:var(--rose);">stop_circle</span><span>停止</span></button>'
         : '<button type="button" class="mh-btn mh-btn-sm" data-drawer-control="start"><span class="material-symbols-outlined" style="font-size:15px;color:var(--emerald);">play_circle</span><span>启动</span></button>') +
       '      <button type="button" class="mh-btn mh-btn-sm" data-drawer-control="restart"><span class="material-symbols-outlined" style="font-size:15px;">restart_alt</span><span>重启</span></button>' +
+      '      <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-export-mcp="' + esc(mcp.id) + '" title="导出离线压缩包 (.tar.gz)"><span class="material-symbols-outlined" style="font-size:15px;">download</span><span>导出离线包 (.tar.gz)</span></button>' +
       '      <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-drawer-redeploy="1"><span class="material-symbols-outlined" style="font-size:15px;">publish</span><span>重新部署</span></button>' +
       '      <button type="button" class="mh-btn mh-btn-danger mh-btn-sm" data-drawer-delete="1"><span class="material-symbols-outlined" style="font-size:15px;">delete_outline</span></button>' +
       '    </div>' +
@@ -4003,6 +4118,1201 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
+  /* =========================================================================
+   * 11.5 Super-Gateway Config Modal, Single MCP Export & Migration Modal
+   * ========================================================================= */
+
+  function triggerNativeDownloadLink(url, suggestedFilename) {
+    var a = document.createElement('a');
+    a.href = url;
+    if (suggestedFilename) {
+      a.setAttribute('download', suggestedFilename);
+    }
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function triggerSingleMcpExport(ctx, mcpIdOrSlug, includeRuntime, explicitSrv) {
+    if (!ctx) return;
+    var state = getStateSafe(ctx);
+    var mcp = findMcp(state, mcpIdOrSlug);
+    if (!mcp) {
+      mcp = state.mcps.filter(function (m) {
+        return m.slug === mcpIdOrSlug || m.remoteId === mcpIdOrSlug;
+      })[0] || null;
+    }
+    var srv = explicitSrv || (mcp ? findServer(state, mcp.serverId) : null) || resolveRuntimeTargetServer(state);
+    if (!srv) {
+      toast(ctx, '未找到目标服务器节点', 'warning');
+      return;
+    }
+
+    var slug = (mcp && (mcp.slug || slugify(mcp.name))) || String(mcpIdOrSlug || 'mcp');
+    var displayName = (mcp && mcp.name) || slug;
+    var isLive = Boolean(state.settings && state.settings.connectionMode === 'live');
+
+    if (isLive && ctx.adapter && typeof ctx.adapter.getSingleMcpExportUrl === 'function') {
+      var dlUrl = ctx.adapter.getSingleMcpExportUrl(srv, (mcp && mcp.id) || slug, {
+        includeRuntime: Boolean(includeRuntime)
+      });
+      var fileName = slug + (includeRuntime ? '-full.tar.gz' : '-offline.tar.gz');
+      triggerNativeDownloadLink(dlUrl, fileName);
+      toast(ctx, '已触发流式下载 ' + displayName + ' 离线压缩包 (' + fileName + ')', 'success');
+      return;
+    }
+
+    // Mock mode preview fallback
+    var mockPreview = {
+      schema: 'mcp-relay-single-mcp-archive-preview',
+      mode: 'mock-preview',
+      note: '当前为 Mock 演示模式预览清单；切换至 Live 实连模式后将由服务端直接流式输出真实 .tar.gz 源码与配置压缩包。',
+      exportedAt: new Date().toISOString(),
+      includeRuntime: Boolean(includeRuntime),
+      server: {
+        id: srv.id,
+        name: srv.name,
+        host: srv.host
+      },
+      instance: mcp
+        ? {
+            slug: mcp.slug,
+            name: mcp.name,
+            version: mcp.version || '1.0.0',
+            transport: mcp.transport || 'stdio',
+            bridgeMode: mcp.bridgeMode || 'auto-http',
+            command: mcp.command || 'node',
+            args: mcp.args || [],
+            envKeys: Object.keys(mcp.env || {}),
+            toolsCount: mcp.toolsCount != null ? mcp.toolsCount : (mcp.tools || []).length,
+            tools: mcp.tools || []
+          }
+        : { slug: slug, name: displayName }
+    };
+    var blob = new Blob([JSON.stringify(mockPreview, null, 2)], { type: 'application/json;charset=utf-8' });
+    var blobUrl = URL.createObjectURL(blob);
+    triggerNativeDownloadLink(blobUrl, slug + '-offline-preview.json');
+    setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 1500);
+    toast(ctx, '[Mock 预览] 已导出 ' + displayName + ' 离线包清单预览（切换 Live 模式可流式下载真实 .tar.gz 压缩包）', 'info');
+  }
+
+  var SUPER_GW_CLIENTS = [
+    { id: 'claude-code', label: 'Claude Code', hint: '终端一行命令接入 或 ~/.claude.json' },
+    { id: 'cursor', label: 'Cursor', hint: '.cursor/mcp.json (项目或全局)' },
+    { id: 'antigravity', label: 'Antigravity', hint: '~/.gemini/antigravity/mcp_config.json' },
+    { id: 't3-code', label: 'T3 Code', hint: '~/.t3/mcp_servers.json' },
+    { id: 'magpie', label: 'Magpie', hint: '~/.magpie/library.json (统一聚合 MCP 源)' }
+  ];
+
+  function buildSuperGatewayClientSnippet(clientType, superUrl, token) {
+    var tok = token || '<YOUR_SERVER_TOKEN>';
+    var authHeader = { Authorization: 'Bearer ' + tok };
+
+    if (clientType === 'claude-code') {
+      var cliCmd = 'claude mcp add --transport http mcp-relay-all "' + superUrl + '" --header "Authorization: Bearer ' + tok + '"';
+      var claudeJson = JSON.stringify({
+        mcpServers: {
+          'mcp-relay-all': {
+            type: 'http',
+            url: superUrl,
+            headers: authHeader
+          }
+        }
+      }, null, 2);
+      return {
+        cli: cliCmd,
+        json: claudeJson,
+        copyPrimary: cliCmd
+      };
+    }
+
+    if (clientType === 'cursor') {
+      var cursorJson = JSON.stringify({
+        mcpServers: {
+          'mcp-relay-all': {
+            url: superUrl,
+            transport: 'streamable-http',
+            headers: authHeader
+          }
+        }
+      }, null, 2);
+      return { cli: '', json: cursorJson, copyPrimary: cursorJson };
+    }
+
+    if (clientType === 'antigravity') {
+      var agyJson = JSON.stringify({
+        mcpServers: {
+          'mcp-relay-all': {
+            serverUrl: superUrl,
+            transport: 'streamable-http',
+            headers: authHeader
+          }
+        }
+      }, null, 2);
+      return { cli: '', json: agyJson, copyPrimary: agyJson };
+    }
+
+    if (clientType === 't3-code') {
+      var t3Json = JSON.stringify({
+        mcpServers: {
+          'mcp-relay-all': {
+            transport: 'http',
+            url: superUrl,
+            headers: authHeader,
+            enabled: true
+          }
+        }
+      }, null, 2);
+      return { cli: '', json: t3Json, copyPrimary: t3Json };
+    }
+
+    // Magpie
+    var magpieJson = JSON.stringify({
+      mcpServers: {
+        'mcp-relay-all': {
+          name: 'MCP Relay 统一聚合超级网关 (/mcp/all)',
+          transport: 'streamable-http',
+          url: superUrl,
+          headers: authHeader,
+          enabled: true
+        }
+      }
+    }, null, 2);
+    return { cli: '', json: magpieJson, copyPrimary: magpieJson };
+  }
+
+  function openSuperGatewayConfigModal(ctx, initialServerId) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+    var state = getStateSafe(ctx);
+    var defaultSrv = (initialServerId && findServer(state, initialServerId)) || resolveRuntimeTargetServer(state);
+    if (!defaultSrv) {
+      toast(ctx, '请先配置至少一台服务器节点', 'warning');
+      return;
+    }
+
+    var modalState = {
+      serverId: defaultSrv.id,
+      clientType: 'claude-code',
+      maskToken: false
+    };
+
+    ctx.ui.openModal({
+      title: '统一聚合超级网关接入配置 (/mcp/all)',
+      subtitle: '只需配置 1 个 /mcp/all 端点，自动动态汇聚该节点全部运行中 MCP 的所有 Tools、Resources 与 Prompts',
+      width: 680,
+      render: function (bodyEl, close) {
+        function renderBody() {
+          var latest = getStateSafe(ctx);
+          var srv = findServer(latest, modalState.serverId) || resolveRuntimeTargetServer(latest) || defaultSrv;
+          var superUrl = (ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function')
+            ? ctx.adapter.getSuperGatewayUrl(srv)
+            : ((srv.gatewayProtocol || 'http') + '://' + (srv.host || '127.0.0.1') + ':' + (srv.gatewayPort || 8443) + '/mcp/all');
+          var realToken = resolveEffectiveServerToken(srv) || '<YOUR_SERVER_TOKEN>';
+          var snippet = buildSuperGatewayClientSnippet(modalState.clientType, superUrl, realToken);
+
+          var maskStr = function (txt) {
+            if (!modalState.maskToken || !realToken || realToken === '<YOUR_SERVER_TOKEN>') return txt;
+            return String(txt || '').split(realToken).join('mcpr_••••••••••••');
+          };
+
+          var activeClient = SUPER_GW_CLIENTS.filter(function (c) { return c.id === modalState.clientType; })[0] || SUPER_GW_CLIENTS[0];
+          var nodeMcps = latest.mcps.filter(function (m) { return m.serverId === srv.id && (m.status === 'running' || m.status === 'degraded'); });
+          var toolsSum = nodeMcps.reduce(function (s, m) {
+            return s + (m.toolsCount != null ? Number(m.toolsCount) : (Array.isArray(m.tools) ? m.tools.length : 0));
+          }, 0);
+
+          bodyEl.innerHTML =
+            '<div style="display:flex;flex-direction:column;gap:14px;">' +
+            '  <div class="mh-mig-top">' +
+            '    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+            '      <span class="material-symbols-outlined" style="color:var(--accent);font-size:18px;">dns</span>' +
+            '      <span style="font-size:12.5px;font-weight:600;color:var(--text-primary);">聚合节点:</span>' +
+            (latest.servers.length > 1
+              ? '<select class="mh-toolbar-select" data-sgw-server style="height:32px;min-height:32px;">' +
+                latest.servers.map(function (s) {
+                  return '<option value="' + esc(s.id) + '"' + (s.id === srv.id ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.host || '同源节点') + ')</option>';
+                }).join('') +
+                '</select>'
+              : '<span class="mh-mono" style="font-size:12.5px;color:var(--accent);font-weight:600;">' + esc(srv.name) + '</span>') +
+            '      <span class="mh-pill is-emerald">' + nodeMcps.length + ' 服务 · ' + toolsSum + ' Tools 实时聚合中</span>' +
+            '    </div>' +
+            '    <label class="mh-toggle" style="font-size:12px;color:var(--text-secondary);">' +
+            '      <input type="checkbox" data-sgw-mask' + (modalState.maskToken ? ' checked' : '') + ' />' +
+            '      <span class="mh-toggle-track"></span>' +
+            '      <span>掩码预览密钥</span>' +
+            '    </label>' +
+            '  </div>' +
+
+            '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '    <div class="mh-seg" style="flex-wrap:wrap;">' +
+            SUPER_GW_CLIENTS.map(function (c) {
+              return '<button type="button" class="mh-seg-btn' + (modalState.clientType === c.id ? ' is-active' : '') + '" data-sgw-client="' + esc(c.id) + '">' + esc(c.label) + '</button>';
+            }).join('') +
+            '    </div>' +
+            '    <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-sgw-copy-url="' + esc(superUrl) + '">' +
+            '      <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span>' +
+            '      <span>仅复制 URL</span>' +
+            '    </button>' +
+            '  </div>' +
+
+            (snippet.cli
+              ? '<div style="display:flex;flex-direction:column;gap:6px;">' +
+                '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+                '    <span style="font-size:12px;font-weight:600;color:var(--text-primary);">方式 A：Claude Code CLI 一键添加命令（推荐，直接粘贴到终端回车）</span>' +
+                '    <button type="button" class="mh-btn mh-btn-primary mh-btn-sm" data-sgw-copy-cli>' +
+                '      <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span>' +
+                '      <span>复制 CLI 命令</span>' +
+                '    </button>' +
+                '  </div>' +
+                '  <pre class="mh-code-slot" style="white-space:pre-wrap;word-break:break-all;max-height:110px;">' + esc(maskStr(snippet.cli)) + '</pre>' +
+                '</div>'
+              : '') +
+
+            '  <div style="display:flex;flex-direction:column;gap:6px;">' +
+            '    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '      <span style="font-size:12px;font-weight:600;color:var(--text-primary);">' + (snippet.cli ? '方式 B：JSON 配置文件 · ' : '配置文件路径 · ') + '<code class="mh-mono" style="color:var(--accent);">' + esc(activeClient.hint) + '</code></span>' +
+            '      <button type="button" class="mh-btn ' + (snippet.cli ? 'mh-btn-sm' : 'mh-btn-primary mh-btn-sm') + '" data-sgw-copy-json>' +
+            '        <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span>' +
+            '        <span>一键复制 JSON 配置</span>' +
+            '      </button>' +
+            '    </div>' +
+            '    <pre class="mh-code-slot" style="max-height:240px;">' + esc(maskStr(snippet.json)) + '</pre>' +
+            '  </div>' +
+
+            '  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);">' +
+            '    <span>自动携带真实 Bearer Token，支持子服务工具名冲突智能前缀路由与零重启热增删。</span>' +
+            '    <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-sgw-close>关闭</button>' +
+            '  </div>' +
+            '</div>';
+        }
+
+        renderBody();
+
+        bodyEl.addEventListener('click', function (ev) {
+          var clientBtn = ev.target.closest('[data-sgw-client]');
+          if (clientBtn) {
+            modalState.clientType = clientBtn.getAttribute('data-sgw-client');
+            renderBody();
+            return;
+          }
+          var copyUrlBtn = ev.target.closest('[data-sgw-copy-url]');
+          if (copyUrlBtn) {
+            copyText(ctx, copyUrlBtn.getAttribute('data-sgw-copy-url') || '', '已复制超级网关 /mcp/all 地址');
+            return;
+          }
+          if (ev.target.closest('[data-sgw-copy-cli]')) {
+            var latest1 = getStateSafe(ctx);
+            var srv1 = findServer(latest1, modalState.serverId) || defaultSrv;
+            var url1 = ctx.adapter.getSuperGatewayUrl(srv1);
+            var tok1 = resolveEffectiveServerToken(srv1) || '<YOUR_SERVER_TOKEN>';
+            var snip1 = buildSuperGatewayClientSnippet(modalState.clientType, url1, tok1);
+            copyText(ctx, snip1.cli, '已复制 Claude Code 一键接入命令（含真实 Bearer Token）');
+            return;
+          }
+          if (ev.target.closest('[data-sgw-copy-json]')) {
+            var latest2 = getStateSafe(ctx);
+            var srv2 = findServer(latest2, modalState.serverId) || defaultSrv;
+            var url2 = ctx.adapter.getSuperGatewayUrl(srv2);
+            var tok2 = resolveEffectiveServerToken(srv2) || '<YOUR_SERVER_TOKEN>';
+            var snip2 = buildSuperGatewayClientSnippet(modalState.clientType, url2, tok2);
+            copyText(ctx, snip2.json, '已复制 ' + modalState.clientType + ' JSON 接入配置（含真实 Bearer Token）');
+            return;
+          }
+          if (ev.target.closest('[data-sgw-close]')) {
+            close();
+          }
+        });
+
+        bodyEl.addEventListener('change', function (ev) {
+          if (ev.target.hasAttribute('data-sgw-server')) {
+            modalState.serverId = ev.target.value;
+            renderBody();
+          } else if (ev.target.hasAttribute('data-sgw-mask')) {
+            modalState.maskToken = Boolean(ev.target.checked);
+            renderBody();
+          }
+        });
+      }
+    });
+  }
+
+  var MIGRATION_PHASE_LABELS = {
+    idle: '准备就绪',
+    upload: '1/5 流式上传迁移包',
+    uploading: '1/5 流式上传迁移包',
+    receiving: '1/5 接收迁移归档流',
+    extract: '2/5 校验与流式解包',
+    extracting: '2/5 校验与流式解包',
+    unpacking: '2/5 校验与流式解包',
+    restore: '3/5 恢复工作台配置与 Magpie 仓库',
+    restoring_state: '3/5 恢复工作台配置与 Magpie 仓库',
+    state: '3/5 恢复工作台配置与 Magpie 仓库',
+    instances: '4/5 恢复 MCP 实例目录与配置',
+    install: '4/5 自动执行依赖安装 (deploy.sh / npm / uv)',
+    installing: '4/5 自动执行依赖安装 (deploy.sh / npm / uv)',
+    installing_deps: '4/5 自动执行依赖安装 (deploy.sh / npm / uv)',
+    start: '5/5 拉起守护进程与 MCP 握手探测',
+    starting: '5/5 拉起守护进程与 MCP 握手探测',
+    starting_mcps: '5/5 拉起守护进程与 MCP 握手探测',
+    completed: '全部迁移重部署已完成',
+    done: '全部迁移重部署已完成',
+    error: '迁移重部署中断',
+    failed: '迁移重部署失败'
+  };
+
+  function openMigrationModal(ctx, initialTab, preferredServerId) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+    var initState = getStateSafe(ctx);
+    if (!initState.servers.length) {
+      toast(ctx, '当前尚未配置服务器节点，请先添加一台目标服务器', 'warning');
+      return;
+    }
+
+    var defaultSrv =
+      (preferredServerId && findServer(initState, preferredServerId)) ||
+      (initState.activeServerId && findServer(initState, initState.activeServerId) && findServer(initState, initState.activeServerId).agentState === 'ready'
+        ? findServer(initState, initState.activeServerId)
+        : null) ||
+      initState.servers.filter(function (s) { return s.agentState === 'ready'; })[0] ||
+      resolveRuntimeTargetServer(initState);
+
+    var mig = {
+      tab: initialTab === 'import' ? 'import' : 'export',
+      serverId: defaultSrv ? defaultSrv.id : initState.servers[0].id,
+      loadingPreview: false,
+      previewError: '',
+      preview: null,
+      selectedSlugs: {},
+      slugsInitServerId: '',
+      // Tab 1 Export options
+      includeInstances: true,
+      pureMode: true, // checked by default; unchecking sets includeRuntime=1
+      includeState: true,
+      includeMagpie: true,
+      includeUploads: false,
+      // Tab 2 Import options & live state
+      bundleFile: null,
+      runInstall: true,
+      autoStart: true,
+      importStateAndMagpie: true,
+      overwriteExisting: true,
+      importing: false,
+      uploadPct: 0,
+      uploadLoaded: 0,
+      uploadTotal: 0,
+      uploadSpeedMbps: 0,
+      remoteProgress: null,
+      importSummary: null,
+      importError: '',
+      pollTimer: null,
+      closed: false
+    };
+
+    ctx.ui.openModal({
+      title: '整机压缩包导出 / 跨服务器一键迁移 (.tar.gz)',
+      subtitle: '零内存缓冲流式打包全部 MCP 源码数据、工作台全量状态与 Magpie 仓库，跨机上传全自动重建依赖并拉起服务',
+      width: 760,
+      render: function (bodyEl, close) {
+        function stopPolling() {
+          if (mig.pollTimer) {
+            window.clearInterval(mig.pollTimer);
+            mig.pollTimer = null;
+          }
+        }
+
+        function getActiveTargetServer() {
+          var st = getStateSafe(ctx);
+          return findServer(st, mig.serverId) || resolveRuntimeTargetServer(st);
+        }
+
+        function getPreviewInstances() {
+          if (mig.preview && Array.isArray(mig.preview.instances)) return mig.preview.instances;
+          if (mig.preview && Array.isArray(mig.preview.mcps)) return mig.preview.mcps;
+          var st = getStateSafe(ctx);
+          var srv = getActiveTargetServer();
+          return st.mcps.filter(function (m) { return !srv || m.serverId === srv.id; });
+        }
+
+        function getCheckedSlugsList(instances) {
+          return instances
+            .map(function (inst) { return inst.slug || inst.id; })
+            .filter(function (slug) { return Boolean(slug && mig.selectedSlugs[slug]); });
+        }
+
+        function loadExportPreview(force) {
+          var srv = getActiveTargetServer();
+          if (!srv || !ctx.adapter || typeof ctx.adapter.fetchMigrationPreview !== 'function') return;
+          if (mig.loadingPreview && !force) return;
+          mig.loadingPreview = true;
+          mig.previewError = '';
+          renderModalDOM();
+
+          ctx.adapter.fetchMigrationPreview(srv).then(function (res) {
+            if (mig.closed) return;
+            mig.loadingPreview = false;
+            mig.preview = res || {};
+            var list = getPreviewInstances();
+            if (mig.slugsInitServerId !== srv.id) {
+              mig.selectedSlugs = {};
+              list.forEach(function (inst) {
+                var slug = inst.slug || inst.id;
+                if (slug) mig.selectedSlugs[slug] = true;
+              });
+              mig.slugsInitServerId = srv.id;
+            }
+            renderModalDOM();
+          }).catch(function (err) {
+            if (mig.closed) return;
+            mig.loadingPreview = false;
+            mig.previewError = (err && err.message) ? err.message : String(err);
+            // Seed fallback checklist from local store so user can still inspect/export
+            var fallbackList = getPreviewInstances();
+            if (mig.slugsInitServerId !== srv.id) {
+              mig.selectedSlugs = {};
+              fallbackList.forEach(function (inst) {
+                var slug = inst.slug || inst.id;
+                if (slug) mig.selectedSlugs[slug] = true;
+              });
+              mig.slugsInitServerId = srv.id;
+            }
+            renderModalDOM();
+          });
+        }
+
+        function computeEstimatedExportBytes(instances) {
+          var sum = 0;
+          if (mig.includeInstances) {
+            instances.forEach(function (inst) {
+              var slug = inst.slug || inst.id;
+              if (!mig.selectedSlugs[slug]) return;
+              var pureSz = Number(
+                inst.slimBytes != null ? inst.slimBytes :
+                (inst.pureBytes != null ? inst.pureBytes : (inst.sizeBytes || inst.estimatedBytes || inst.bytes || 0))
+              ) || 0;
+              var fullSz = Number(
+                inst.totalBytes != null ? inst.totalBytes :
+                (inst.fullBytes != null ? inst.fullBytes : (pureSz + (Number(inst.runtimeBytes) || 0)))
+              ) || pureSz;
+              sum += mig.pureMode ? pureSz : fullSz;
+            });
+          }
+          if (mig.includeState && mig.preview) {
+            if (mig.preview.workbenchStateBytes != null) {
+              sum += (Number(mig.preview.workbenchStateBytes) || 0) + (Number(mig.preview.cronJobsBytes) || 0);
+            } else if (mig.preview.workbenchState) {
+              sum += Number(mig.preview.workbenchState.sizeBytes) || 0;
+            }
+          }
+          if (mig.includeMagpie && mig.preview) {
+            if (mig.preview.magpieBytes != null) {
+              sum += Number(mig.preview.magpieBytes) || 0;
+            } else if (mig.preview.magpie) {
+              sum += Number(mig.preview.magpie.sizeBytes) || 0;
+            }
+          }
+          if (mig.includeUploads && mig.preview) {
+            if (mig.preview.uploadsTotalBytes != null) {
+              sum += Number(mig.preview.uploadsTotalBytes) || 0;
+            } else if (mig.preview.uploads && mig.preview.uploads.sizeBytes != null) {
+              sum += Number(mig.preview.uploads.sizeBytes) || 0;
+            }
+          }
+          return sum;
+        }
+
+        function updateLiveImportTelemetryDOM() {
+          if (!mig.importing || !bodyEl || mig.closed) return;
+          var upBar = bodyEl.querySelector('[data-mig-role="up-bar"]');
+          var upText = bodyEl.querySelector('[data-mig-role="up-text"]');
+          var upPct = bodyEl.querySelector('[data-mig-role="up-pct"]');
+          if (upBar) upBar.style.width = Math.min(100, Math.max(2, mig.uploadPct || 2)) + '%';
+          if (upPct) upPct.textContent = (mig.uploadPct || 0) + '%';
+          if (upText) {
+            var loadedStr = formatBytes(mig.uploadLoaded || 0);
+            var totalStr = formatBytes(mig.uploadTotal || (mig.bundleFile && mig.bundleFile.size) || 0);
+            upText.textContent =
+              (mig.uploadPct >= 100 ? '归档包上传完成，服务端正在解包与重部署' : ('正在流式上传归档包: ' + loadedStr + ' / ' + totalStr)) +
+              (mig.uploadSpeedMbps > 0 ? (' · ' + mig.uploadSpeedMbps + ' MB/s') : '');
+          }
+
+          var rp = mig.remoteProgress || {};
+          var phaseKey = String(rp.phase || rp.status || (mig.uploadPct < 100 ? 'uploading' : 'extracting')).toLowerCase();
+          var phaseLabel = MIGRATION_PHASE_LABELS[phaseKey] || ('执行阶段: ' + phaseKey);
+          var phaseEl = bodyEl.querySelector('[data-mig-role="phase-label"]');
+          var itemEl = bodyEl.querySelector('[data-mig-role="current-item"]');
+          var countEl = bodyEl.querySelector('[data-mig-role="phase-count"]');
+          var logBox = bodyEl.querySelector('[data-mig-role="log-lines"]');
+
+          if (phaseEl) phaseEl.textContent = phaseLabel;
+          if (itemEl) itemEl.textContent = rp.currentItem ? ('当前对象: ' + rp.currentItem) : '等待服务端流水线反馈...';
+          if (countEl) {
+            var tot = Number(rp.totalCount) || 0;
+            var comp = Number(rp.completedCount) || 0;
+            countEl.textContent = tot > 0 ? (comp + ' / ' + tot + ' 项') : (phaseKey.toUpperCase());
+          }
+          if (logBox && Array.isArray(rp.logLines) && rp.logLines.length) {
+            var nearBottom = (logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight) < 48;
+            logBox.innerHTML = rp.logLines.map(function (line) {
+              return '<div style="white-space:pre-wrap;word-break:break-word;">' + esc(typeof line === 'string' ? line : JSON.stringify(line)) + '</div>';
+            }).join('');
+            if (nearBottom) {
+              logBox.scrollTop = logBox.scrollHeight;
+            }
+          }
+        }
+
+        function renderExportTabHtml(srv, state) {
+          var instances = getPreviewInstances();
+          var checkedSlugs = getCheckedSlugsList(instances);
+          var nodeIdLabel = (mig.preview && mig.preview.nodeId) || (srv && srv.name) || 'unknown-node';
+          var deployRootLabel = (mig.preview && mig.preview.deployRoot) || (srv && srv.deployRoot) || '/opt/mcp-relay';
+          var estBytes = computeEstimatedExportBytes(instances);
+          var allChecked = instances.length > 0 && checkedSlugs.length === instances.length;
+
+          var checklistHtml = '';
+          if (mig.loadingPreview && !mig.preview) {
+            checklistHtml =
+              '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12.5px;">' +
+              '  <span class="material-symbols-outlined mh-spin" style="font-size:18px;margin-right:6px;">progress_activity</span>' +
+              '  <span>正在扫描节点 <code class="mh-mono">' + esc(nodeIdLabel) + '</code> 的 MCP 实例目录与体积预估...</span>' +
+              '</div>';
+          } else if (!instances.length) {
+            checklistHtml =
+              '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:12.5px;">当前节点暂无已部署的 MCP 实例（仍可打包导出工作台全量状态与 Magpie 仓库）。</div>';
+          } else {
+            checklistHtml =
+              '<div class="mh-mig-list">' +
+              instances.map(function (inst) {
+                var slug = inst.slug || inst.id;
+                var checked = Boolean(mig.selectedSlugs[slug]);
+                var tc = inst.toolsCount != null ? Number(inst.toolsCount) : (Array.isArray(inst.tools) ? inst.tools.length : 0);
+                var pureSz = Number(
+                  inst.slimBytes != null ? inst.slimBytes :
+                  (inst.pureBytes != null ? inst.pureBytes : (inst.sizeBytes || inst.estimatedBytes || inst.bytes || 0))
+                ) || 0;
+                var fullSz = Number(
+                  inst.totalBytes != null ? inst.totalBytes :
+                  (inst.fullBytes != null ? inst.fullBytes : (pureSz + (Number(inst.runtimeBytes) || 0)))
+                ) || pureSz;
+                var dispSz = mig.pureMode ? pureSz : fullSz;
+                var stMeta = getMcpStatusMeta(inst.status || 'running');
+                return (
+                  '<label class="mh-mig-item" style="cursor:pointer;' + (!mig.includeInstances ? 'opacity:0.55;' : '') + '">' +
+                  '  <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1;">' +
+                  '    <input type="checkbox" data-mig-slug="' + esc(slug) + '"' + (checked ? ' checked' : '') + (!mig.includeInstances ? ' disabled' : '') + ' style="accent-color:var(--accent);" />' +
+                  '    <span class="mh-dot ' + stMeta.dot + '"></span>' +
+                  '    <span style="font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(inst.name || slug) + '</span>' +
+                  '    <code class="mh-mono" style="font-size:11.5px;color:var(--accent);">/' + esc(slug) + '</code>' +
+                  '  </div>' +
+                  '  <div class="mh-mono" style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--text-secondary);flex-shrink:0;">' +
+                  '    <span>' + tc + ' Tools</span>' +
+                  (dispSz > 0 ? '<span class="mh-pill">' + esc(formatBytes(dispSz)) + '</span>' : '') +
+                  '  </div>' +
+                  '</label>'
+                );
+              }).join('') +
+              '</div>';
+          }
+
+          var quickLinksHtml = '';
+          if (instances.length > 0) {
+            quickLinksHtml =
+              '<div style="display:flex;flex-direction:column;gap:7px;padding-top:10px;border-top:1px solid var(--border-subtle);">' +
+              '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '    <span style="font-size:12px;font-weight:600;color:var(--text-secondary);">或单独下载指定 MCP 离线压缩包 (.tar.gz)：</span>' +
+              '    <span class="mh-mono" style="font-size:11px;color:var(--text-muted);">' + (mig.pureMode ? '纯净源码包 (不含运行时缓存)' : '完整归档包 (含运行时目录)') + '</span>' +
+              '  </div>' +
+              '  <div class="mh-mig-quick-grid">' +
+              instances.map(function (inst) {
+                var slug = inst.slug || inst.id;
+                var exportId = inst.localId || inst.id || slug;
+                return (
+                  '<button type="button" class="mh-mig-quick-btn" data-mig-single-export="' + esc(exportId) + '" title="单独下载 ' + esc(slug) + '.tar.gz">' +
+                  '  <span class="material-symbols-outlined" style="font-size:13.5px;">download</span>' +
+                  '  <span>' + esc(slug) + '.tar.gz</span>' +
+                  '</button>'
+                );
+              }).join('') +
+              '  </div>' +
+              '</div>';
+          }
+
+          var canExport =
+            (mig.includeInstances && checkedSlugs.length > 0) ||
+            mig.includeState ||
+            mig.includeMagpie ||
+            mig.includeUploads;
+
+          return (
+            '<div style="display:flex;flex-direction:column;gap:14px;">' +
+            (mig.previewError
+              ? '<div class="mh-banner is-amber" style="padding:9px 12px;font-size:12px;">' +
+                '  <span>远端预览接口提示：' + esc(mig.previewError) + '（已回退使用本地缓存清单，仍可直接发起流式下载）</span>' +
+                '</div>'
+              : '') +
+            '  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+            '    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;">' +
+            '      <span style="color:var(--text-secondary);">源节点 ID:</span>' +
+            '      <code class="mh-mono" style="font-weight:600;color:var(--accent);">' + esc(nodeIdLabel) + '</code>' +
+            '      <span class="mh-sep">·</span>' +
+            '      <code class="mh-mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(deployRootLabel) + '</code>' +
+            '      <span class="mh-pill is-cyan">已选 ' + (mig.includeInstances ? checkedSlugs.length : 0) + ' / ' + instances.length + ' 个 MCP</span>' +
+            (estBytes > 0 ? '<span class="mh-pill">预估 ' + esc(formatBytes(estBytes)) + '</span>' : '') +
+            '    </div>' +
+            '    <div style="display:flex;align-items:center;gap:6px;">' +
+            (instances.length > 0
+              ? '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-mig-toggle-all>' + (allChecked ? '取消全选' : '全选实例') + '</button>'
+              : '') +
+            '      <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-mig-refresh-preview title="重新扫描远端目录">' +
+            '        <span class="material-symbols-outlined' + (mig.loadingPreview ? ' mh-spin' : '') + '" style="font-size:14px;">refresh</span>' +
+            '      </button>' +
+            '    </div>' +
+            '  </div>' +
+
+            checklistHtml +
+
+            '  <div class="mh-mig-opts">' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-opt="includeInstances"' + (mig.includeInstances ? ' checked' : '') + ' />' +
+            '      <span>导出已选 MCP 实例源码与数据 (自动内嵌注册表与启动参数)</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-opt="pureMode"' + (mig.pureMode ? ' checked' : '') + ' />' +
+            '      <span>跨机纯净模式：自动剔除 <code class="mh-mono">.venv</code> / <code class="mh-mono">node_modules</code> (体积缩小 80%+，目标服务器自动重建)</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-opt="includeState"' + (mig.includeState ? ' checked' : '') + ' />' +
+            '      <span>导出工作台全量状态 (Skills 技能库 / Vault 密钥 / AI 诊断配置 / Cron / 告警)</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-opt="includeMagpie"' + (mig.includeMagpie ? ' checked' : '') + ' />' +
+            '      <span>导出 Magpie 远程同步仓库数据</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-opt="includeUploads"' + (mig.includeUploads ? ' checked' : '') + ' />' +
+            '      <span>同时附带服务端 <code class="mh-mono">uploads/</code> 历史原始归档包</span>' +
+            '    </label>' +
+            '  </div>' +
+
+            '  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+            '    <span style="font-size:11.5px;color:var(--text-muted);">采用 HTTP 二进制直通流式输出，支持数 GB 大包直接落盘，零浏览器内存占用</span>' +
+            '    <button type="button" class="mh-btn mh-btn-primary" data-mig-download-bundle' + (canExport ? '' : ' disabled') + '>' +
+            '      <span>📦 一键流式下载全量迁移包 (.tar.gz)</span>' +
+            '    </button>' +
+            '  </div>' +
+
+            quickLinksHtml +
+            '</div>'
+          );
+        }
+
+        function renderImportTabHtml(srv) {
+          var hasFile = Boolean(mig.bundleFile);
+          var progressHtml = '';
+
+          if (mig.importing) {
+            var rp = mig.remoteProgress || {};
+            var phaseKey = String(rp.phase || rp.status || (mig.uploadPct < 100 ? 'uploading' : 'extracting')).toLowerCase();
+            var phaseLabel = MIGRATION_PHASE_LABELS[phaseKey] || ('执行阶段: ' + phaseKey);
+            var logsArr = Array.isArray(rp.logLines) && rp.logLines.length
+              ? rp.logLines
+              : ['正在建立二进制流式传输通道并推送迁移包至 ' + (srv ? srv.name : '目标服务器') + ' ...'];
+
+            progressHtml =
+              '<div class="mh-mig-progress-box">' +
+              '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '    <div style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--accent);">' +
+              '      <span class="material-symbols-outlined mh-spin" style="font-size:16px;">progress_activity</span>' +
+              '      <span data-mig-role="up-text">正在流式上传归档包...</span>' +
+              '    </div>' +
+              '    <span class="mh-mono" style="font-size:12px;font-weight:600;color:var(--accent);" data-mig-role="up-pct">' + (mig.uploadPct || 0) + '%</span>' +
+              '  </div>' +
+              '  <div class="mh-step-progress"><div class="mh-step-progress-fill" data-mig-role="up-bar" style="width:' + Math.min(100, Math.max(2, mig.uploadPct || 2)) + '%;"></div></div>' +
+              '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:4px;font-size:12px;">' +
+              '    <span style="font-weight:600;color:var(--text-primary);" data-mig-role="phase-label">' + esc(phaseLabel) + '</span>' +
+              '    <span class="mh-mono" style="color:var(--text-muted);" data-mig-role="current-item">' + esc(rp.currentItem ? ('当前对象: ' + rp.currentItem) : '等待解包流水线...') + '</span>' +
+              '    <span class="mh-pill is-cyan" data-mig-role="phase-count">' + (rp.totalCount ? ((rp.completedCount || 0) + ' / ' + rp.totalCount + ' 项') : esc(phaseKey.toUpperCase())) + '</span>' +
+              '  </div>' +
+              '  <div class="mh-log-viewport" data-mig-role="log-lines" style="max-height:168px;padding:10px 12px;font-size:11.5px;">' +
+              logsArr.map(function (l) {
+                return '<div style="white-space:pre-wrap;word-break:break-word;">' + esc(typeof l === 'string' ? l : JSON.stringify(l)) + '</div>';
+              }).join('') +
+              '  </div>' +
+              '</div>';
+          }
+
+          var summaryHtml = '';
+          if (mig.importSummary && !mig.importing) {
+            var s = mig.importSummary;
+            var restoredCnt = s.restoredMcps != null
+              ? s.restoredMcps
+              : (s.restoredCount != null ? s.restoredCount : (Array.isArray(s.instances) ? s.instances.length : 0));
+            var startedCnt = s.startedMcps != null
+              ? s.startedMcps
+              : (s.startedCount != null ? s.startedCount : (s.runningCount != null ? s.runningCount : restoredCnt));
+            var didRestoreState = s.restoredState != null ? Boolean(s.restoredState) : (s.stateRestored !== false && mig.importStateAndMagpie);
+            var didRestoreMagpie = s.restoredMagpie != null ? Boolean(s.restoredMagpie) : (s.magpieRestored !== false && mig.importStateAndMagpie);
+            var partialErrs = Array.isArray(s.errors) ? s.errors : [];
+            var superUrl = s.superGatewayUrl || (ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function' ? ctx.adapter.getSuperGatewayUrl(srv) : '');
+            summaryHtml =
+              '<div class="mh-mig-summary">' +
+              '  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+              '    <div style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--emerald);">' +
+              '      <span class="material-symbols-outlined" style="font-size:20px;">check_circle</span>' +
+              '      <span>跨机全自动重部署圆满完成！</span>' +
+              '    </div>' +
+              (s.durationMs ? '<span class="mh-pill is-emerald">耗时 ' + esc(formatMs(s.durationMs)) + '</span>' : '') +
+              '  </div>' +
+              '  <div style="font-size:12.5px;color:var(--text-primary);line-height:1.55;">' +
+              '    已在节点 <strong class="mh-mono">' + esc((srv && srv.name) || s.nodeId || '目标节点') + '</strong> 解包恢复 <strong>' + esc(restoredCnt) + '</strong> 个 MCP 实例（已拉起 <strong>' + esc(startedCnt) + '</strong> 个守护进程并完成握手探测）' +
+              (didRestoreState || didRestoreMagpie
+                ? ('，并同步恢复' + [didRestoreState ? '工作台全量状态' : '', didRestoreMagpie ? 'Magpie 仓库' : ''].filter(Boolean).join('与') + '！')
+                : '。') +
+              '  </div>' +
+              (partialErrs.length > 0
+                ? '<div class="mh-banner is-amber" style="padding:8px 11px;font-size:11.5px;">' +
+                  '  <span>部分项目提示 (' + partialErrs.length + ')：' + esc(partialErrs.map(function (e) { return (e.slug || e.target || 'item') + ': ' + (e.error || ''); }).join(' | ')) + '</span>' +
+                  '</div>'
+                : '') +
+              (superUrl
+                ? '<div class="mh-endpoint-bar" style="background:var(--bg-card);">' +
+                  '  <span class="mh-endpoint-text" style="color:var(--accent);">新节点超级网关: ' + esc(superUrl) + '</span>' +
+                  '  <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-mig-copy="' + esc(superUrl) + '">复制 /mcp/all</button>' +
+                  '</div>'
+                : '') +
+              '  <div style="display:flex;justify-content:flex-end;gap:8px;">' +
+              '    <button type="button" class="mh-btn mh-btn-primary mh-btn-sm" data-mig-finish-view>' +
+              '      <span class="material-symbols-outlined" style="font-size:15px;">verified</span>' +
+              '      <span>查看运行态 MCP 服务</span>' +
+              '    </button>' +
+              '  </div>' +
+              '</div>';
+          }
+
+          return (
+            '<div style="display:flex;flex-direction:column;gap:14px;">' +
+            '  <div class="mh-dropzone" data-mig-dropzone style="padding:18px;">' +
+            '    <input type="file" accept=".tar.gz,.tgz,.tar,.gz,.zip,application/gzip,application/x-gzip,application/x-tar" data-mig-file-input style="display:none;" />' +
+            '    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">' +
+            '      <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">' +
+            '        <div class="mh-dropzone-icon">' +
+            '          <span class="material-symbols-outlined">' + (hasFile ? 'folder_zip' : 'backup') + '</span>' +
+            '        </div>' +
+            '        <div style="min-width:0;flex:1;">' +
+            (hasFile
+              ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                '  <span class="mh-mono" style="font-size:13px;font-weight:600;color:var(--text-primary);">' + esc(mig.bundleFile.name) + '</span>' +
+                '  <span class="mh-pill is-emerald">' + esc(formatBytes(mig.bundleFile.size)) + '</span>' +
+                '</div>' +
+                '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">已就绪 · 将通过原始二进制流 (application/octet-stream) 直传至节点 <strong class="mh-mono">' + esc(srv ? srv.name : '') + '</strong></div>'
+              : '<div style="font-size:13px;font-weight:600;color:var(--text-primary);">拖入全量迁移包 (.tar.gz / .tgz) 或点击右侧按钮选择归档文件</div>' +
+                '<div style="font-size:12px;color:var(--text-muted);margin-top:3px;">支持多 GB 级流式直传与原地解包，自动识别内嵌注册表、依赖脚本与工作台快照</div>') +
+            '        </div>' +
+            '      </div>' +
+            '      <div style="display:flex;align-items:center;gap:8px;">' +
+            '        <button type="button" class="mh-btn mh-btn-sm" data-mig-pick-file' + (mig.importing ? ' disabled' : '') + '>' +
+            '          <span class="material-symbols-outlined" style="font-size:15px;">upload_file</span>' +
+            '          <span>' + (hasFile ? '更换迁移包' : '选择 .tar.gz 迁移包') + '</span>' +
+            '        </button>' +
+            (hasFile && !mig.importing
+              ? '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-mig-clear-file>清空</button>'
+              : '') +
+            '      </div>' +
+            '    </div>' +
+            '  </div>' +
+
+            '  <div class="mh-mig-opts">' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-import-opt="runInstall"' + (mig.runInstall ? ' checked' : '') + (mig.importing ? ' disabled' : '') + ' />' +
+            '      <span>自动执行依赖安装脚本 (<code class="mh-mono">deploy.sh</code> / <code class="mh-mono">npm</code> / <code class="mh-mono">uv</code>)</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-import-opt="autoStart"' + (mig.autoStart ? ' checked' : '') + (mig.importing ? ' disabled' : '') + ' />' +
+            '      <span>解包后立即启动全部 MCP 守护进程并执行握手探测</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-import-opt="importStateAndMagpie"' + (mig.importStateAndMagpie ? ' checked' : '') + (mig.importing ? ' disabled' : '') + ' />' +
+            '      <span>同步恢复工作台配置与 Magpie 仓库 (自动适配新服务器地址与网关 Token)</span>' +
+            '    </label>' +
+            '    <label class="mh-mig-check">' +
+            '      <input type="checkbox" data-mig-import-opt="overwriteExisting"' + (mig.overwriteExisting ? ' checked' : '') + (mig.importing ? ' disabled' : '') + ' />' +
+            '      <span>覆盖同名已有 MCP 实例</span>' +
+            '    </label>' +
+            '  </div>' +
+
+            (mig.importError
+              ? '<div class="mh-banner is-rose" style="padding:10px 13px;font-size:12.5px;">' +
+                '  <span>重部署失败：' + esc(mig.importError) + '</span>' +
+                '</div>'
+              : '') +
+
+            progressHtml +
+            summaryHtml +
+
+            '  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+            '    <span style="font-size:11.5px;color:var(--text-muted);">目标服务器: <strong class="mh-mono" style="color:var(--text-secondary);">' + esc(srv ? (srv.name + ' (' + (srv.host || '同源节点') + ':' + (srv.gatewayPort || 8443) + ')') : '--') + '</strong></span>' +
+            '    <button type="button" class="mh-btn mh-btn-primary" data-mig-start-import' + (!hasFile || mig.importing ? ' disabled' : '') + '>' +
+            '      <span>' + (mig.importing ? '⏳ 正在上传并全自动重部署...' : '🚀 上传并全自动重部署') + '</span>' +
+            '    </button>' +
+            '  </div>' +
+            '</div>'
+          );
+        }
+
+        function renderModalDOM() {
+          if (mig.closed) return;
+          var state = getStateSafe(ctx);
+          var srv = getActiveTargetServer();
+          var stMeta = getServerStatusMeta(srv ? srv.agentState : 'offline');
+          var isMock = !(state.settings && state.settings.connectionMode === 'live');
+
+          bodyEl.innerHTML =
+            '<div class="mh-mig-wrap">' +
+            '  <div class="mh-mig-top">' +
+            '    <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">' +
+            '      <span class="material-symbols-outlined" style="color:var(--accent);font-size:18px;">dns</span>' +
+            '      <span style="font-size:12.5px;font-weight:600;">目标服务器节点:</span>' +
+            '      <select class="mh-toolbar-select" data-mig-server style="height:34px;min-height:34px;min-width:190px;"' + (mig.importing ? ' disabled' : '') + '>' +
+            state.servers.map(function (s) {
+              return '<option value="' + esc(s.id) + '"' + (srv && s.id === srv.id ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.host || '同源节点') + ')</option>';
+            }).join('') +
+            '      </select>' +
+            '      <span class="mh-pill ' + (stMeta.tone === 'emerald' ? 'is-emerald' : stMeta.tone === 'amber' ? 'is-amber' : 'is-rose') + '">' + esc(stMeta.label) + '</span>' +
+            (isMock ? '<span class="mh-pill is-violet">Mock 沙箱模式</span>' : '') +
+            '    </div>' +
+            '    <span class="mh-mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(srv ? ((srv.gatewayProtocol || 'http') + '://' + (srv.host || window.location.hostname || '127.0.0.1') + ':' + (srv.gatewayPort || 8443)) : '') + '</span>' +
+            '  </div>' +
+
+            '  <div class="mh-mig-tabs" role="tablist">' +
+            '    <button type="button" class="mh-mig-tab' + (mig.tab === 'export' ? ' is-active' : '') + '" data-mig-tab="export"' + (mig.importing ? ' disabled' : '') + '>' +
+            '      <span class="material-symbols-outlined" style="font-size:16px;">archive</span>' +
+            '      <span>导出所有压缩包 (全量迁移包)</span>' +
+            '    </button>' +
+            '    <button type="button" class="mh-mig-tab' + (mig.tab === 'import' ? ' is-active' : '') + '" data-mig-tab="import">' +
+            '      <span class="material-symbols-outlined" style="font-size:16px;">rocket_launch</span>' +
+            '      <span>在当前/新服务器上传迁移包一键重部署</span>' +
+            '    </button>' +
+            '  </div>' +
+
+            (mig.tab === 'export' ? renderExportTabHtml(srv, state) : renderImportTabHtml(srv)) +
+            '</div>';
+        }
+
+        function handleDownloadFullBundle() {
+          var state = getStateSafe(ctx);
+          var srv = getActiveTargetServer();
+          if (!srv) return;
+          var instances = getPreviewInstances();
+          var checkedSlugs = getCheckedSlugsList(instances);
+          var allSelected = instances.length > 0 && checkedSlugs.length === instances.length;
+          var slugsOpt = !mig.includeInstances ? 'none' : (allSelected ? 'all' : checkedSlugs);
+          var isLive = Boolean(state.settings && state.settings.connectionMode === 'live');
+
+          var bundleOpts = {
+            includeInstances: mig.includeInstances,
+            includeRuntime: !mig.pureMode,
+            includeState: mig.includeState,
+            includeMagpie: mig.includeMagpie,
+            includeUploads: mig.includeUploads,
+            slugs: slugsOpt
+          };
+
+          if (isLive && ctx.adapter && typeof ctx.adapter.getMigrationBundleDownloadUrl === 'function') {
+            var url = ctx.adapter.getMigrationBundleDownloadUrl(srv, bundleOpts);
+            var stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            var fname = 'mcp-relay-migration-' + slugify(srv.name || 'node') + '-' + stamp + '.tar.gz';
+            triggerNativeDownloadLink(url, fname);
+            toast(ctx, '已触发全量迁移包流式下载 (' + fname + ')', 'success');
+            return;
+          }
+
+          // Mock mode preview fallback
+          var mockManifest = {
+            schema: 'mcp-relay-full-migration-bundle-preview',
+            mode: 'mock-preview',
+            note: '当前处于 Mock 演示模式；切换至 Live 模式后将直接由服务端流式输出包含全部 MCP 源码与状态快照的真实 .tar.gz 全量迁移包。',
+            exportedAt: new Date().toISOString(),
+            nodeId: (mig.preview && mig.preview.nodeId) || srv.name,
+            options: bundleOpts,
+            includedMcps: mig.includeInstances ? checkedSlugs : []
+          };
+          var blob = new Blob([JSON.stringify(mockManifest, null, 2)], { type: 'application/json;charset=utf-8' });
+          var blobUrl = URL.createObjectURL(blob);
+          triggerNativeDownloadLink(blobUrl, 'mcp-relay-migration-' + slugify(srv.name || 'mock') + '-preview.json');
+          setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 1500);
+          toast(ctx, '[Mock 预览] 已下载全量迁移包清单预览（切换 Live 模式可直连流式导出真实 .tar.gz 全量包）', 'info');
+        }
+
+        function handleStartImport() {
+          var srv = getActiveTargetServer();
+          if (!srv || !mig.bundleFile || mig.importing) return;
+          if (!ctx.adapter || typeof ctx.adapter.uploadMigrationBundle !== 'function') return;
+
+          mig.importing = true;
+          mig.importError = '';
+          mig.importSummary = null;
+          mig.uploadPct = 1;
+          mig.uploadLoaded = 0;
+          mig.uploadTotal = mig.bundleFile.size || 0;
+          mig.uploadSpeedMbps = 0;
+          mig.remoteProgress = {
+            phase: 'uploading',
+            currentItem: mig.bundleFile.name,
+            completedCount: 0,
+            totalCount: 0,
+            logLines: ['正在连接目标服务器 ' + srv.name + ' 并推送 ' + mig.bundleFile.name + ' (' + formatBytes(mig.bundleFile.size) + ') ...']
+          };
+          renderModalDOM();
+
+          stopPolling();
+          var pollBusy = false;
+          if (typeof ctx.adapter.fetchMigrationProgress === 'function') {
+            mig.pollTimer = window.setInterval(function () {
+              if (mig.closed || !mig.importing || pollBusy) return;
+              pollBusy = true;
+              ctx.adapter.fetchMigrationProgress(srv).then(function (prog) {
+                pollBusy = false;
+                if (mig.closed || !mig.importing || !prog) return;
+                if (prog.phase && prog.phase !== 'idle') {
+                  mig.remoteProgress = prog;
+                  updateLiveImportTelemetryDOM();
+                } else if (Array.isArray(prog.logLines) && prog.logLines.length) {
+                  mig.remoteProgress = prog;
+                  updateLiveImportTelemetryDOM();
+                }
+              }).catch(function () {
+                pollBusy = false;
+              });
+            }, 1000);
+          }
+
+          var importOpts = {
+            runInstall: mig.runInstall,
+            autoStart: mig.autoStart,
+            importState: mig.importStateAndMagpie,
+            importMagpie: mig.importStateAndMagpie,
+            overwriteExisting: mig.overwriteExisting
+          };
+
+          ctx.adapter.uploadMigrationBundle(srv, mig.bundleFile, importOpts, function (up) {
+            if (mig.closed) return;
+            mig.uploadLoaded = up.loaded || 0;
+            mig.uploadTotal = up.total || (mig.bundleFile && mig.bundleFile.size) || 0;
+            mig.uploadPct = up.percent != null ? up.percent : 0;
+            mig.uploadSpeedMbps = up.speedMbps || 0;
+            updateLiveImportTelemetryDOM();
+          }).then(function (res) {
+            stopPolling();
+            if (mig.closed) return;
+            mig.importing = false;
+            mig.uploadPct = 100;
+            mig.importSummary = res || { ok: true };
+
+            var syncMcpsPromise = (ctx.adapter && typeof ctx.adapter.syncServerMcps === 'function')
+              ? ctx.adapter.syncServerMcps(srv).catch(function () {})
+              : Promise.resolve();
+
+            var pullStatePromise = Promise.resolve();
+            if (mig.importStateAndMagpie && ctx.store) {
+              if (typeof ctx.store.pullFromServer === 'function') {
+                pullStatePromise = Promise.resolve(ctx.store.pullFromServer()).catch(function () {});
+              } else if (
+                typeof ctx.store.hydrateFromServer === 'function' &&
+                getStateSafe(ctx).settings.connectionMode === 'live' &&
+                ctx.adapter &&
+                ctx.adapter.isSelfHostServer(srv)
+              ) {
+                pullStatePromise = ctx.store.hydrateFromServer().catch(function () {});
+              }
+            }
+
+            return Promise.all([syncMcpsPromise, pullStatePromise]).then(function () {
+              if (mig.closed) return;
+              renderModalDOM();
+              if (pageState.mountedContainer) {
+                var latest = getStateSafe(ctx);
+                renderWorkspaceStatus(pageState.mountedContainer, latest);
+                renderKpiSlot(pageState.mountedContainer, latest);
+                renderRuntimeMatrix(pageState.mountedContainer, latest, ctx);
+              }
+              toast(ctx, '跨机迁移包一键重部署完成！', 'success');
+            });
+          }).catch(function (err) {
+            stopPolling();
+            if (mig.closed) return;
+            mig.importing = false;
+            mig.importError = (err && err.message) ? err.message : String(err);
+            renderModalDOM();
+            toast(ctx, '迁移包重部署失败: ' + mig.importError, 'error');
+          });
+        }
+
+        renderModalDOM();
+        if (mig.tab === 'export') {
+          loadExportPreview(true);
+        }
+
+        bodyEl.addEventListener('click', function (ev) {
+          var tabBtn = ev.target.closest('[data-mig-tab]');
+          if (tabBtn && !mig.importing) {
+            mig.tab = tabBtn.getAttribute('data-mig-tab');
+            renderModalDOM();
+            if (mig.tab === 'export' && !mig.preview && !mig.loadingPreview) {
+              loadExportPreview(true);
+            }
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-refresh-preview]')) {
+            loadExportPreview(true);
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-toggle-all]')) {
+            var list = getPreviewInstances();
+            var checkedCnt = getCheckedSlugsList(list).length;
+            var selectAll = checkedCnt < list.length;
+            list.forEach(function (inst) {
+              var slug = inst.slug || inst.id;
+              if (slug) mig.selectedSlugs[slug] = selectAll;
+            });
+            renderModalDOM();
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-download-bundle]')) {
+            handleDownloadFullBundle();
+            return;
+          }
+
+          var singleBtn = ev.target.closest('[data-mig-single-export]');
+          if (singleBtn) {
+            triggerSingleMcpExport(
+              ctx,
+              singleBtn.getAttribute('data-mig-single-export'),
+              !mig.pureMode,
+              getActiveTargetServer()
+            );
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-pick-file]')) {
+            var fi = bodyEl.querySelector('[data-mig-file-input]');
+            if (fi) {
+              fi.value = '';
+              fi.click();
+            }
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-clear-file]')) {
+            mig.bundleFile = null;
+            mig.importError = '';
+            mig.importSummary = null;
+            renderModalDOM();
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-start-import]')) {
+            handleStartImport();
+            return;
+          }
+
+          var copyBtn = ev.target.closest('[data-mig-copy]');
+          if (copyBtn) {
+            copyText(ctx, copyBtn.getAttribute('data-mig-copy') || '', '已复制超级网关 /mcp/all 地址');
+            return;
+          }
+
+          if (ev.target.closest('[data-mig-finish-view]')) {
+            close();
+            switchWorkspaceTab('runtime', pageState.mountedContainer, ctx, false);
+          }
+        });
+
+        bodyEl.addEventListener('change', function (ev) {
+          var t = ev.target;
+          if (t.hasAttribute('data-mig-server')) {
+            mig.serverId = t.value;
+            mig.preview = null;
+            mig.previewError = '';
+            renderModalDOM();
+            if (mig.tab === 'export') {
+              loadExportPreview(true);
+            }
+            return;
+          }
+
+          if (t.hasAttribute('data-mig-slug')) {
+            var slug = t.getAttribute('data-mig-slug');
+            mig.selectedSlugs[slug] = Boolean(t.checked);
+            renderModalDOM();
+            return;
+          }
+
+          if (t.hasAttribute('data-mig-opt')) {
+            var optKey = t.getAttribute('data-mig-opt');
+            mig[optKey] = Boolean(t.checked);
+            renderModalDOM();
+            return;
+          }
+
+          if (t.hasAttribute('data-mig-import-opt')) {
+            var impKey = t.getAttribute('data-mig-import-opt');
+            mig[impKey] = Boolean(t.checked);
+            return;
+          }
+
+          if (t.hasAttribute('data-mig-file-input')) {
+            var f = t.files && t.files[0];
+            if (f) {
+              mig.bundleFile = f;
+              mig.importError = '';
+              mig.importSummary = null;
+              renderModalDOM();
+            }
+          }
+        });
+
+        bodyEl.addEventListener('dragover', function (ev) {
+          var dz = ev.target.closest('[data-mig-dropzone]');
+          if (!dz || mig.importing) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          dz.classList.add('is-dragover');
+        });
+
+        bodyEl.addEventListener('dragleave', function (ev) {
+          var dz = ev.target.closest('[data-mig-dropzone]');
+          if (!dz) return;
+          if (!dz.contains(ev.relatedTarget)) dz.classList.remove('is-dragover');
+        });
+
+        bodyEl.addEventListener('drop', function (ev) {
+          var dz = ev.target.closest('[data-mig-dropzone]');
+          if (!dz || mig.importing) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          dz.classList.remove('is-dragover');
+          var dropped = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+          if (dropped) {
+            mig.bundleFile = dropped;
+            mig.importError = '';
+            mig.importSummary = null;
+            renderModalDOM();
+          }
+        });
+
+        return function onModalCleanup() {
+          mig.closed = true;
+          stopPolling();
+        };
+      }
+    });
+  }
+
   function bindDrawerEvents(bodyEl, ctx) {
     bodyEl.addEventListener('click', function (e) {
       var ds = pageState.activeDrawer;
@@ -4023,6 +5333,12 @@
       var copyBtn = e.target.closest('[data-copy-text]');
       if (copyBtn) {
         copyText(ctx, copyBtn.getAttribute('data-copy-text') || '', '已复制到剪贴板');
+        return;
+      }
+
+      var expMcpBtn = e.target.closest('[data-export-mcp]');
+      if (expMcpBtn) {
+        triggerSingleMcpExport(ctx, expMcpBtn.getAttribute('data-export-mcp'), false, srv);
         return;
       }
 
@@ -4385,6 +5701,14 @@
           triggerSyncRemote(ctx, false);
           return;
         }
+        if (act === 'open-super-gateway-config') {
+          openSuperGatewayConfigModal(ctx, actBtn.getAttribute('data-server-id') || '');
+          return;
+        }
+        if (act === 'open-migration-modal') {
+          openMigrationModal(ctx, actBtn.getAttribute('data-migration-tab') || 'export');
+          return;
+        }
         if (act === 'clear-filters') {
           pageState.filters.search = '';
           pageState.filters.serverId = 'all';
@@ -4527,6 +5851,13 @@
       var ctrlBtn = e.target.closest('[data-mcp-control]');
       if (ctrlBtn) {
         handleMcpControl(ctx, ctrlBtn.getAttribute('data-mcp-id'), ctrlBtn.getAttribute('data-mcp-control'));
+        return;
+      }
+
+      // Single MCP offline archive (.tar.gz) export
+      var exportMcpBtn = e.target.closest('[data-export-mcp]');
+      if (exportMcpBtn) {
+        triggerSingleMcpExport(ctx, exportMcpBtn.getAttribute('data-export-mcp'), false);
         return;
       }
 
@@ -4768,6 +6099,15 @@
     headerActions: function (ctx) {
       return [
         {
+          id: 'migration-bundle',
+          label: '导出全部 / 跨机迁移',
+          icon: 'folder_zip',
+          variant: 'ghost',
+          onClick: function () {
+            openMigrationModal(ctx || pageState.mountedCtx, 'export');
+          }
+        },
+        {
           id: 'quick-upload',
           label: '上传 MCP',
           icon: 'upload',
@@ -4852,9 +6192,13 @@
       document.addEventListener('visibilitychange', onVisibilityChange);
 
       // Handle navigation route params smoothly after DOM paint
-      if (routeParams.focusUpload || routeParams.inspectMcpId) {
+      if (routeParams.focusUpload || routeParams.inspectMcpId || routeParams.openMigration) {
         window.requestAnimationFrame(function () {
-          if (routeParams.focusUpload) {
+          if (routeParams.openMigration) {
+            switchWorkspaceTab('runtime', container, ctx, false);
+            var initMigTab = String(routeParams.openMigration).toLowerCase() === 'import' ? 'import' : 'export';
+            openMigrationModal(ctx, initMigTab, routeParams.serverId || '');
+          } else if (routeParams.focusUpload) {
             switchWorkspaceTab('deploy', container, ctx, true);
           } else if (routeParams.inspectMcpId) {
             switchWorkspaceTab('runtime', container, ctx, false);

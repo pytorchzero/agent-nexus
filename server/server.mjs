@@ -6,12 +6,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import {
   StdioMcpProcess,
   ManagedHttpMcpProcess,
   buildSafeEnv,
+  SUPPORTED_PROTOCOL_VERSIONS,
 } from './stdio-bridge.mjs';
 
 const AGENT_VERSION = '2.0.0';
@@ -124,6 +126,14 @@ const WORKBENCH_STATE_FILE = path.join(config.deployRoot, 'workbench-state.json'
 const CRON_JOBS_FILE = path.join(config.deployRoot, 'cron-jobs.json');
 const INSTANCES_DIR = path.join(config.deployRoot, 'instances');
 const UPLOADS_DIR = path.join(config.deployRoot, 'uploads');
+const MAGPIE_ROOT_DIR = path.join(config.deployRoot, 'magpie-sync');
+const MAGPIE_WEBDAV_DIR = path.join(MAGPIE_ROOT_DIR, 'webdav');
+const MAGPIE_WEBDAV_HIST_DIR = path.join(MAGPIE_ROOT_DIR, 'webdav-history');
+const MAGPIE_REPO_DIR = path.join(MAGPIE_ROOT_DIR, 'repo');
+const MAGPIE_REPO_INDEX_FILE = path.join(MAGPIE_REPO_DIR, 'index.json');
+const MAGPIE_REPO_MASTER_FILE = path.join(MAGPIE_REPO_DIR, 'master.json');
+const MAGPIE_REPO_MASTER_DIR = path.join(MAGPIE_REPO_DIR, 'master');
+const MAGPIE_REPO_SNAPSHOTS_DIR = path.join(MAGPIE_REPO_DIR, 'snapshots');
 const MAX_ARCHIVE_STREAM_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB raw binary stream
 const MAX_AUDIT_EVENTS = 500;
 const MAX_OPS_FILE_BYTES = 512 * 1024; // 512 KB
@@ -1711,6 +1721,13 @@ function getRequestOrigin(req) {
   return `${proto}://${host}`;
 }
 
+function resolvePublicOrigin(req) {
+  if (config.publicUrl) {
+    return config.publicUrl.replace(/\/+$/, '');
+  }
+  return getRequestOrigin(req);
+}
+
 function assertNotCloudMetadataUrl(urlStr) {
   let parsed;
   try {
@@ -2506,7 +2523,10 @@ function saveRegistry() {
 function broadcastMcpNotification(slug, notification) {
   const payload = `event: message\ndata: ${JSON.stringify(notification)}\n\n`;
   for (const [sid, session] of sseSessions.entries()) {
-    if (session.slug !== slug) continue;
+    const isDirect = session.slug === slug;
+    const isAllGateway =
+      (session.slug === 'all' || session.slug === '_all') && !findInstanceBySlug(session.slug);
+    if (!isDirect && !isAllGateway) continue;
     try {
       if (!session.res.writableEnded) {
         session.res.write(payload);
@@ -3846,7 +3866,599 @@ function closeMatchingGatewaySessions(slug, incomingSessionId) {
   }
 }
 
+/* ---- Unified Super-Gateway (/mcp/all & /mcp/_all) ---- */
+
+function isSuperGatewaySlug(slug) {
+  return (slug === 'all' || slug === '_all') && !findInstanceBySlug(slug);
+}
+
+function getRunningMcpInstances() {
+  const list = [];
+  for (const rec of instances.values()) {
+    if (rec && rec.proc && rec.proc.status === 'running') {
+      list.push(rec);
+    }
+  }
+  return list;
+}
+
+function getInstanceLiveTools(rec) {
+  return rec.proc && Array.isArray(rec.proc.tools) && rec.proc.tools.length > 0
+    ? rec.proc.tools
+    : (Array.isArray(rec.tools) ? rec.tools : []);
+}
+
+function getInstanceLiveResources(rec) {
+  return rec.proc && Array.isArray(rec.proc.resources) && rec.proc.resources.length > 0
+    ? rec.proc.resources
+    : (Array.isArray(rec.resources) ? rec.resources : []);
+}
+
+function getInstanceLivePrompts(rec) {
+  return rec.proc && Array.isArray(rec.proc.prompts) && rec.proc.prompts.length > 0
+    ? rec.proc.prompts
+    : (Array.isArray(rec.prompts) ? rec.prompts : []);
+}
+
+function resolveSuperGatewayPrefixedTarget(calledName, runningList, getItemsFn) {
+  const raw = String(calledName || '').trim();
+  if (!raw) {
+    return { error: { code: -32602, message: 'Missing target name in params' } };
+  }
+
+  // 1. Prefixed resolution: <slug_underscored>__<realName> (or <slug>__<realName>)
+  const prefixCandidates = [];
+  for (const rec of runningList) {
+    const underscored = `${rec.slug.replace(/-/g, '_')}__`;
+    const direct = `${rec.slug}__`;
+    if (raw.startsWith(underscored) && raw.length > underscored.length) {
+      prefixCandidates.push({ rec, realName: raw.slice(underscored.length), pfxLen: underscored.length });
+    } else if (direct !== underscored && raw.startsWith(direct) && raw.length > direct.length) {
+      prefixCandidates.push({ rec, realName: raw.slice(direct.length), pfxLen: direct.length });
+    }
+  }
+
+  if (prefixCandidates.length === 1) {
+    return { rec: prefixCandidates[0].rec, realName: prefixCandidates[0].realName };
+  }
+  if (prefixCandidates.length > 1) {
+    const exactKnown = prefixCandidates.filter((c) =>
+      getItemsFn(c.rec).some((it) => it && it.name === c.realName)
+    );
+    if (exactKnown.length === 1) {
+      return { rec: exactKnown[0].rec, realName: exactKnown[0].realName };
+    }
+    prefixCandidates.sort((a, b) => b.pfxLen - a.pfxLen);
+    return { rec: prefixCandidates[0].rec, realName: prefixCandidates[0].realName };
+  }
+
+  // 2. Unambiguous bare name across running instances
+  const bareMatches = runningList.filter((rec) =>
+    getItemsFn(rec).some((it) => it && it.name === raw)
+  );
+  if (bareMatches.length === 1) {
+    return { rec: bareMatches[0], realName: raw };
+  }
+  if (bareMatches.length > 1) {
+    return {
+      error: {
+        code: -32602,
+        message: `Ambiguous name "${raw}" matched multiple running MCP instances (${bareMatches.map((r) => r.slug).join(', ')}); call with "<slug>__${raw}"`,
+      },
+    };
+  }
+
+  return {
+    error: {
+      code: -32601,
+      message: `Target "${raw}" was not found on any currently running MCP instance`,
+    },
+  };
+}
+
+async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
+    return {
+      jsonrpc: '2.0',
+      id: msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id !== undefined ? msg.id : null,
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: missing "method"' },
+    };
+  }
+
+  const method = msg.method.trim();
+  const hasId =
+    Object.prototype.hasOwnProperty.call(msg, 'id') &&
+    msg.id !== undefined &&
+    msg.id !== null &&
+    !method.startsWith('notifications/');
+
+  if (!hasId) {
+    return null;
+  }
+
+  if (method === 'initialize') {
+    const requestedVersion = msg.params?.protocolVersion;
+    const negotiated =
+      typeof requestedVersion === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+        ? requestedVersion
+        : '2025-03-26';
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: negotiated,
+        capabilities: {
+          tools: { listChanged: true },
+          resources: {},
+          prompts: {},
+        },
+        serverInfo: {
+          name: 'mcp-relay-all-gateway',
+          version: AGENT_VERSION,
+        },
+      },
+    };
+  }
+
+  if (method === 'ping' || method === 'logging/setLevel') {
+    return { jsonrpc: '2.0', id: msg.id, result: {} };
+  }
+
+  const running = getRunningMcpInstances();
+
+  if (method === 'tools/list') {
+    const mergedTools = [];
+    for (const rec of running) {
+      const pfx = rec.slug.replace(/-/g, '_');
+      for (const tool of getInstanceLiveTools(rec)) {
+        if (!tool || !tool.name) continue;
+        mergedTools.push({
+          ...tool,
+          name: `${pfx}__${tool.name}`,
+          description: `[${rec.name}] ${tool.description || ''}`.trim(),
+        });
+      }
+    }
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { tools: mergedTools },
+    };
+  }
+
+  if (method === 'tools/call') {
+    const resolved = resolveSuperGatewayPrefixedTarget(
+      msg.params?.name,
+      running,
+      getInstanceLiveTools
+    );
+    if (resolved.error) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: resolved.error,
+      };
+    }
+
+    const { rec, realName: realToolName } = resolved;
+    const actor = getRequestActor(req, urlObj);
+    const t0 = Date.now();
+    try {
+      if (!rec.proc.initialized) {
+        await rec.proc.initialize(15_000);
+      }
+      const rpcResp = await rec.proc.forwardRawJsonRpc({
+        jsonrpc: '2.0',
+        id: msg.id,
+        method: 'tools/call',
+        params: {
+          ...(msg.params || {}),
+          name: realToolName,
+        },
+      });
+      const latencyMs = Math.max(1, Date.now() - t0);
+      const status = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
+      rec.proc?.recordToolCall?.(realToolName, latencyMs, status, rpcResp?.error?.message || '');
+      recordAudit({
+        type: 'tool_call',
+        actor,
+        target: `${rec.slug}::${realToolName} (@all)`,
+        status,
+        latencyMs,
+        detail: rpcResp?.error
+          ? (rpcResp.error.message || 'Super-Gateway /mcp/all tools/call error')
+          : 'Super-Gateway /mcp/all tools/call',
+      });
+      return rpcResp || { jsonrpc: '2.0', id: msg.id, result: {} };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - t0);
+      rec.proc?.recordToolCall?.(realToolName, latencyMs, 'error', err.message);
+      recordAudit({
+        type: 'tool_call',
+        actor,
+        target: `${rec.slug}::${realToolName} (@all)`,
+        status: 'error',
+        latencyMs,
+        detail: err.message || 'Super-Gateway /mcp/all tools/call exception',
+      });
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: err.code ?? -32000,
+          message: err.message || 'Upstream MCP tools/call failed',
+        },
+      };
+    }
+  }
+
+  if (method === 'resources/list') {
+    const mergedResources = [];
+    for (const rec of running) {
+      for (const r of getInstanceLiveResources(rec)) {
+        if (!r || !r.uri) continue;
+        mergedResources.push({
+          ...r,
+          description: `[${rec.name}] ${r.description || ''}`.trim(),
+        });
+      }
+    }
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { resources: mergedResources },
+    };
+  }
+
+  if (method === 'resources/templates/list') {
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { resourceTemplates: [] },
+    };
+  }
+
+  if (method === 'resources/read') {
+    const uri = String(msg.params?.uri || '').trim();
+    if (!uri) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32602, message: 'Missing required "uri" parameter for resources/read' },
+      };
+    }
+    const targetRec = running.find((rec) =>
+      getInstanceLiveResources(rec).some((r) => r && r.uri === uri)
+    );
+    if (!targetRec) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32002, message: `Resource "${uri}" not found on any running MCP instance` },
+      };
+    }
+    if (!targetRec.proc.initialized) {
+      await targetRec.proc.initialize(15_000);
+    }
+    return await targetRec.proc.forwardRawJsonRpc({
+      jsonrpc: '2.0',
+      id: msg.id,
+      method: 'resources/read',
+      params: { ...(msg.params || {}), uri },
+    });
+  }
+
+  if (method === 'prompts/list') {
+    const mergedPrompts = [];
+    for (const rec of running) {
+      const pfx = rec.slug.replace(/-/g, '_');
+      for (const prompt of getInstanceLivePrompts(rec)) {
+        if (!prompt || !prompt.name) continue;
+        mergedPrompts.push({
+          ...prompt,
+          name: `${pfx}__${prompt.name}`,
+          description: `[${rec.name}] ${prompt.description || ''}`.trim(),
+        });
+      }
+    }
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { prompts: mergedPrompts },
+    };
+  }
+
+  if (method === 'prompts/get') {
+    const resolved = resolveSuperGatewayPrefixedTarget(
+      msg.params?.name,
+      running,
+      getInstanceLivePrompts
+    );
+    if (resolved.error) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: resolved.error,
+      };
+    }
+    const { rec, realName: realPromptName } = resolved;
+    if (!rec.proc.initialized) {
+      await rec.proc.initialize(15_000);
+    }
+    return await rec.proc.forwardRawJsonRpc({
+      jsonrpc: '2.0',
+      id: msg.id,
+      method: 'prompts/get',
+      params: {
+        ...(msg.params || {}),
+        name: realPromptName,
+      },
+    });
+  }
+
+  return {
+    jsonrpc: '2.0',
+    id: msg.id,
+    error: { code: -32601, message: `Method "${method}" is not supported by /mcp/all Super-Gateway` },
+  };
+}
+
+async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
+  const rawSessionHeader = req.headers['mcp-session-id'];
+  const incomingSessionId =
+    typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
+      ? rawSessionHeader.trim()
+      : '';
+
+  if (req.method === 'DELETE') {
+    closeMatchingGatewaySessions(slug, incomingSessionId);
+    res.writeHead(204, corsHeaders);
+    res.end();
+    return;
+  }
+
+  if (req.method === 'GET') {
+    const acceptHeader = String(req.headers.accept || '').toLowerCase();
+    if (!acceptHeader.includes('text/event-stream')) {
+      sendJson(
+        res,
+        405,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: `Method Not Allowed: GET /mcp/${slug} requires Accept: text/event-stream`,
+          },
+        },
+        { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+      );
+      return;
+    }
+
+    const mcpSessionId = incomingSessionId || crypto.randomUUID();
+    const regSessionKey = sseSessions.has(mcpSessionId)
+      ? `${mcpSessionId}:${crypto.randomUUID()}`
+      : mcpSessionId;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Mcp-Session-Id': mcpSessionId,
+      'MCP-Protocol-Version': '2025-03-26',
+      ...corsHeaders,
+    });
+    res.write(': streamable-http super-gateway notification stream connected\n\n');
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 20_000);
+    heartbeat.unref?.();
+
+    sseSessions.set(regSessionKey, {
+      id: regSessionKey,
+      mcpSessionId,
+      slug,
+      res,
+      heartbeat,
+    });
+
+    req.on('aborted', () => closeSseSession(regSessionKey));
+    res.on('close', () => closeSseSession(regSessionKey));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(
+      res,
+      405,
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: `Method ${req.method} Not Allowed` },
+      },
+      { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+    );
+    return;
+  }
+
+  const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  let sessionId = incomingSessionId;
+
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      sendJson(
+        res,
+        400,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: batch array cannot be empty' },
+        },
+        corsHeaders
+      );
+      return;
+    }
+    const responses = [];
+    for (const msg of payload) {
+      if (msg && typeof msg === 'object' && msg.method === 'initialize' && !sessionId) {
+        sessionId = crypto.randomUUID();
+      }
+      const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj);
+      if (rpcResp !== null) responses.push(rpcResp);
+    }
+    const headers = {
+      ...corsHeaders,
+      ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+      'MCP-Protocol-Version': '2025-03-26',
+    };
+    if (responses.length === 0) {
+      res.writeHead(202, headers);
+      res.end();
+      return;
+    }
+    sendJson(res, 200, responses, headers);
+    return;
+  }
+
+  if (!payload || typeof payload !== 'object' || typeof payload.method !== 'string' || !payload.method.trim()) {
+    sendJson(
+      res,
+      400,
+      {
+        jsonrpc: '2.0',
+        id: payload?.id ?? null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: missing "method"' },
+      },
+      corsHeaders
+    );
+    return;
+  }
+
+  if (payload.method === 'initialize' && !sessionId) {
+    sessionId = crypto.randomUUID();
+  }
+
+  const rpcResp = await dispatchSuperGatewaySingleRpc(payload, req, urlObj);
+  const negotiatedVer = rpcResp?.result?.protocolVersion || '2025-03-26';
+  const extraHeaders = {
+    ...corsHeaders,
+    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+    'MCP-Protocol-Version': negotiatedVer,
+  };
+  if (rpcResp === null) {
+    res.writeHead(202, extraHeaders);
+    res.end();
+    return;
+  }
+  sendJson(res, 200, rpcResp, extraHeaders);
+}
+
+async function handleSuperGatewaySse(req, res, slug, urlObj, corsHeaders) {
+  const sessionId = crypto.randomUUID();
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+    'Mcp-Session-Id': sessionId,
+    'MCP-Protocol-Version': '2025-03-26',
+    ...corsHeaders,
+  });
+
+  const hasHeaderToken = Boolean(extractRequestToken(req, null, false));
+  const queryToken = urlObj?.searchParams?.get('token')?.trim() || '';
+  const tokenQuerySuffix = !hasHeaderToken && queryToken ? `&token=${encodeURIComponent(queryToken)}` : '';
+
+  res.write(`event: endpoint\ndata: /mcp/${slug}/messages?sessionId=${sessionId}${tokenQuerySuffix}\n\n`);
+
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 20_000);
+  heartbeat.unref?.();
+
+  sseSessions.set(sessionId, { id: sessionId, mcpSessionId: sessionId, slug, res, heartbeat });
+
+  req.on('aborted', () => closeSseSession(sessionId));
+  res.on('close', () => closeSseSession(sessionId));
+}
+
+async function handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
+  const sessionId = urlObj.searchParams.get('sessionId') || '';
+  const session = sseSessions.get(sessionId);
+  if (!session || session.slug !== slug || session.res.writableEnded) {
+    throw new HttpError(404, 'Invalid or expired SSE sessionId');
+  }
+
+  const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (Array.isArray(payload) && payload.length === 0) {
+    sendJson(
+      res,
+      400,
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: batch array cannot be empty' },
+      },
+      corsHeaders
+    );
+    return;
+  }
+
+  const messages = Array.isArray(payload) ? payload : [payload];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
+      if (!Array.isArray(payload)) {
+        sendJson(
+          res,
+          400,
+          {
+            jsonrpc: '2.0',
+            id: msg && typeof msg === 'object' && !Array.isArray(msg) ? (msg.id ?? null) : null,
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: missing "method"' },
+          },
+          corsHeaders
+        );
+        return;
+      }
+      if (!session.res.writableEnded) {
+        session.res.write(
+          `event: message\ndata: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id !== undefined ? msg.id : null,
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 batch item: missing "method"' },
+          })}\n\n`
+        );
+      }
+      continue;
+    }
+
+    const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj);
+    if (rpcResp !== null && !session.res.writableEnded) {
+      session.res.write(`event: message\ndata: ${JSON.stringify(rpcResp)}\n\n`);
+    }
+  }
+
+  res.writeHead(202, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Mcp-Session-Id': sessionId,
+    'MCP-Protocol-Version': '2025-03-26',
+    ...corsHeaders,
+  });
+  res.end(JSON.stringify({ ok: true, accepted: true }));
+}
+
 async function handleGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
+  if (isSuperGatewaySlug(slug)) {
+    await handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders);
+    return;
+  }
   const rec = findInstanceBySlug(slug);
   if (!rec) {
     sendJson(
@@ -4096,6 +4708,10 @@ async function handleGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) 
 }
 
 async function handleGatewaySse(req, res, slug, urlObj, corsHeaders) {
+  if (isSuperGatewaySlug(slug)) {
+    await handleSuperGatewaySse(req, res, slug, urlObj, corsHeaders);
+    return;
+  }
   const rec = findInstanceBySlug(slug);
   if (!rec) {
     throw new HttpError(404, `MCP endpoint "/mcp/${slug}" not found`);
@@ -4144,6 +4760,10 @@ async function handleGatewaySse(req, res, slug, urlObj, corsHeaders) {
 }
 
 async function handleGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
+  if (isSuperGatewaySlug(slug)) {
+    await handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders);
+    return;
+  }
   const rec = findInstanceBySlug(slug);
   if (!rec) {
     throw new HttpError(404, `MCP endpoint "/mcp/${slug}" not found`);
@@ -6235,12 +6855,3221 @@ async function handleAiDiagnose(req, res, corsHeaders) {
 }
 
 /* ============================================================================
+ * 8.7 Archive Streaming, Single MCP Export & Cross-Server Migration Engine
+ * ========================================================================== */
+
+const SLIM_RUNTIME_EXCLUDES = [
+  '.venv',
+  'node_modules',
+  '__pycache__',
+  '.git',
+  '.unwrap-*',
+  '.upload-*',
+];
+const TEMP_ONLY_EXCLUDES = ['.unwrap-*', '.upload-*'];
+
+function matchesArchiveExclude(entryName, excludeNames = []) {
+  const name = String(entryName || '');
+  if (!name) return false;
+  for (const rawPat of excludeNames) {
+    const pat = String(rawPat || '').trim();
+    if (!pat) continue;
+    if (pat === name) return true;
+    if (pat.endsWith('*') && name.startsWith(pat.slice(0, -1))) return true;
+    if (pat.startsWith('*') && name.endsWith(pat.slice(1))) return true;
+  }
+  return false;
+}
+
+function createUstarBlockHeader(relPosixPath, byteLength, modeOctal, mtimeSec, typeFlag = '0') {
+  const header = Buffer.alloc(512, 0);
+  const cleanPath = String(relPosixPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  let namePart = cleanPath;
+  let prefixPart = '';
+
+  if (Buffer.byteLength(cleanPath, 'utf8') > 100) {
+    const idx = cleanPath.lastIndexOf('/');
+    if (idx > 0) {
+      prefixPart = cleanPath.slice(0, idx);
+      namePart = cleanPath.slice(idx + 1);
+    }
+  }
+
+  header.write(namePart.slice(0, 100), 0, 100, 'utf8');
+  header.write(`${String(modeOctal).padStart(7, '0')}\0`, 100, 8, 'ascii');
+  header.write('0000000\0', 108, 8, 'ascii');
+  header.write('0000000\0', 116, 8, 'ascii');
+  if (byteLength >= 0o77777777777) {
+    // GNU base-256 size encoding for files >= 8 GB
+    header[124] = 0x80;
+    let rem = BigInt(byteLength);
+    for (let i = 135; i >= 125; i--) {
+      header[i] = Number(rem & 0xffn);
+      rem >>= 8n;
+    }
+  } else {
+    header.write(`${byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+  }
+  header.write(`${mtimeSec.toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii');
+  header.fill(0x20, 148, 156);
+  header.write(typeFlag, 156, 1, 'ascii');
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  if (prefixPart) {
+    header.write(prefixPart.slice(0, 155), 345, 155, 'utf8');
+  }
+
+  let chksum = 0;
+  for (let i = 0; i < 512; i++) {
+    chksum += header[i];
+  }
+  header.write(`${chksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+  return header;
+}
+
+async function writeChunkToStream(writable, buf) {
+  if (writable.destroyed || writable.writableEnded) return;
+  if (!writable.write(buf)) {
+    await new Promise((resolve, reject) => {
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        writable.off('drain', onDrain);
+        writable.off('close', onClose);
+        writable.off('error', onErr);
+      };
+      writable.once('drain', onDrain);
+      writable.once('close', onClose);
+      writable.once('error', onErr);
+    });
+  }
+}
+
+async function streamDirectoryAsPureNodeTarGz(
+  res,
+  sourceDir,
+  responseHeaders,
+  excludeNames,
+  dereference,
+  runCleanup
+) {
+  const gzip = zlib.createGzip({ level: 6 });
+  let aborted = false;
+
+  const markAborted = () => {
+    aborted = true;
+    try {
+      gzip.destroy();
+    } catch {}
+    runCleanup();
+  };
+  res.once('close', markAborted);
+  gzip.on('error', () => {
+    if (!res.writableEnded) res.end();
+    runCleanup();
+  });
+
+  if (!res.headersSent) {
+    res.writeHead(200, responseHeaders);
+  }
+  gzip.pipe(res);
+
+  const emitTarEntryHeader = async (relPosix, byteLen, modeOctal, mtimeSec, typeFlag) => {
+    const clean = relPosix.replace(/\\/g, '/').replace(/^\/+/, '');
+    const slashIdx = clean.lastIndexOf('/');
+    const namePart = slashIdx > 0 ? clean.slice(slashIdx + 1) : clean;
+    const prefixPart = slashIdx > 0 ? clean.slice(0, slashIdx) : '';
+    if (Buffer.byteLength(namePart, 'utf8') > 100 || Buffer.byteLength(prefixPart, 'utf8') > 155) {
+      const longPathBuf = Buffer.from(`${clean}\0`, 'utf8');
+      const longHdr = createUstarBlockHeader('././@LongLink', longPathBuf.length, '0000644', mtimeSec, 'L');
+      await writeChunkToStream(gzip, longHdr);
+      await writeChunkToStream(gzip, longPathBuf);
+      const rem = longPathBuf.length % 512;
+      if (rem !== 0) {
+        await writeChunkToStream(gzip, Buffer.alloc(512 - rem, 0));
+      }
+    }
+    const hdr = createUstarBlockHeader(clean, byteLen, modeOctal, mtimeSec, typeFlag);
+    await writeChunkToStream(gzip, hdr);
+  };
+
+  const walk = async (curDir, relPrefix) => {
+    if (aborted) return;
+    const entries = await fsp.readdir(curDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const ent of entries) {
+      if (aborted) return;
+      if (matchesArchiveExclude(ent.name, excludeNames)) continue;
+      const fullPath = path.join(curDir, ent.name);
+      const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+
+      let st;
+      try {
+        st = dereference ? await fsp.stat(fullPath) : await fsp.lstat(fullPath);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+
+      const mtimeSec = Math.max(0, Math.floor(st.mtimeMs / 1000));
+      if (st.isDirectory()) {
+        await emitTarEntryHeader(`${relPosix}/`, 0, '0000755', mtimeSec, '5');
+        await walk(fullPath, relPosix);
+      } else if (st.isFile()) {
+        const isExec = (st.mode & 0o111) !== 0 || relPosix.endsWith('.sh');
+        const modeOctal = isExec ? '0000755' : '0000644';
+        await emitTarEntryHeader(relPosix, st.size, modeOctal, mtimeSec, '0');
+
+        let written = 0;
+        await new Promise((resolve, reject) => {
+          const rs = fs.createReadStream(fullPath);
+          rs.on('data', (chunk) => {
+            if (aborted) {
+              rs.destroy();
+              resolve();
+              return;
+            }
+            const slice = written + chunk.length > st.size
+              ? chunk.subarray(0, st.size - written)
+              : chunk;
+            written += slice.length;
+            if (!gzip.write(slice)) {
+              rs.pause();
+              gzip.once('drain', () => {
+                if (!aborted) rs.resume();
+              });
+            }
+          });
+          rs.on('end', resolve);
+          rs.on('close', resolve);
+          rs.on('error', reject);
+        });
+
+        if (written < st.size && !aborted) {
+          await writeChunkToStream(gzip, Buffer.alloc(st.size - written, 0));
+        }
+        const rem = st.size % 512;
+        if (rem !== 0 && !aborted) {
+          await writeChunkToStream(gzip, Buffer.alloc(512 - rem, 0));
+        }
+      }
+    }
+  };
+
+  try {
+    await walk(sourceDir, '');
+    if (!aborted) {
+      await writeChunkToStream(gzip, Buffer.alloc(1024, 0));
+      await new Promise((resolve) => {
+        gzip.end(resolve);
+      });
+    }
+  } finally {
+    runCleanup();
+  }
+}
+
+async function streamDirectoryAsTarGz(
+  res,
+  sourceDir,
+  downloadFilename,
+  excludeNames = [],
+  cleanupFn = null,
+  extraOpts = {}
+) {
+  const safeFilename =
+    String(downloadFilename || 'archive.tar.gz')
+      .replace(/["\\\r\n\0]+/g, '_')
+      .trim() || 'archive.tar.gz';
+  const dereference = Boolean(extraOpts.dereference);
+  const req = extraOpts.req || res.req || null;
+  const responseHeaders = {
+    'Content-Type': 'application/gzip',
+    'Content-Disposition': `attachment; filename="${safeFilename}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...(extraOpts.corsHeaders || {}),
+  };
+
+  let cleaned = false;
+  const runCleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (typeof cleanupFn === 'function') {
+      Promise.resolve(cleanupFn()).catch(() => {});
+    }
+  };
+
+  return new Promise((resolve, reject) => {
+    const tarArgs = [
+      '-C',
+      sourceDir,
+      ...excludeNames.map((name) => `--exclude=${name}`),
+      dereference ? '-chzf' : '-czf',
+      '-',
+      '.',
+    ];
+
+    let spawned = false;
+    let fallbackStarted = false;
+    const child = spawn('tar', tarArgs, {
+      cwd: sourceDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let stderrText = '';
+    child.stderr.on('data', (chunk) => {
+      if (stderrText.length < 8192) {
+        stderrText += chunk.toString('utf8');
+      }
+    });
+
+    const handleDisconnect = () => {
+      if (child && child.exitCode === null) {
+        try {
+          child.kill('SIGTERM');
+        } catch {}
+      }
+      if (!fallbackStarted) {
+        runCleanup();
+      }
+    };
+
+    if (req) {
+      req.once('aborted', handleDisconnect);
+      req.once('close', () => {
+        if (!res.writableEnded) handleDisconnect();
+      });
+    }
+    res.once('close', handleDisconnect);
+
+    child.once('spawn', () => {
+      spawned = true;
+      if (!res.headersSent) {
+        res.writeHead(200, responseHeaders);
+      }
+      child.stdout.pipe(res);
+    });
+
+    child.once('error', (err) => {
+      if (!spawned && err && err.code === 'ENOENT') {
+        fallbackStarted = true;
+        streamDirectoryAsPureNodeTarGz(
+          res,
+          sourceDir,
+          responseHeaders,
+          excludeNames,
+          dereference,
+          runCleanup
+        )
+          .then(resolve)
+          .catch((fbErr) => {
+            runCleanup();
+            reject(fbErr);
+          });
+        return;
+      }
+      runCleanup();
+      reject(err);
+    });
+
+    child.once('close', (code) => {
+      if (fallbackStarted) return;
+      runCleanup();
+      if (!spawned) return;
+      if (!res.writableEnded) {
+        res.end();
+      }
+      if (code !== 0 && !res.headersSent) {
+        reject(new Error(`tar exited with code ${code}: ${stderrText.trim()}`));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function handleExportMcpArchive(req, res, idOrSlug, urlObj, corsHeaders) {
+  const startMs = Date.now();
+  const rec = findInstance(idOrSlug);
+  if (!rec) {
+    throw new HttpError(404, `MCP instance "${idOrSlug}" not found`);
+  }
+  if (!rec.deployDir || !fs.existsSync(rec.deployDir)) {
+    throw new HttpError(404, `Deploy directory for MCP instance "${rec.slug}" does not exist`);
+  }
+  const st = await fsp.stat(rec.deployDir);
+  if (!st.isDirectory()) {
+    throw new HttpError(400, `Deploy path for "${rec.slug}" is not a directory`);
+  }
+
+  const includeRuntime = urlObj.searchParams.get('includeRuntime') === '1';
+  const instanceMeta = {
+    format: 'mcpr-instance-v2',
+    exportedAt: new Date().toISOString(),
+    id: rec.id,
+    slug: rec.slug,
+    name: rec.name,
+    version: rec.version || '1.0.0',
+    description: rec.description || '',
+    sourceType: rec.sourceType || 'archive',
+    sourceLabel: rec.sourceLabel || '',
+    transport: rec.transport || 'stdio',
+    bridgeMode: rec.bridgeMode || (rec.transport === 'stdio' ? 'auto-http' : 'passthrough'),
+    upstreamPort: rec.upstreamPort || 0,
+    command: rec.command || '',
+    args: Array.isArray(rec.args) ? rec.args : [],
+    env: rec.env || {},
+    installCmd: rec.installCmd || '',
+    autoRestart: rec.autoRestart !== false,
+    desiredState: rec.desiredState || 'running',
+    tools: getInstanceLiveTools(rec),
+    sourceDeployRoot: config.deployRoot,
+    sourceDeployDir: rec.deployDir,
+  };
+
+  await writeSecureJsonAtomic(path.join(rec.deployDir, '.mcpr-instance.json'), instanceMeta);
+
+  const downloadFilename = `${rec.slug}-mcpr-package.tar.gz`;
+  const excludes = includeRuntime ? TEMP_ONLY_EXCLUDES : SLIM_RUNTIME_EXCLUDES;
+
+  recordAudit({
+    type: 'migration',
+    actor: getRequestActor(req, urlObj),
+    target: downloadFilename,
+    status: 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Exported MCP archive for "${rec.slug}" (includeRuntime=${includeRuntime ? '1' : '0'})`,
+  });
+
+  await streamDirectoryAsTarGz(res, rec.deployDir, downloadFilename, excludes, null, {
+    req,
+    corsHeaders,
+  });
+}
+
+async function estimateDirectoryBytes(
+  dirPath,
+  { excludeNames = [], maxDepth = 6, maxEntries = 5000 } = {}
+) {
+  if (!dirPath || !fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  let visited = 0;
+
+  const walk = async (cur, depth) => {
+    if (depth > maxDepth || visited >= maxEntries) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (visited >= maxEntries) return;
+      if (matchesArchiveExclude(ent.name, excludeNames)) continue;
+      visited += 1;
+      const full = path.join(cur, ent.name);
+      let lst;
+      try {
+        lst = await fsp.lstat(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (lst.isFile()) {
+        total += lst.size;
+      }
+    }
+  };
+
+  await walk(dirPath, 0);
+  return total;
+}
+
+async function directoryHasExternalSymlinks(rootDir, excludeNames = []) {
+  let realRoot;
+  try {
+    realRoot = await fsp.realpath(rootDir);
+  } catch {
+    return true;
+  }
+
+  const walk = async (cur) => {
+    const entries = await fsp.readdir(cur, { withFileTypes: true });
+    for (const ent of entries) {
+      if (matchesArchiveExclude(ent.name, excludeNames)) continue;
+      const full = path.join(cur, ent.name);
+      let lst;
+      try {
+        lst = await fsp.lstat(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) {
+        try {
+          const linkTarget = await fsp.readlink(full);
+          const resolvedTarget = path.isAbsolute(linkTarget)
+            ? path.resolve(linkTarget)
+            : path.resolve(path.dirname(full), linkTarget);
+          const realTarget = await resolveRealpathNearest(resolvedTarget);
+          if (!isPathInside(realTarget, realRoot)) {
+            return true;
+          }
+        } catch {
+          return true;
+        }
+      } else if (lst.isDirectory()) {
+        if (await walk(full)) return true;
+      }
+    }
+    return false;
+  };
+
+  return walk(realRoot);
+}
+
+async function copyDirectoryFiltered(srcDir, dstDir, excludeNames = []) {
+  await fsp.mkdir(dstDir, { recursive: true });
+  let realRoot;
+  try {
+    realRoot = await fsp.realpath(srcDir);
+  } catch {
+    return;
+  }
+
+  const walk = async (curSrc, curDst) => {
+    const entries = await fsp.readdir(curSrc, { withFileTypes: true });
+    for (const ent of entries) {
+      if (matchesArchiveExclude(ent.name, excludeNames)) continue;
+      const fullSrc = path.join(curSrc, ent.name);
+      const fullDst = path.join(curDst, ent.name);
+      let lst;
+      try {
+        lst = await fsp.lstat(fullSrc);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) {
+        try {
+          const linkRaw = await fsp.readlink(fullSrc);
+          const resolvedTarget = path.isAbsolute(linkRaw)
+            ? path.resolve(linkRaw)
+            : path.resolve(path.dirname(fullSrc), linkRaw);
+          const realTarget = await resolveRealpathNearest(resolvedTarget);
+          if (isPathInside(realTarget, realRoot) && process.platform !== 'win32') {
+            const relLink = path.relative(path.dirname(fullSrc), resolvedTarget);
+            await fsp.symlink(relLink, fullDst);
+          }
+        } catch {
+          // Skip unreadable or escaping symlink
+        }
+      } else if (lst.isDirectory()) {
+        await fsp.mkdir(fullDst, { recursive: true });
+        await walk(fullSrc, fullDst);
+      } else if (lst.isFile()) {
+        await fsp.copyFile(fullSrc, fullDst);
+      }
+    }
+  };
+
+  await walk(realRoot, dstDir);
+}
+
+async function handleMigrationPreview(req, res, corsHeaders) {
+  const instanceSummaries = [];
+  let instancesSlimBytes = 0;
+  let instancesFullBytes = 0;
+
+  for (const rec of instances.values()) {
+    const exists = Boolean(rec.deployDir && fs.existsSync(rec.deployDir));
+    const [slimBytes, fullBytes] = exists
+      ? await Promise.all([
+          estimateDirectoryBytes(rec.deployDir, { excludeNames: SLIM_RUNTIME_EXCLUDES }),
+          estimateDirectoryBytes(rec.deployDir, { excludeNames: TEMP_ONLY_EXCLUDES }),
+        ])
+      : [0, 0];
+    instancesSlimBytes += slimBytes;
+    instancesFullBytes += fullBytes;
+    const hasRuntimeDir =
+      exists &&
+      (fs.existsSync(path.join(rec.deployDir, '.venv')) ||
+        fs.existsSync(path.join(rec.deployDir, 'node_modules')) ||
+        fs.existsSync(path.join(rec.deployDir, 'bin')));
+
+    instanceSummaries.push({
+      id: rec.id,
+      slug: rec.slug,
+      name: rec.name,
+      version: rec.version || '1.0.0',
+      status: rec.proc?.status || 'stopped',
+      transport: rec.transport || 'stdio',
+      bridgeMode: rec.bridgeMode || 'auto-http',
+      toolsCount: getInstanceLiveTools(rec).length,
+      command: rec.command || '',
+      installCmd: rec.installCmd || '',
+      hasRuntimeDir,
+      slimBytes,
+      totalBytes: fullBytes,
+    });
+  }
+
+  const uploads = [];
+  let uploadsTotalBytes = 0;
+  if (fs.existsSync(UPLOADS_DIR)) {
+    try {
+      const entries = await fsp.readdir(UPLOADS_DIR, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isFile() || ent.name.startsWith('.')) continue;
+        if (!/\.(zip|tgz|tar\.gz|tar)$/i.test(ent.name)) continue;
+        const full = path.join(UPLOADS_DIR, ent.name);
+        try {
+          const st = await fsp.stat(full);
+          uploadsTotalBytes += st.size;
+          uploads.push({
+            fileName: ent.name,
+            sizeBytes: st.size,
+            updatedAt: st.mtime.toISOString(),
+          });
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const hasWorkbenchState = fs.existsSync(WORKBENCH_STATE_FILE);
+  let workbenchStateBytes = 0;
+  if (hasWorkbenchState) {
+    try {
+      workbenchStateBytes = (await fsp.stat(WORKBENCH_STATE_FILE)).size;
+    } catch {}
+  }
+
+  const hasCronJobs = fs.existsSync(CRON_JOBS_FILE);
+  let cronJobsBytes = 0;
+  if (hasCronJobs) {
+    try {
+      cronJobsBytes = (await fsp.stat(CRON_JOBS_FILE)).size;
+    } catch {}
+  }
+
+  const hasMagpieRepo = fs.existsSync(MAGPIE_ROOT_DIR);
+  const magpieBytes = hasMagpieRepo
+    ? await estimateDirectoryBytes(MAGPIE_ROOT_DIR, { excludeNames: ['.put-*', '.export-*'] })
+    : 0;
+
+  const totalEstimatedSlimBytes =
+    instancesSlimBytes + workbenchStateBytes + cronJobsBytes + magpieBytes;
+  const totalEstimatedFullBytes =
+    instancesFullBytes + uploadsTotalBytes + workbenchStateBytes + cronJobsBytes + magpieBytes;
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      nodeId: config.nodeId,
+      version: AGENT_VERSION,
+      instances: instanceSummaries,
+      uploads,
+      uploadsTotalBytes,
+      hasWorkbenchState,
+      workbenchStateBytes,
+      hasCronJobs,
+      cronJobsBytes,
+      hasMagpieRepo,
+      magpieBytes,
+      totalEstimatedSlimBytes,
+      totalEstimatedFullBytes,
+    },
+    corsHeaders
+  );
+}
+
+async function handleMigrationExportBundle(req, res, urlObj, corsHeaders) {
+  const startMs = Date.now();
+  const includeInstances = urlObj.searchParams.get('includeInstances') !== '0';
+  const includeUploads = urlObj.searchParams.get('includeUploads') === '1';
+  const includeState = urlObj.searchParams.get('includeState') !== '0';
+  const includeMagpie = urlObj.searchParams.get('includeMagpie') !== '0';
+  const includeRuntime = urlObj.searchParams.get('includeRuntime') === '1';
+  const slugsRaw = String(urlObj.searchParams.get('slugs') || 'all').trim();
+
+  let selectedRecords = [];
+  if (includeInstances) {
+    const allRecords = [...instances.values()];
+    if (!slugsRaw || slugsRaw.toLowerCase() === 'all') {
+      selectedRecords = allRecords;
+    } else {
+      const wanted = new Set(
+        slugsRaw
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      selectedRecords = allRecords.filter(
+        (r) => wanted.has(String(r.slug).toLowerCase()) || wanted.has(String(r.id).toLowerCase())
+      );
+    }
+  }
+
+  const ts = Date.now();
+  const rand = crypto.randomBytes(4).toString('hex');
+  const stagingDir = path.join(config.deployRoot, `.migration-export-${ts}-${rand}`);
+  const excludes = includeRuntime ? TEMP_ONLY_EXCLUDES : SLIM_RUNTIME_EXCLUDES;
+  let usedSymlinkStaging = false;
+
+  try {
+    await fsp.mkdir(stagingDir, { recursive: true, mode: 0o700 });
+
+    const manifest = {
+      format: 'mcp-relay-migration-v2',
+      exportedAt: new Date().toISOString(),
+      sourceNodeId: config.nodeId,
+      sourceDeployRoot: config.deployRoot,
+      version: AGENT_VERSION,
+      options: {
+        includeInstances,
+        includeUploads,
+        includeState,
+        includeMagpie,
+        includeRuntime,
+        slugs: slugsRaw || 'all',
+      },
+      instances: selectedRecords.map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        version: r.version || '1.0.0',
+        description: r.description || '',
+        sourceType: r.sourceType || 'files',
+        sourceLabel: r.sourceLabel || '',
+        transport: r.transport || 'stdio',
+        bridgeMode: r.bridgeMode || (r.transport === 'stdio' ? 'auto-http' : 'passthrough'),
+        upstreamPort: r.upstreamPort || 0,
+        command: r.command || '',
+        args: Array.isArray(r.args) ? r.args : [],
+        env: r.env || {},
+        installCmd: r.installCmd || '',
+        autoRestart: r.autoRestart !== false,
+        desiredState: r.desiredState || 'running',
+        sourceDeployDir: r.deployDir || '',
+        tools: getInstanceLiveTools(r),
+        resources: getInstanceLiveResources(r),
+        prompts: getInstanceLivePrompts(r),
+      })),
+    };
+
+    await writeSecureJsonAtomic(path.join(stagingDir, 'mcpr-bundle-manifest.json'), manifest);
+
+    if (includeState) {
+      const stateStaging = path.join(stagingDir, 'state');
+      await fsp.mkdir(stateStaging, { recursive: true });
+      if (fs.existsSync(WORKBENCH_STATE_FILE)) {
+        await fsp.copyFile(WORKBENCH_STATE_FILE, path.join(stateStaging, 'workbench-state.json'));
+      }
+      if (fs.existsSync(CRON_JOBS_FILE)) {
+        await fsp.copyFile(CRON_JOBS_FILE, path.join(stateStaging, 'cron-jobs.json'));
+      }
+    }
+
+    if (includeMagpie && fs.existsSync(MAGPIE_ROOT_DIR)) {
+      await copyDirectoryFiltered(
+        MAGPIE_ROOT_DIR,
+        path.join(stagingDir, 'magpie-sync'),
+        ['.put-*', '.export-*']
+      );
+    }
+
+    if (includeInstances && selectedRecords.length > 0) {
+      const instStagingRoot = path.join(stagingDir, 'instances');
+      await fsp.mkdir(instStagingRoot, { recursive: true });
+      const realDeployRoot = await fsp
+        .realpath(config.deployRoot)
+        .catch(() => path.resolve(config.deployRoot));
+      for (const rec of selectedRecords) {
+        if (!rec.deployDir || !fs.existsSync(rec.deployDir)) continue;
+        const realInstDir = await fsp.realpath(rec.deployDir).catch(() => null);
+        if (
+          !realInstDir ||
+          (!isPathInside(realInstDir, realDeployRoot) && !isPathInside(rec.deployDir, config.deployRoot))
+        ) {
+          continue;
+        }
+
+        const stagedTarget = path.join(instStagingRoot, rec.slug);
+        if (process.platform !== 'win32') {
+          const hasExtSymlink = await directoryHasExternalSymlinks(realInstDir, excludes);
+          if (!hasExtSymlink) {
+            await fsp.symlink(realInstDir, stagedTarget, 'dir');
+            usedSymlinkStaging = true;
+            continue;
+          }
+        }
+        await copyDirectoryFiltered(realInstDir, stagedTarget, excludes);
+      }
+    }
+
+    if (includeUploads && fs.existsSync(UPLOADS_DIR)) {
+      const uploadsStagingRoot = path.join(stagingDir, 'uploads');
+      await fsp.mkdir(uploadsStagingRoot, { recursive: true });
+      const entries = await fsp.readdir(UPLOADS_DIR, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isFile() || ent.name.startsWith('.')) continue;
+        if (!/\.(zip|tgz|tar\.gz|tar)$/i.test(ent.name)) continue;
+        const srcFile = path.join(UPLOADS_DIR, ent.name);
+        const dstFile = path.join(uploadsStagingRoot, ent.name);
+        if (process.platform !== 'win32') {
+          await fsp.symlink(srcFile, dstFile, 'file');
+          usedSymlinkStaging = true;
+        } else {
+          try {
+            await fsp.link(srcFile, dstFile);
+          } catch {
+            await fsp.copyFile(srcFile, dstFile);
+          }
+        }
+      }
+    }
+
+    const safeNode =
+      String(config.nodeId || 'server')
+        .replace(/[^A-Za-z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'server';
+    const now = new Date();
+    const stamp =
+      `${now.getFullYear()}` +
+      `${String(now.getMonth() + 1).padStart(2, '0')}` +
+      `${String(now.getDate()).padStart(2, '0')}-` +
+      `${String(now.getHours()).padStart(2, '0')}` +
+      `${String(now.getMinutes()).padStart(2, '0')}`;
+    const downloadFilename = `mcp-relay-migration-${safeNode}-${stamp}.tar.gz`;
+
+    recordAudit({
+      type: 'migration',
+      actor: getRequestActor(req, urlObj),
+      target: downloadFilename,
+      status: 'ok',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: `Exported server bundle (${selectedRecords.length} MCPs, state=${includeState ? '1' : '0'}, magpie=${includeMagpie ? '1' : '0'}, runtime=${includeRuntime ? '1' : '0'})`,
+    });
+
+    await streamDirectoryAsTarGz(
+      res,
+      stagingDir,
+      downloadFilename,
+      [...excludes, '.put-*', '.export-*'],
+      () => fsp.rm(stagingDir, { recursive: true, force: true }),
+      {
+        req,
+        corsHeaders,
+        dereference: usedSymlinkStaging,
+      }
+    );
+  } catch (err) {
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+const migrationProgress = {
+  active: false,
+  status: 'idle',
+  phase: '',
+  currentItem: '',
+  completedCount: 0,
+  totalCount: 0,
+  logLines: [],
+  summary: null,
+  startedAt: null,
+  updatedAt: null,
+  error: null,
+};
+
+function updateMigrationProgress(patch = {}, logLine = '') {
+  Object.assign(migrationProgress, patch);
+  if (logLine) {
+    const clean = String(logLine)
+      .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
+      .trim()
+      .slice(0, 320);
+    if (clean) {
+      migrationProgress.logLines.push(clean);
+      if (migrationProgress.logLines.length > 200) {
+        migrationProgress.logLines.splice(0, migrationProgress.logLines.length - 200);
+      }
+    }
+  }
+  migrationProgress.updatedAt = new Date().toISOString();
+}
+
+async function handleMigrationProgress(req, res, corsHeaders) {
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      ...migrationProgress,
+    },
+    corsHeaders
+  );
+}
+
+async function sniffArchiveFilenameExt(filePath) {
+  try {
+    const fh = await fsp.open(filePath, 'r');
+    const buf = Buffer.alloc(8, 0);
+    await fh.read(buf, 0, 8, 0);
+    await fh.close();
+    if (buf[0] === 0x1f && buf[1] === 0x8b) return 'bundle.tar.gz';
+    if (buf[0] === 0x50 && buf[1] === 0x4b) return 'bundle.zip';
+  } catch {}
+  return 'bundle.tar.gz';
+}
+
+function rewriteRelocatedValue(rawVal, slug, newDeployDir, candidateOldDirs) {
+  if (typeof rawVal !== 'string' || !rawVal) return rawVal;
+  let out = rawVal;
+
+  for (const oldDir of candidateOldDirs) {
+    if (!oldDir) continue;
+    const trimmedOld = String(oldDir).replace(/[\\/]+$/, '');
+    if (!trimmedOld) continue;
+    for (const variant of [trimmedOld, trimmedOld.replace(/\\/g, '/'), trimmedOld.replace(/\//g, '\\')]) {
+      if (variant && out.includes(variant)) {
+        out = out.split(variant).join(newDeployDir);
+      }
+    }
+  }
+
+  const escapedSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const genericRe = new RegExp(
+    `(?:[A-Za-z]:[\\\\/][^\\s"'=:;]*|[\\\\/][^\\s"'=:;]*)[\\\\/]instances[\\\\/]${escapedSlug}(?=[\\\\/]|$|["'\\s:;])`,
+    'g'
+  );
+  out = out.replace(genericRe, () => newDeployDir);
+
+  if (out.startsWith(newDeployDir) && out.length > newDeployDir.length) {
+    const tail = out.slice(newDeployDir.length).replace(/[\\/]+/g, path.sep);
+    out = `${newDeployDir}${tail}`;
+  }
+  return out;
+}
+
+function relocateInstanceLaunchConfig(inst, slug, newDeployDir, manifestSourceDeployRoot = '') {
+  const candidateOldDirs = [];
+  if (inst.sourceDeployDir) candidateOldDirs.push(String(inst.sourceDeployDir));
+  if (manifestSourceDeployRoot) {
+    const cleanRoot = String(manifestSourceDeployRoot).replace(/[\\/]+$/, '');
+    candidateOldDirs.push(`${cleanRoot}/instances/${slug}`);
+    candidateOldDirs.push(`${cleanRoot}\\instances\\${slug}`);
+  }
+
+  const command = rewriteRelocatedValue(String(inst.command || '').trim(), slug, newDeployDir, candidateOldDirs);
+  const args = normalizeArgs(inst.args).map((a) =>
+    rewriteRelocatedValue(a, slug, newDeployDir, candidateOldDirs)
+  );
+  const rawEnv = sanitizeEnvInput(inst.env);
+  const env = {};
+  for (const [k, v] of Object.entries(rawEnv)) {
+    env[k] = rewriteRelocatedValue(v, slug, newDeployDir, candidateOldDirs);
+  }
+  const installCmd = rewriteRelocatedValue(
+    String(inst.installCmd || '').trim(),
+    slug,
+    newDeployDir,
+    candidateOldDirs
+  );
+
+  return { command, args, env, installCmd };
+}
+
+async function ensureInstanceExecutablesMode(deployDir) {
+  if (process.platform === 'win32') return;
+  const execDirs = [
+    path.join(deployDir, 'bin'),
+    path.join(deployDir, '.venv', 'bin'),
+    path.join(deployDir, 'node_modules', '.bin'),
+  ];
+  for (const d of execDirs) {
+    if (!fs.existsSync(d)) continue;
+    try {
+      const entries = await fsp.readdir(d, { withFileTypes: true });
+      for (const ent of entries) {
+        if (ent.isFile()) {
+          await fsp.chmod(path.join(d, ent.name), 0o755).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+  const deploySh = path.join(deployDir, 'deploy.sh');
+  if (fs.existsSync(deploySh)) {
+    await fsp.chmod(deploySh, 0o755).catch(() => {});
+  }
+}
+
+function isInstanceRuntimeMissing(deployDir) {
+  const hasVenv = fs.existsSync(path.join(deployDir, '.venv'));
+  const hasNodeModules = fs.existsSync(path.join(deployDir, 'node_modules'));
+  const hasBin = fs.existsSync(path.join(deployDir, 'bin'));
+  if (!hasVenv && !hasNodeModules && !hasBin) return true;
+  if (fs.existsSync(path.join(deployDir, 'package.json')) && !hasNodeModules) return true;
+  if (
+    (fs.existsSync(path.join(deployDir, 'requirements.txt')) ||
+      fs.existsSync(path.join(deployDir, 'pyproject.toml'))) &&
+    !hasVenv
+  ) {
+    return true;
+  }
+  if (fs.existsSync(path.join(deployDir, 'deploy.sh')) && !hasBin) return true;
+  return false;
+}
+
+async function restoreSingleMcpInstanceFromDir({
+  instMeta,
+  sourceInstDir,
+  manifestSourceDeployRoot = '',
+  overwriteExisting = true,
+  runInstall = true,
+  autoStart = true,
+}) {
+  const slug = sanitizeSlug(instMeta.slug, instMeta.name);
+  const existing = findInstanceBySlug(slug);
+  if (existing && !overwriteExisting) {
+    updateMigrationProgress({}, `跳过已存在实例: ${slug} (overwriteExisting=0)`);
+    return { restored: false, started: false, skipped: true, slug };
+  }
+
+  const carriedMetrics = existing
+    ? (existing.proc?.exportPersistedMetrics?.() || existing.metrics || null)
+    : null;
+  if (existing && existing.proc) {
+    await existing.proc.stop();
+    closeSlugSseSessions(slug);
+  }
+
+  const targetDeployDir = path.join(INSTANCES_DIR, slug);
+  if (sourceInstDir && fs.existsSync(sourceInstDir)) {
+    if (fs.existsSync(targetDeployDir) && path.resolve(sourceInstDir) !== path.resolve(targetDeployDir)) {
+      await fsp.rm(targetDeployDir, { recursive: true, force: true });
+    }
+    await copyDirectoryFiltered(sourceInstDir, targetDeployDir, ['.mcpr-instance.json', ...TEMP_ONLY_EXCLUDES]);
+  } else {
+    await fsp.mkdir(targetDeployDir, { recursive: true });
+  }
+
+  await ensureInstanceExecutablesMode(targetDeployDir);
+
+  let { command, args, env, installCmd } = relocateInstanceLaunchConfig(
+    instMeta,
+    slug,
+    targetDeployDir,
+    manifestSourceDeployRoot
+  );
+
+  if (runInstall && isInstanceRuntimeMissing(targetDeployDir)) {
+    const effectiveInstallCmd = installCmd || (await inferWorkspaceInstallCmd(targetDeployDir));
+    if (effectiveInstallCmd) {
+      updateMigrationProgress(
+        { phase: 'install', currentItem: `${slug}: ${effectiveInstallCmd}` },
+        `[${slug}] 执行环境构建: ${effectiveInstallCmd}`
+      );
+      const installRes = await runProcessCapture(effectiveInstallCmd, [], {
+        cwd: targetDeployDir,
+        env: buildSafeEnv(env),
+        shell: true,
+        timeoutMs: 600_000,
+        onLine: (line) => updateMigrationProgress({}, `[${slug}] ${line}`),
+      });
+      if (installRes.code !== 0) {
+        const tail = (installRes.stderr || installRes.stdout || '').trim().slice(-400);
+        throw new Error(`installCmd exited with code ${installRes.code}: ${tail}`);
+      }
+      if (!installCmd) installCmd = effectiveInstallCmd;
+      await ensureInstanceExecutablesMode(targetDeployDir);
+    }
+  }
+
+  const missingExplicitExecutable =
+    command && path.isAbsolute(command) && !fs.existsSync(command);
+  const inferred = await inferWorkspaceEntrypoint(
+    targetDeployDir,
+    missingExplicitExecutable ? 'auto' : command,
+    args,
+    env
+  );
+  command = inferred.command;
+  args = inferred.args;
+  env = inferred.env;
+
+  const transport = ['stdio', 'streamable-http', 'sse'].includes(instMeta.transport)
+    ? instMeta.transport
+    : 'stdio';
+  const bridgeMode = ['auto-http', 'auto-sse', 'passthrough'].includes(instMeta.bridgeMode)
+    ? instMeta.bridgeMode
+    : (transport === 'stdio' ? 'auto-http' : 'passthrough');
+  const upstreamPort = Number(instMeta.upstreamPort) || 0;
+  const instanceId =
+    typeof instMeta.id === 'string' && instMeta.id.trim()
+      ? instMeta.id.trim()
+      : (existing ? existing.id : slug);
+  if (existing && existing.id !== instanceId) {
+    instances.delete(existing.id);
+  }
+
+  const shouldStart = autoStart && instMeta.desiredState !== 'stopped';
+  const record = {
+    id: instanceId,
+    slug,
+    name: typeof instMeta.name === 'string' && instMeta.name.trim() ? instMeta.name.trim() : slug,
+    version: typeof instMeta.version === 'string' && instMeta.version.trim() ? instMeta.version.trim() : '1.0.0',
+    description: typeof instMeta.description === 'string' ? instMeta.description.trim() : '',
+    sourceType: ['files', 'archive', 'mcp-json', 'package'].includes(instMeta.sourceType)
+      ? instMeta.sourceType
+      : 'archive',
+    sourceLabel: instMeta.sourceLabel || `${slug} (migrated)`,
+    transport,
+    bridgeMode,
+    upstreamPort,
+    command,
+    args,
+    env,
+    installCmd,
+    autoRestart: instMeta.autoRestart !== false,
+    desiredState: shouldStart ? 'running' : 'stopped',
+    deployDir: targetDeployDir,
+    tools: Array.isArray(instMeta.tools) ? instMeta.tools : [],
+    resources: Array.isArray(instMeta.resources) ? instMeta.resources : [],
+    prompts: Array.isArray(instMeta.prompts) ? instMeta.prompts : [],
+    metrics: carriedMetrics,
+    deployedAt: new Date().toISOString(),
+    lastError: null,
+    proc: null,
+  };
+
+  record.proc = createManagedProcess(record);
+  record.proc.tools = record.tools;
+  record.proc.resources = record.resources;
+  record.proc.prompts = record.prompts;
+  if (carriedMetrics) {
+    record.proc.hydratePersistedMetrics(carriedMetrics);
+  }
+  instances.set(record.id, record);
+
+  let started = false;
+  if (shouldStart) {
+    updateMigrationProgress(
+      { phase: 'start', currentItem: slug },
+      `[${slug}] 正在启动进程并执行 MCP 握手...`
+    );
+    await record.proc.start();
+    await record.proc.initialize(45_000);
+    const discovered = await record.proc.inspect(30_000);
+    record.tools = discovered.tools;
+    record.resources = discovered.resources;
+    record.prompts = discovered.prompts;
+    record.lastError = null;
+    started = true;
+    updateMigrationProgress(
+      {},
+      `[${slug}] 已就绪 (PID=${record.proc.pid ?? 'external'}, ${discovered.tools.length} tools)`
+    );
+  }
+
+  return { restored: true, started, skipped: false, slug };
+}
+
+async function restoreImportedWorkbenchState(importedFile, req) {
+  const raw = await fsp.readFile(importedFile, 'utf8');
+  const parsed = JSON.parse(raw);
+  const incomingState =
+    parsed && typeof parsed === 'object' && parsed.state && typeof parsed.state === 'object'
+      ? parsed.state
+      : parsed;
+  if (!incomingState || typeof incomingState !== 'object') {
+    throw new Error('Invalid workbench-state.json structure');
+  }
+
+  const freshSelfNode = await buildSelfHostServerNode();
+  if (!Array.isArray(incomingState.servers)) {
+    incomingState.servers = [freshSelfNode];
+  } else {
+    let foundSelf = false;
+    for (const srv of incomingState.servers) {
+      if (srv && typeof srv === 'object' && (srv.id === 'srv-self-host' || srv.isSelfHost === true)) {
+        foundSelf = true;
+        srv.id = 'srv-self-host';
+        srv.isSelfHost = true;
+        srv.name = config.nodeId;
+        srv.host = freshSelfNode.host;
+        srv.gatewayProtocol = freshSelfNode.gatewayProtocol;
+        srv.gatewayPort = freshSelfNode.gatewayPort;
+        srv.token = config.token;
+        srv.deployRoot = config.deployRoot;
+        srv.nodePath = freshSelfNode.nodePath;
+        srv.agentState = 'ready';
+        srv.agentVersion = AGENT_VERSION;
+        srv.runtimes = freshSelfNode.runtimes;
+        srv.diskFreeGb = freshSelfNode.diskFreeGb;
+        srv.lastCheckedAt = freshSelfNode.lastCheckedAt;
+      }
+    }
+    if (!foundSelf) {
+      incomingState.servers.unshift(freshSelfNode);
+    }
+  }
+
+  syncSelfHostServerFields(incomingState);
+
+  const thisOrigin = resolvePublicOrigin(req);
+  if (Array.isArray(incomingState.mcps)) {
+    for (const m of incomingState.mcps) {
+      if (!m || typeof m !== 'object' || !m.slug) continue;
+      if (!m.serverId || m.serverId === 'srv-self-host') {
+        m.endpointUrl = `${thisOrigin}/mcp/${m.slug}`;
+        m.sseEndpointUrl = `${thisOrigin}/mcp/${m.slug}/sse`;
+        m.deployDir = path.join(INSTANCES_DIR, m.slug);
+      }
+    }
+  }
+
+  let prevRevision = 0;
+  try {
+    const prev = JSON.parse(await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8'));
+    prevRevision = Number(prev.revision) || 0;
+  } catch {}
+
+  const nextRevision = Math.max(prevRevision + 1, (Number(parsed?.revision) || 0) + 1);
+  const record = {
+    version: 2,
+    revision: nextRevision,
+    updatedAt: new Date().toISOString(),
+    clientId: 'migration-import',
+    state: incomingState,
+  };
+  await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, record);
+}
+
+async function handleMigrationImportBundle(req, res, urlObj, corsHeaders) {
+  if (migrationProgress.active) {
+    throw new HttpError(409, '当前已有另一个整机迁移导入任务正在执行中，请稍候');
+  }
+
+  const startMs = Date.now();
+  const autoStart = urlObj.searchParams.get('autoStart') !== '0';
+  const runInstall = urlObj.searchParams.get('runInstall') !== '0';
+  const overwriteExisting = urlObj.searchParams.get('overwriteExisting') !== '0';
+  const importState = urlObj.searchParams.get('importState') !== '0';
+  const importMagpie = urlObj.searchParams.get('importMagpie') !== '0';
+
+  const ts = Date.now();
+  const rand = crypto.randomBytes(4).toString('hex');
+  await fsp.mkdir(UPLOADS_DIR, { recursive: true });
+  const tempArchivePath = path.join(UPLOADS_DIR, `.migration-import-${ts}-${rand}.tar.gz`);
+  const unpackDir = path.join(config.deployRoot, `.migration-unpack-${ts}-${rand}`);
+
+  migrationProgress.logLines = [];
+  updateMigrationProgress(
+    {
+      active: true,
+      status: 'running',
+      phase: 'upload',
+      currentItem: '正在流式接收归档包...',
+      completedCount: 0,
+      totalCount: 1,
+      summary: null,
+      startedAt: new Date().toISOString(),
+      error: null,
+    },
+    '开始接收迁移归档流...'
+  );
+
+  try {
+    const sizeBytes = await new Promise((resolve, reject) => {
+      let total = 0;
+      let settled = false;
+      const out = fs.createWriteStream(tempArchivePath, { mode: 0o600 });
+
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        req.unpipe(out);
+        out.destroy();
+        req.resume();
+        reject(err);
+      };
+
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > MAX_ARCHIVE_STREAM_BYTES) {
+          fail(new HttpError(413, 'Migration archive exceeds 10GB limit'));
+        }
+      });
+      req.on('aborted', () => fail(new HttpError(499, 'Client aborted migration archive upload')));
+      req.on('error', fail);
+      out.on('error', fail);
+      out.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        resolve(total);
+      });
+      req.pipe(out);
+    });
+
+    if (sizeBytes <= 0) {
+      throw new HttpError(400, 'Uploaded migration archive stream is empty');
+    }
+
+    updateMigrationProgress(
+      { phase: 'extract', currentItem: '正在安全校验并解压归档包...' },
+      `已接收归档包 ${(sizeBytes / (1024 * 1024)).toFixed(2)} MB，正在解压与执行符号链接越界检查...`
+    );
+
+    await fsp.mkdir(unpackDir, { recursive: true, mode: 0o700 });
+    const sniffedName = await sniffArchiveFilenameExt(tempArchivePath);
+    await extractArchiveFromFileSafely(tempArchivePath, sniffedName, unpackDir);
+
+    const bundleManifestPath = path.join(unpackDir, 'mcpr-bundle-manifest.json');
+    const singleInstanceMetaPath = path.join(unpackDir, '.mcpr-instance.json');
+
+    let restoredMcps = 0;
+    let startedMcps = 0;
+    let restoredState = false;
+    let restoredMagpie = false;
+    const errors = [];
+
+    if (fs.existsSync(bundleManifestPath)) {
+      const manifest = JSON.parse(await fsp.readFile(bundleManifestPath, 'utf8'));
+      const manifestInstances = Array.isArray(manifest?.instances) ? manifest.instances : [];
+      const manifestSourceRoot = String(manifest?.sourceDeployRoot || '');
+
+      updateMigrationProgress(
+        {
+          phase: 'restore',
+          completedCount: 0,
+          totalCount: Math.max(1, manifestInstances.length),
+        },
+        `识别为整机迁移包 (${manifest?.format || 'mcp-relay-migration-v2'})，源节点: ${manifest?.sourceNodeId || 'unknown'}，共 ${manifestInstances.length} 个 MCP 实例`
+      );
+
+      // 1. State & Cron restoration
+      if (importState) {
+        const wbStateSrc = path.join(unpackDir, 'state', 'workbench-state.json');
+        if (fs.existsSync(wbStateSrc)) {
+          try {
+            await restoreImportedWorkbenchState(wbStateSrc, req);
+            restoredState = true;
+            updateMigrationProgress({}, '已恢复工作台全局状态 (workbench-state.json) 并对齐当前节点 srv-self-host 地址与凭证');
+          } catch (stErr) {
+            errors.push({ target: 'workbench-state.json', error: stErr.message });
+          }
+        }
+        const cronSrc = path.join(unpackDir, 'state', 'cron-jobs.json');
+        if (fs.existsSync(cronSrc)) {
+          try {
+            const cronRaw = await fsp.readFile(cronSrc, 'utf8');
+            JSON.parse(cronRaw); // Validate JSON before writing
+            await writeTextFileAtomic(CRON_JOBS_FILE, cronRaw);
+            cronJobs.clear();
+            cronLastMatchedMinute.clear();
+            await loadCronJobs();
+            startCronScheduler();
+            updateMigrationProgress({}, `已恢复定时调度任务 (cron-jobs.json: ${cronJobs.size} 个任务)`);
+          } catch (crErr) {
+            errors.push({ target: 'cron-jobs.json', error: crErr.message });
+          }
+        }
+      }
+
+      // 2. Magpie Sync repository & WebDAV storage restoration
+      const magpieSrc = path.join(unpackDir, 'magpie-sync');
+      if (importMagpie && fs.existsSync(magpieSrc)) {
+        try {
+          await copyDirectoryFiltered(magpieSrc, MAGPIE_ROOT_DIR, ['.put-*', '.export-*']);
+          restoredMagpie = true;
+          updateMigrationProgress({}, '已恢复 Magpie 云端主配置与 WebDAV 数据目录 (magpie-sync/)');
+        } catch (mgErr) {
+          errors.push({ target: 'magpie-sync', error: mgErr.message });
+        }
+      }
+
+      // 3. Staged uploads/* restoration
+      const uploadsSrc = path.join(unpackDir, 'uploads');
+      if (fs.existsSync(uploadsSrc)) {
+        await fsp.mkdir(UPLOADS_DIR, { recursive: true });
+        const upEntries = await fsp.readdir(uploadsSrc, { withFileTypes: true });
+        for (const ent of upEntries) {
+          if (!ent.isFile() || ent.name.startsWith('.')) continue;
+          await fsp
+            .copyFile(path.join(uploadsSrc, ent.name), path.join(UPLOADS_DIR, ent.name))
+            .catch(() => {});
+        }
+      }
+
+      // 4. Restore & start each MCP instance
+      for (let i = 0; i < manifestInstances.length; i++) {
+        const instMeta = manifestInstances[i];
+        const labelSlug = String(instMeta?.slug || instMeta?.name || `item-${i + 1}`);
+        updateMigrationProgress({
+          phase: 'instances',
+          currentItem: labelSlug,
+          completedCount: i,
+          totalCount: manifestInstances.length,
+        });
+        try {
+          const cleanSlug = sanitizeSlug(instMeta.slug, instMeta.name);
+          const sourceInstDir = path.join(unpackDir, 'instances', cleanSlug);
+          const out = await restoreSingleMcpInstanceFromDir({
+            instMeta,
+            sourceInstDir,
+            manifestSourceDeployRoot: manifestSourceRoot,
+            overwriteExisting,
+            runInstall,
+            autoStart,
+          });
+          if (out.restored) restoredMcps += 1;
+          if (out.started) startedMcps += 1;
+        } catch (instErr) {
+          errors.push({ slug: labelSlug, error: instErr.message });
+          updateMigrationProgress({}, `[${labelSlug}] 恢复失败: ${instErr.message}`);
+        }
+        updateMigrationProgress({
+          completedCount: i + 1,
+          totalCount: manifestInstances.length,
+        });
+      }
+
+      await saveRegistry();
+    } else if (fs.existsSync(singleInstanceMetaPath)) {
+      const instMeta = JSON.parse(await fsp.readFile(singleInstanceMetaPath, 'utf8'));
+      const labelSlug = String(instMeta?.slug || instMeta?.name || 'mcp');
+      updateMigrationProgress(
+        {
+          phase: 'instances',
+          currentItem: labelSlug,
+          completedCount: 0,
+          totalCount: 1,
+        },
+        `识别为单 MCP 离线迁移包 (${labelSlug})，正在恢复并部署...`
+      );
+      try {
+        const out = await restoreSingleMcpInstanceFromDir({
+          instMeta,
+          sourceInstDir: unpackDir,
+          manifestSourceDeployRoot: String(instMeta?.sourceDeployRoot || ''),
+          overwriteExisting,
+          runInstall,
+          autoStart,
+        });
+        if (out.restored) restoredMcps += 1;
+        if (out.started) startedMcps += 1;
+        await saveRegistry();
+      } catch (instErr) {
+        errors.push({ slug: labelSlug, error: instErr.message });
+        updateMigrationProgress({}, `[${labelSlug}] 恢复失败: ${instErr.message}`);
+      }
+      updateMigrationProgress({ completedCount: 1, totalCount: 1 });
+    } else {
+      throw new HttpError(
+        400,
+        '无法识别的迁移归档包：缺少 mcpr-bundle-manifest.json 或 .mcpr-instance.json'
+      );
+    }
+
+    const summary = {
+      restoredMcps,
+      startedMcps,
+      restoredState,
+      restoredMagpie,
+      errors,
+    };
+
+    updateMigrationProgress(
+      {
+        active: false,
+        status: 'done',
+        phase: 'done',
+        currentItem: '迁移恢复完成',
+        summary,
+      },
+      `迁移完成：已恢复 ${restoredMcps} 个 MCP（启动 ${startedMcps} 个），状态=${restoredState}，Magpie=${restoredMagpie}，错误=${errors.length}`
+    );
+
+    recordAudit({
+      type: 'migration',
+      actor: getRequestActor(req, urlObj),
+      target: `import-bundle (${restoredMcps} MCPs)`,
+      status: errors.length > 0 ? 'warn' : 'ok',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: `Imported bundle: restoredMcps=${restoredMcps}, startedMcps=${startedMcps}, state=${restoredState}, magpie=${restoredMagpie}, errors=${errors.length}`,
+    });
+
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        ...summary,
+      },
+      corsHeaders
+    );
+  } catch (err) {
+    updateMigrationProgress(
+      {
+        active: false,
+        status: 'error',
+        phase: 'error',
+        error: err.message,
+      },
+      `迁移失败: ${err.message}`
+    );
+    recordAudit({
+      type: 'migration',
+      actor: getRequestActor(req, urlObj),
+      target: 'import-bundle',
+      status: 'error',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: err.message,
+    });
+    throw err;
+  } finally {
+    await fsp.unlink(tempArchivePath).catch(() => {});
+    await fsp.rm(unpackDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/* ============================================================================
+ * 8.8 Built-in RFC 4918 WebDAV Server (/webdav*) & Magpie Multi-Device Sync API
+ * ========================================================================== */
+
+const WEBDAV_ALLOW_METHODS =
+  'OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, PROPPATCH, COPY, MOVE, LOCK, UNLOCK';
+const WEBDAV_MAX_PUT_HIST_BYTES = 100 * 1024 * 1024; // 100 MB
+const WEBDAV_MAX_HISTORY_ITEMS = 30;
+const MAGPIE_MAX_SNAPSHOTS = 40;
+
+function buildWebdavHeaders(baseCorsHeaders = {}) {
+  return {
+    ...baseCorsHeaders,
+    DAV: '1, 2',
+    'MS-Author-Via': 'DAV',
+    Allow: WEBDAV_ALLOW_METHODS,
+    'Access-Control-Allow-Methods': WEBDAV_ALLOW_METHODS,
+    'Access-Control-Allow-Headers':
+      'Authorization, Content-Type, X-MCP-Relay-Token, Depth, Destination, Overwrite, If, Lock-Token, Timeout, Accept, Cache-Control',
+    'Access-Control-Expose-Headers':
+      'DAV, MS-Author-Via, Allow, ETag, Lock-Token, Last-Modified, X-Request-Id',
+  };
+}
+
+function xmlEscape(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+async function verifyWebdavAuth(req, urlObj) {
+  const bearerOrQuery = extractRequestToken(req, urlObj, true);
+  if (bearerOrQuery && isAuthorizedToken(bearerOrQuery)) {
+    const sess = verifySessionToken(bearerOrQuery);
+    return { ok: true, actor: sess?.u ? `session:${sess.u}` : `bearer@${getClientIp(req)}` };
+  }
+
+  const authHeader = String(req.headers.authorization || '');
+  const basicMatch = authHeader.match(/^\s*Basic\s+([A-Za-z0-9+/=_-]+)\s*$/i);
+  if (basicMatch && basicMatch[1]) {
+    let decoded = '';
+    try {
+      decoded = Buffer.from(basicMatch[1], 'base64').toString('utf8');
+    } catch {
+      decoded = '';
+    }
+    const colonIdx = decoded.indexOf(':');
+    if (colonIdx !== -1) {
+      const user = decoded.slice(0, colonIdx);
+      const pass = decoded.slice(colonIdx + 1);
+      if (timingSafeTokenEquals(pass, config.token) || Boolean(verifySessionToken(pass))) {
+        return { ok: true, actor: `webdav-token:${user || 'client'}@${getClientIp(req)}` };
+      }
+      const cred = await verifyAdminCredentials(user, pass);
+      if (cred.ok) {
+        return { ok: true, actor: `webdav:${cred.username}` };
+      }
+    }
+  }
+
+  return { ok: false, actor: getClientIp(req) };
+}
+
+async function resolveWebdavPath(rawUrlPathname) {
+  const raw = String(rawUrlPathname || '');
+  if (raw !== '/webdav' && !raw.startsWith('/webdav/')) {
+    throw new HttpError(400, 'Invalid WebDAV base path');
+  }
+  const sub = raw.slice('/webdav'.length);
+  const rawSegments = sub.split('/').filter(Boolean);
+  const cleanSegments = [];
+  for (const rawSeg of rawSegments) {
+    let seg;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      throw new HttpError(400, 'Malformed URI component in WebDAV path');
+    }
+    if (!seg || seg.includes('\0') || seg.includes('/') || seg.includes('\\')) {
+      throw new HttpError(400, 'Illegal character in WebDAV path segment');
+    }
+    if (seg === '.' || seg === '..') {
+      throw new HttpError(403, 'WebDAV path traversal ("..") is forbidden');
+    }
+    if (seg.startsWith('.put-')) {
+      throw new HttpError(403, 'Reserved temporary WebDAV filename is forbidden');
+    }
+    cleanSegments.push(seg);
+  }
+
+  await fsp.mkdir(MAGPIE_WEBDAV_DIR, { recursive: true, mode: 0o700 });
+  const realWebdavRoot = await fsp.realpath(MAGPIE_WEBDAV_DIR);
+  const targetPath =
+    cleanSegments.length === 0
+      ? realWebdavRoot
+      : path.resolve(realWebdavRoot, ...cleanSegments);
+
+  if (!isPathInside(targetPath, realWebdavRoot)) {
+    throw new HttpError(403, 'Resolved WebDAV path escapes jail');
+  }
+  const nearestReal = await resolveRealpathNearest(targetPath);
+  if (!isPathInside(nearestReal, realWebdavRoot)) {
+    throw new HttpError(403, 'Resolved WebDAV symlink escapes jail');
+  }
+
+  return {
+    realRoot: realWebdavRoot,
+    targetPath,
+    segments: cleanSegments,
+    relPosix: cleanSegments.join('/'),
+  };
+}
+
+function computeWebdavEtag(stat) {
+  return `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+}
+
+function buildWebdavHref(segments, isDir) {
+  if (!segments || segments.length === 0) return '/webdav/';
+  const encoded = segments.map((s) => encodeURIComponent(s)).join('/');
+  return `/webdav/${encoded}${isDir ? '/' : ''}`;
+}
+
+function encodeWebdavHistoryId(relPosix, tsMs = Date.now()) {
+  const encodedRel = encodeURIComponent(relPosix).replace(/\*/g, '%2A');
+  const suffix = crypto.randomBytes(2).toString('hex');
+  return `${tsMs}-${suffix}__${encodedRel}`;
+}
+
+function parseWebdavHistoryFilename(fileName) {
+  const clean = String(fileName || '');
+  const sepIdx = clean.indexOf('__');
+  if (sepIdx <= 0) return null;
+  const tsPart = clean.slice(0, sepIdx);
+  const encPart = clean.slice(sepIdx + 2);
+  if (!encPart) return null;
+  const tsNum = Number(tsPart.split('-')[0]);
+  let originalPath;
+  try {
+    originalPath = decodeURIComponent(encPart);
+  } catch {
+    return null;
+  }
+  if (!originalPath || originalPath.includes('\0') || hasTraversalSegment(originalPath)) {
+    return null;
+  }
+  return {
+    historyId: clean,
+    tsMs: Number.isFinite(tsNum) && tsNum > 0 ? tsNum : 0,
+    originalPath: originalPath.replace(/\\/g, '/').replace(/^\/+/, ''),
+  };
+}
+
+async function pruneWebdavHistory() {
+  if (!fs.existsSync(MAGPIE_WEBDAV_HIST_DIR)) return;
+  const entries = await fsp.readdir(MAGPIE_WEBDAV_HIST_DIR, { withFileTypes: true });
+  const files = entries.filter((e) => e.isFile() && !e.name.startsWith('.')).map((e) => e.name);
+  if (files.length <= WEBDAV_MAX_HISTORY_ITEMS) return;
+  files.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest timestamp first
+  const toDelete = files.slice(WEBDAV_MAX_HISTORY_ITEMS);
+  for (const name of toDelete) {
+    await fsp.unlink(path.join(MAGPIE_WEBDAV_HIST_DIR, name)).catch(() => {});
+  }
+}
+
+async function backupExistingWebdavFileIfEligible(targetPath, relPosix) {
+  if (!relPosix) return;
+  let st;
+  try {
+    st = await fsp.lstat(targetPath);
+  } catch {
+    return;
+  }
+  if (!st.isFile() || st.isSymbolicLink() || st.size > WEBDAV_MAX_PUT_HIST_BYTES) return;
+  await fsp.mkdir(MAGPIE_WEBDAV_HIST_DIR, { recursive: true, mode: 0o700 });
+  const histId = encodeWebdavHistoryId(relPosix, Date.now());
+  await fsp.copyFile(targetPath, path.join(MAGPIE_WEBDAV_HIST_DIR, histId));
+  await pruneWebdavHistory();
+}
+
+async function buildPropfindResponsesXml(targetPath, baseSegments, maxDepth) {
+  const xmlItems = [];
+
+  const visit = async (curPath, curSegments, depth) => {
+    let lst;
+    try {
+      lst = await fsp.lstat(curPath);
+    } catch {
+      return;
+    }
+    if (lst.isSymbolicLink()) return;
+    const isDir = lst.isDirectory();
+    const href = buildWebdavHref(curSegments, isDir);
+    const displayName = curSegments.length > 0 ? curSegments[curSegments.length - 1] : 'webdav';
+    const etag = computeWebdavEtag(lst);
+    const lastMod = lst.mtime.toUTCString();
+    const ext = path.extname(displayName).toLowerCase();
+    const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+
+    xmlItems.push(
+      [
+        '  <D:response>',
+        `    <D:href>${xmlEscape(href)}</D:href>`,
+        '    <D:propstat>',
+        '      <D:prop>',
+        `        <D:displayname>${xmlEscape(displayName)}</D:displayname>`,
+        isDir
+          ? '        <D:resourcetype><D:collection/></D:resourcetype>'
+          : '        <D:resourcetype/>',
+        isDir ? '' : `        <D:getcontentlength>${lst.size}</D:getcontentlength>`,
+        isDir ? '' : `        <D:getcontenttype>${xmlEscape(mime)}</D:getcontenttype>`,
+        `        <D:getlastmodified>${xmlEscape(lastMod)}</D:getlastmodified>`,
+        `        <D:getetag>${xmlEscape(etag)}</D:getetag>`,
+        '      </D:prop>',
+        '      <D:status>HTTP/1.1 200 OK</D:status>',
+        '    </D:propstat>',
+        '  </D:response>',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
+
+    if (isDir && depth < maxDepth) {
+      let entries = [];
+      try {
+        entries = await fsp.readdir(curPath, { withFileTypes: true });
+      } catch {
+        entries = [];
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        if (ent.name.startsWith('.put-')) continue;
+        await visit(path.join(curPath, ent.name), [...curSegments, ent.name], depth + 1);
+      }
+    }
+  };
+
+  await visit(targetPath, baseSegments, 0);
+  return `<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:">\n${xmlItems.join('\n')}\n</D:multistatus>`;
+}
+
+async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
+  const davHeaders = buildWebdavHeaders(baseCorsHeaders);
+  const method = String(req.method || 'GET').toUpperCase();
+
+  // OPTIONS supports both browser preflight and DAV capability discovery
+  if (method === 'OPTIONS') {
+    res.writeHead(200, {
+      ...davHeaders,
+      'Content-Length': '0',
+    });
+    res.end();
+    return;
+  }
+
+  const auth = await verifyWebdavAuth(req, urlObj);
+  if (!auth.ok) {
+    // Drain small request bodies so keep-alive clients can retry with Basic credentials cleanly
+    req.resume();
+    recordAudit({
+      type: 'auth_fail',
+      actor: auth.actor,
+      target: `${method} ${urlObj.pathname}`,
+      status: 'error',
+      latencyMs: 0,
+      detail: 'WebDAV unauthorized (sent 401 Basic challenge)',
+    });
+    res.writeHead(401, {
+      ...davHeaders,
+      'WWW-Authenticate': 'Basic realm="MCP Relay Magpie WebDAV", charset="UTF-8"',
+      'Content-Type': 'text/plain; charset=utf-8',
+    });
+    res.end('Unauthorized');
+    return;
+  }
+
+  const resolved = await resolveWebdavPath(urlObj.pathname);
+  const { targetPath, segments, relPosix } = resolved;
+
+  if (method === 'PROPFIND') {
+    await readRequestBody(req, 1024 * 1024);
+    let lst = null;
+    try {
+      lst = await fsp.lstat(targetPath);
+    } catch {
+      lst = null;
+    }
+    if (!lst || lst.isSymbolicLink()) {
+      res.writeHead(404, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const rawDepth = String(req.headers.depth ?? 'infinity').trim().toLowerCase();
+    const maxDepth = rawDepth === '0' ? 0 : rawDepth === '1' ? 1 : 3;
+    const xml = await buildPropfindResponsesXml(targetPath, segments, maxDepth);
+    const buf = Buffer.from(xml, 'utf8');
+    res.writeHead(207, {
+      ...davHeaders,
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+    return;
+  }
+
+  if (method === 'PROPPATCH') {
+    await readRequestBody(req, 1024 * 1024);
+    let lst = null;
+    try {
+      lst = await fsp.lstat(targetPath);
+    } catch {
+      lst = null;
+    }
+    if (!lst || lst.isSymbolicLink()) {
+      res.writeHead(404, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    const href = buildWebdavHref(segments, lst.isDirectory());
+    const xml = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<D:multistatus xmlns:D="DAV:">',
+      '  <D:response>',
+      `    <D:href>${xmlEscape(href)}</D:href>`,
+      '    <D:propstat>',
+      '      <D:prop/>',
+      '      <D:status>HTTP/1.1 200 OK</D:status>',
+      '    </D:propstat>',
+      '  </D:response>',
+      '</D:multistatus>',
+    ].join('\n');
+    const buf = Buffer.from(xml, 'utf8');
+    res.writeHead(207, {
+      ...davHeaders,
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+    return;
+  }
+
+  if (method === 'MKCOL') {
+    const mkBody = await readRequestBody(req, 64 * 1024);
+    if (mkBody.length > 0) {
+      res.writeHead(415, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Unsupported Media Type');
+      return;
+    }
+    if (!relPosix || fs.existsSync(targetPath)) {
+      res.writeHead(405, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed: collection already exists');
+      return;
+    }
+    const parentDir = path.dirname(targetPath);
+    if (!fs.existsSync(parentDir)) {
+      res.writeHead(409, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Conflict: parent collection does not exist');
+      return;
+    }
+    await fsp.mkdir(targetPath);
+    res.writeHead(201, { ...davHeaders, 'Content-Length': '0' });
+    res.end();
+    return;
+  }
+
+  if (method === 'GET' || method === 'HEAD') {
+    let lst = null;
+    try {
+      lst = await fsp.lstat(targetPath);
+    } catch {
+      lst = null;
+    }
+    if (!lst || lst.isSymbolicLink()) {
+      res.writeHead(404, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(method === 'HEAD' ? undefined : 'Not Found');
+      return;
+    }
+    if (lst.isDirectory()) {
+      const entries = await fsp.readdir(targetPath, { withFileTypes: true });
+      const items = entries
+        .filter((e) => !e.name.startsWith('.put-'))
+        .map((e) => ({
+          name: e.name,
+          type: e.isDirectory() ? 'collection' : 'file',
+          href: buildWebdavHref([...segments, e.name], e.isDirectory()),
+        }));
+      const payload = Buffer.from(JSON.stringify({ ok: true, path: `/webdav/${relPosix}`, items }, null, 2), 'utf8');
+      res.writeHead(200, {
+        ...davHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': payload.length,
+        'Last-Modified': lst.mtime.toUTCString(),
+        ETag: computeWebdavEtag(lst),
+      });
+      res.end(method === 'HEAD' ? undefined : payload);
+      return;
+    }
+
+    const ext = path.extname(targetPath).toLowerCase();
+    const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+    res.writeHead(200, {
+      ...davHeaders,
+      'Content-Type': mime,
+      'Content-Length': lst.size,
+      'Last-Modified': lst.mtime.toUTCString(),
+      ETag: computeWebdavEtag(lst),
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const rs = fs.createReadStream(targetPath);
+    rs.on('error', () => {
+      if (!res.writableEnded) res.end();
+    });
+    rs.pipe(res);
+    return;
+  }
+
+  if (method === 'PUT') {
+    if (!relPosix) {
+      req.resume();
+      res.writeHead(405, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed: cannot PUT onto root collection');
+      return;
+    }
+    let existingLst = null;
+    try {
+      existingLst = await fsp.lstat(targetPath);
+    } catch {
+      existingLst = null;
+    }
+    if (existingLst && (existingLst.isDirectory() || existingLst.isSymbolicLink())) {
+      req.resume();
+      res.writeHead(405, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed: target is a directory or symlink');
+      return;
+    }
+
+    const parentDir = path.dirname(targetPath);
+    await fsp.mkdir(parentDir, { recursive: true });
+    const tempPutPath = path.join(
+      parentDir,
+      `.put-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+    );
+
+    try {
+      await new Promise((resolve, reject) => {
+        let total = 0;
+        let settled = false;
+        const ws = fs.createWriteStream(tempPutPath, { mode: 0o600 });
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          req.unpipe(ws);
+          ws.destroy();
+          req.resume();
+          reject(err);
+        };
+        req.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > MAX_ARCHIVE_STREAM_BYTES) {
+            fail(new HttpError(413, 'WebDAV PUT exceeds size limit'));
+          }
+        });
+        req.on('aborted', () => fail(new HttpError(499, 'WebDAV PUT aborted by client')));
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', () => {
+          if (settled) return;
+          settled = true;
+          resolve(total);
+        });
+        req.pipe(ws);
+      });
+
+      const existedBefore = Boolean(existingLst && existingLst.isFile());
+      if (existedBefore) {
+        await backupExistingWebdavFileIfEligible(targetPath, relPosix);
+      }
+
+      try {
+        await fsp.rename(tempPutPath, targetPath);
+      } catch {
+        await fsp.copyFile(tempPutPath, targetPath);
+        await fsp.unlink(tempPutPath).catch(() => {});
+      }
+
+      const newSt = await fsp.stat(targetPath);
+      recordAudit({
+        type: 'magpie_sync',
+        actor: auth.actor,
+        target: `/webdav/${relPosix}`,
+        status: 'ok',
+        latencyMs: 1,
+        detail: `WebDAV PUT ${existedBefore ? 'updated' : 'created'} (${newSt.size} bytes)`,
+      });
+
+      res.writeHead(existedBefore ? 204 : 201, {
+        ...davHeaders,
+        ETag: computeWebdavEtag(newSt),
+        'Content-Length': '0',
+      });
+      res.end();
+      return;
+    } catch (err) {
+      await fsp.unlink(tempPutPath).catch(() => {});
+      throw err;
+    }
+  }
+
+  if (method === 'DELETE') {
+    await readRequestBody(req, 64 * 1024);
+    if (!relPosix) {
+      res.writeHead(403, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: cannot delete WebDAV root');
+      return;
+    }
+    let lst = null;
+    try {
+      lst = await fsp.lstat(targetPath);
+    } catch {
+      lst = null;
+    }
+    if (!lst) {
+      res.writeHead(404, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    await fsp.rm(targetPath, { recursive: true, force: true });
+    res.writeHead(204, { ...davHeaders, 'Content-Length': '0' });
+    res.end();
+    return;
+  }
+
+  if (method === 'MOVE' || method === 'COPY') {
+    await readRequestBody(req, 64 * 1024);
+    let srcLst = null;
+    try {
+      srcLst = await fsp.lstat(targetPath);
+    } catch {
+      srcLst = null;
+    }
+    if (!srcLst || srcLst.isSymbolicLink()) {
+      res.writeHead(404, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const rawDestHeader = String(req.headers.destination || '').trim();
+    if (!rawDestHeader) {
+      res.writeHead(400, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Missing Destination header');
+      return;
+    }
+    let destUrl;
+    try {
+      destUrl = new URL(rawDestHeader, getRequestOrigin(req));
+    } catch {
+      res.writeHead(400, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Invalid Destination header');
+      return;
+    }
+    if (!destUrl.pathname.startsWith('/webdav/')) {
+      res.writeHead(502, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Gateway: Destination must lie within /webdav/');
+      return;
+    }
+
+    const destResolved = await resolveWebdavPath(destUrl.pathname);
+    if (!destResolved.relPosix || path.resolve(destResolved.targetPath) === path.resolve(targetPath)) {
+      res.writeHead(403, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden Destination');
+      return;
+    }
+    if (isPathInside(destResolved.targetPath, targetPath)) {
+      res.writeHead(403, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: Destination cannot be inside source');
+      return;
+    }
+
+    const destParent = path.dirname(destResolved.targetPath);
+    if (!fs.existsSync(destParent)) {
+      res.writeHead(409, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Conflict: destination parent collection does not exist');
+      return;
+    }
+
+    const overwriteAllowed = String(req.headers.overwrite || 'T').trim().toUpperCase() !== 'F';
+    const destExisted = fs.existsSync(destResolved.targetPath);
+    if (destExisted && !overwriteAllowed) {
+      res.writeHead(412, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Precondition Failed: destination exists and Overwrite is F');
+      return;
+    }
+
+    if (destExisted) {
+      await backupExistingWebdavFileIfEligible(destResolved.targetPath, destResolved.relPosix);
+      await fsp.rm(destResolved.targetPath, { recursive: true, force: true });
+    }
+
+    if (method === 'MOVE') {
+      try {
+        await fsp.rename(targetPath, destResolved.targetPath);
+      } catch {
+        await fsp.cp(targetPath, destResolved.targetPath, { recursive: true });
+        await fsp.rm(targetPath, { recursive: true, force: true });
+      }
+    } else {
+      await fsp.cp(targetPath, destResolved.targetPath, { recursive: true });
+    }
+
+    res.writeHead(destExisted ? 204 : 201, { ...davHeaders, 'Content-Length': '0' });
+    res.end();
+    return;
+  }
+
+  if (method === 'LOCK') {
+    await readRequestBody(req, 256 * 1024);
+    const lockToken = `opaquelocktoken:${crypto.randomUUID()}`;
+    const href = buildWebdavHref(segments, !relPosix);
+    const xml = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<D:prop xmlns:D="DAV:">',
+      '  <D:lockdiscovery>',
+      '    <D:activelock>',
+      '      <D:locktype><D:write/></D:locktype>',
+      '      <D:lockscope><D:exclusive/></D:lockscope>',
+      '      <D:depth>infinity</D:depth>',
+      '      <D:timeout>Second-3600</D:timeout>',
+      `      <D:locktoken><D:href>${xmlEscape(lockToken)}</D:href></D:locktoken>`,
+      `      <D:lockroot><D:href>${xmlEscape(href)}</D:href></D:lockroot>`,
+      '    </D:activelock>',
+      '  </D:lockdiscovery>',
+      '</D:prop>',
+    ].join('\n');
+    const buf = Buffer.from(xml, 'utf8');
+    res.writeHead(200, {
+      ...davHeaders,
+      'Lock-Token': `<${lockToken}>`,
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+    return;
+  }
+
+  if (method === 'UNLOCK') {
+    await readRequestBody(req, 64 * 1024);
+    res.writeHead(204, { ...davHeaders, 'Content-Length': '0' });
+    res.end();
+    return;
+  }
+
+  res.writeHead(405, { ...davHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(`Method ${method} Not Allowed`);
+}
+
+/* ---- Magpie Multi-Device Backup, Merge & GitHub Sync REST API (/api/magpie/*) ---- */
+
+const MAGPIE_STANDARD_ROOT_CONFIGS = new Set([
+  'settings.json',
+  'providers.json',
+  'plugins.json',
+  'plugins.yml',
+  'library.json',
+  'applied.json',
+  'auto-picks.json',
+  'autobackup.json',
+  'client-apps.json',
+  'reasoning-included.json',
+  'distill.json',
+  'logins.json',
+]);
+
+function normalizeMagpieRelPath(rawPath) {
+  if (typeof rawPath !== 'string') {
+    throw new HttpError(400, 'Magpie file path must be a string');
+  }
+  const clean = rawPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean || clean.includes('\0') || /^[a-zA-Z]:/.test(clean)) {
+    throw new HttpError(400, `Invalid Magpie relative file path: "${rawPath}"`);
+  }
+  const segments = clean.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..')) {
+    throw new HttpError(400, `Unsafe Magpie relative file path: "${rawPath}"`);
+  }
+  return segments.join('/');
+}
+
+function normalizeMagpieFilesInput(rawFiles) {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new HttpError(400, 'Request body must include a non-empty "files" array');
+  }
+  const byPath = new Map();
+  let totalBytes = 0;
+
+  for (const item of rawFiles) {
+    if (!item || typeof item !== 'object') {
+      throw new HttpError(400, 'Each entry in "files" must be an object { path, content }');
+    }
+    const relPath = normalizeMagpieRelPath(item.path);
+    const encoding = item.encoding === 'base64' ? 'base64' : 'utf8';
+    const rawContent = String(item.content ?? '');
+    const buf =
+      encoding === 'base64'
+        ? Buffer.from(rawContent, 'base64')
+        : Buffer.from(rawContent, 'utf8');
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+
+    const prev = byPath.get(relPath);
+    if (prev) totalBytes -= prev.sizeBytes;
+    totalBytes += buf.length;
+
+    byPath.set(relPath, {
+      path: relPath,
+      content: encoding === 'base64' ? buf.toString('base64') : buf.toString('utf8'),
+      encoding,
+      sizeBytes: buf.length,
+      sha256,
+    });
+  }
+
+  const files = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+  return { files, totalBytes };
+}
+
+function countCollectionLength(val) {
+  if (Array.isArray(val)) return val.length;
+  if (val && typeof val === 'object') return Object.keys(val).length;
+  return 0;
+}
+
+function summarizeMagpieFiles(files) {
+  let providersCount = 0;
+  let groupsCount = 0;
+  let providerNames = [];
+  let mcpCount = 0;
+  let skillsCount = 0;
+  let pluginsCount = 0;
+  let agentsCount = 0;
+  let customFilesCount = 0;
+  let skillDirSlugs = new Set();
+
+  const decodeText = (f) => {
+    try {
+      return f.encoding === 'base64'
+        ? Buffer.from(String(f.content || ''), 'base64').toString('utf8')
+        : String(f.content || '');
+    } catch {
+      return '';
+    }
+  };
+
+  for (const f of files || []) {
+    if (!f || !f.path) continue;
+    const rel = String(f.path).replace(/\\/g, '/');
+    const lower = rel.toLowerCase();
+
+    if (!MAGPIE_STANDARD_ROOT_CONFIGS.has(lower)) {
+      customFilesCount += 1;
+    }
+    if (lower.startsWith('library/skills/')) {
+      const rest = rel.slice('library/skills/'.length);
+      const topSlug = rest.split('/')[0];
+      if (topSlug) skillDirSlugs.add(topSlug);
+    }
+
+    if (lower === 'providers.json') {
+      try {
+        const parsed = JSON.parse(decodeText(f));
+        if (parsed && typeof parsed === 'object') {
+          const provSrc =
+            parsed.providers !== undefined
+              ? parsed.providers
+              : (Array.isArray(parsed) ? parsed : null);
+          if (Array.isArray(provSrc)) {
+            providersCount = provSrc.length;
+            providerNames = provSrc
+              .map((p) => redactSecretsInText(String(p?.name || p?.label || p?.id || '')).trim())
+              .filter(Boolean)
+              .slice(0, 40);
+          } else if (provSrc && typeof provSrc === 'object') {
+            const entries = Object.entries(provSrc);
+            providersCount = entries.length;
+            providerNames = entries
+              .map(([k, v]) => redactSecretsInText(String(v?.name || v?.label || k)).trim())
+              .filter(Boolean)
+              .slice(0, 40);
+          }
+          const grpSrc = parsed.groups ?? parsed.providerGroups ?? parsed.routingGroups;
+          groupsCount = countCollectionLength(grpSrc);
+        }
+      } catch {}
+    } else if (lower === 'library.json') {
+      try {
+        const parsed = JSON.parse(decodeText(f));
+        if (parsed && typeof parsed === 'object') {
+          mcpCount = countCollectionLength(
+            parsed.mcps ?? parsed.mcpServers ?? parsed.servers
+          );
+          skillsCount = countCollectionLength(parsed.skills ?? parsed.prompts);
+        }
+      } catch {}
+    } else if (lower === 'plugins.json') {
+      try {
+        const parsed = JSON.parse(decodeText(f));
+        if (Array.isArray(parsed)) {
+          pluginsCount = parsed.length;
+        } else if (parsed && typeof parsed === 'object') {
+          pluginsCount =
+            parsed.plugins !== undefined
+              ? countCollectionLength(parsed.plugins)
+              : Object.keys(parsed).length;
+        }
+      } catch {}
+    } else if (lower === 'applied.json') {
+      try {
+        const parsed = JSON.parse(decodeText(f));
+        if (Array.isArray(parsed)) {
+          agentsCount = parsed.length;
+        } else if (parsed && typeof parsed === 'object') {
+          agentsCount =
+            parsed.agents !== undefined
+              ? countCollectionLength(parsed.agents)
+              : parsed.apps !== undefined
+                ? countCollectionLength(parsed.apps)
+                : parsed.clients !== undefined
+                  ? countCollectionLength(parsed.clients)
+                  : Object.keys(parsed).length;
+        }
+      } catch {}
+    }
+  }
+
+  if (skillDirSlugs.size > skillsCount) {
+    skillsCount = skillDirSlugs.size;
+  }
+
+  return {
+    providersCount,
+    groupsCount,
+    providerNames,
+    mcpCount,
+    skillsCount,
+    pluginsCount,
+    agentsCount,
+    customFilesCount,
+  };
+}
+
+function stripSnapshotFilesForMeta(snap) {
+  if (!snap || typeof snap !== 'object') return null;
+  const { files, ...meta } = snap;
+  return {
+    ...meta,
+    filesMeta: Array.isArray(files)
+      ? files.map((f) => ({
+          path: f.path,
+          sizeBytes: f.sizeBytes,
+          sha256: f.sha256,
+          encoding: f.encoding || 'utf8',
+        }))
+      : (meta.filesMeta || []),
+  };
+}
+
+async function readMagpieRepoIndex() {
+  try {
+    const raw = await fsp.readFile(MAGPIE_REPO_INDEX_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      revision: Number(parsed.revision) || 0,
+      updatedAt: parsed.updatedAt || null,
+      sourceDevice: parsed.sourceDevice || null,
+      snapshots: Array.isArray(parsed.snapshots) ? parsed.snapshots : [],
+    };
+  } catch {
+    return {
+      revision: 0,
+      updatedAt: null,
+      sourceDevice: null,
+      snapshots: [],
+    };
+  }
+}
+
+async function writeMagpieMasterToDisk(masterObj) {
+  await fsp.mkdir(MAGPIE_REPO_DIR, { recursive: true, mode: 0o700 });
+  await writeSecureJsonAtomic(MAGPIE_REPO_MASTER_FILE, masterObj);
+
+  const stagingMasterDir = `${MAGPIE_REPO_MASTER_DIR}.tmp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  await fsp.mkdir(stagingMasterDir, { recursive: true, mode: 0o700 });
+  try {
+    for (const f of masterObj.files || []) {
+      const dest = safeResolveWithin(stagingMasterDir, f.path);
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      const buf =
+        f.encoding === 'base64'
+          ? Buffer.from(String(f.content || ''), 'base64')
+          : Buffer.from(String(f.content ?? ''), 'utf8');
+      await fsp.writeFile(dest, buf, { mode: 0o600 });
+    }
+    if (fs.existsSync(MAGPIE_REPO_MASTER_DIR)) {
+      await fsp.rm(MAGPIE_REPO_MASTER_DIR, { recursive: true, force: true });
+    }
+    await fsp.rename(stagingMasterDir, MAGPIE_REPO_MASTER_DIR);
+  } catch (err) {
+    await fsp.rm(stagingMasterDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function saveNewMagpieSnapshotInternal({
+  deviceName,
+  label,
+  files,
+  totalBytes,
+  promoteToMaster = false,
+  baseSnapshotIds = undefined,
+}) {
+  await fsp.mkdir(MAGPIE_REPO_SNAPSHOTS_DIR, { recursive: true, mode: 0o700 });
+  const index = await readMagpieRepoIndex();
+  const nowIso = new Date().toISOString();
+  const snapId = `snap_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const cleanDevice = String(deviceName || 'unknown-device').trim().slice(0, 120) || 'unknown-device';
+  const cleanLabel = String(label || `${cleanDevice} snapshot`).trim().slice(0, 200) || `${cleanDevice} snapshot`;
+  const summary = summarizeMagpieFiles(files);
+
+  const snapshot = {
+    id: snapId,
+    deviceName: cleanDevice,
+    label: cleanLabel,
+    createdAt: nowIso,
+    fileCount: files.length,
+    totalBytes,
+    summary,
+    ...(Array.isArray(baseSnapshotIds) ? { baseSnapshotIds } : {}),
+    files,
+  };
+
+  await writeSecureJsonAtomic(path.join(MAGPIE_REPO_SNAPSHOTS_DIR, `${snapId}.json`), snapshot);
+
+  const snapMeta = stripSnapshotFilesForMeta(snapshot);
+  index.snapshots.unshift(snapMeta);
+  if (index.snapshots.length > MAGPIE_MAX_SNAPSHOTS) {
+    const evicted = index.snapshots.splice(MAGPIE_MAX_SNAPSHOTS);
+    for (const old of evicted) {
+      if (old && old.id && /^[a-zA-Z0-9_-]+$/.test(old.id)) {
+        await fsp.unlink(path.join(MAGPIE_REPO_SNAPSHOTS_DIR, `${old.id}.json`)).catch(() => {});
+      }
+    }
+  }
+
+  const masterExists = fs.existsSync(MAGPIE_REPO_MASTER_FILE);
+  let promotedToMaster = false;
+  let masterObj = null;
+
+  if (promoteToMaster || !masterExists) {
+    index.revision = (Number(index.revision) || 0) + 1;
+    index.updatedAt = nowIso;
+    index.sourceDevice = cleanDevice;
+    masterObj = {
+      id: 'master',
+      revision: index.revision,
+      deviceName: cleanDevice,
+      label: cleanLabel,
+      sourceSnapshotId: snapId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      fileCount: files.length,
+      totalBytes,
+      summary,
+      ...(Array.isArray(baseSnapshotIds) ? { baseSnapshotIds } : {}),
+      files,
+    };
+    await writeMagpieMasterToDisk(masterObj);
+    promotedToMaster = true;
+  } else if (!index.updatedAt) {
+    index.updatedAt = nowIso;
+  }
+
+  await writeSecureJsonAtomic(MAGPIE_REPO_INDEX_FILE, index);
+  return { snapshot, snapMeta, promotedToMaster, revision: index.revision, masterObj };
+}
+
+async function listWebdavFilesFlat() {
+  if (!fs.existsSync(MAGPIE_WEBDAV_DIR)) return [];
+  const out = [];
+  const walk = async (curDir, relPrefix) => {
+    let entries;
+    try {
+      entries = await fsp.readdir(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (ent.name.startsWith('.put-')) continue;
+      const full = path.join(curDir, ent.name);
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      let lst;
+      try {
+        lst = await fsp.lstat(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        await walk(full, rel);
+      } else if (lst.isFile()) {
+        out.push({
+          path: rel,
+          href: `/webdav/${rel.split('/').map(encodeURIComponent).join('/')}`,
+          sizeBytes: lst.size,
+          updatedAt: lst.mtime.toISOString(),
+        });
+      }
+    }
+  };
+  await walk(MAGPIE_WEBDAV_DIR, '');
+  return out;
+}
+
+async function listWebdavHistoryEntries() {
+  if (!fs.existsSync(MAGPIE_WEBDAV_HIST_DIR)) return [];
+  const entries = await fsp.readdir(MAGPIE_WEBDAV_HIST_DIR, { withFileTypes: true });
+  const list = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.')) continue;
+    const parsed = parseWebdavHistoryFilename(ent.name);
+    if (!parsed) continue;
+    try {
+      const st = await fsp.stat(path.join(MAGPIE_WEBDAV_HIST_DIR, ent.name));
+      list.push({
+        historyId: parsed.historyId,
+        originalPath: parsed.originalPath,
+        sizeBytes: st.size,
+        backedUpAt: parsed.tsMs ? new Date(parsed.tsMs).toISOString() : st.mtime.toISOString(),
+      });
+    } catch {}
+  }
+  list.sort((a, b) => (a.backedUpAt < b.backedUpAt ? 1 : -1));
+  return list;
+}
+
+async function handleMagpieOverview(req, res, corsHeaders) {
+  const index = await readMagpieRepoIndex();
+  let masterMeta = null;
+  if (fs.existsSync(MAGPIE_REPO_MASTER_FILE)) {
+    try {
+      const masterRaw = JSON.parse(await fsp.readFile(MAGPIE_REPO_MASTER_FILE, 'utf8'));
+      masterMeta = stripSnapshotFilesForMeta(masterRaw);
+    } catch {}
+  }
+
+  const [webdavFiles, webdavHistory] = await Promise.all([
+    listWebdavFilesFlat(),
+    listWebdavHistoryEntries(),
+  ]);
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      webdavUrl: `${resolvePublicOrigin(req)}/webdav/`,
+      revision: index.revision,
+      updatedAt: index.updatedAt,
+      sourceDevice: index.sourceDevice,
+      master: masterMeta,
+      snapshots: index.snapshots.map((s) => stripSnapshotFilesForMeta(s)),
+      webdavFiles,
+      webdavHistory,
+    },
+    corsHeaders
+  );
+}
+
+async function loadMagpieSnapshotById(rawId) {
+  const id = String(rawId || '').trim();
+  if (id === 'master') {
+    if (!fs.existsSync(MAGPIE_REPO_MASTER_FILE)) {
+      throw new HttpError(404, 'Magpie master configuration does not exist yet');
+    }
+    return JSON.parse(await fsp.readFile(MAGPIE_REPO_MASTER_FILE, 'utf8'));
+  }
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(id)) {
+    throw new HttpError(400, `Invalid Magpie snapshot ID: "${id}"`);
+  }
+  const snapFile = path.join(MAGPIE_REPO_SNAPSHOTS_DIR, `${id}.json`);
+  if (!fs.existsSync(snapFile)) {
+    throw new HttpError(404, `Magpie snapshot "${id}" not found`);
+  }
+  return JSON.parse(await fsp.readFile(snapFile, 'utf8'));
+}
+
+async function handleMagpieGetSnapshot(req, res, snapshotId, corsHeaders) {
+  const snapshot = await loadMagpieSnapshotById(snapshotId);
+  sendJson(res, 200, { ok: true, snapshot }, corsHeaders);
+}
+
+async function handleMagpieCreateSnapshot(req, res, corsHeaders) {
+  const startMs = Date.now();
+  const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
+  const { files, totalBytes } = normalizeMagpieFilesInput(body?.files);
+  const saved = await saveNewMagpieSnapshotInternal({
+    deviceName: body?.deviceName || 'client-device',
+    label: body?.label || '',
+    files,
+    totalBytes,
+    promoteToMaster: body?.promoteToMaster === true,
+  });
+
+  recordAudit({
+    type: 'magpie_sync',
+    actor: getRequestActor(req),
+    target: `${saved.snapshot.deviceName} (${saved.snapshot.id})`,
+    status: 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Saved Magpie snapshot (${files.length} files, ${(totalBytes / 1024).toFixed(1)} KB, promotedToMaster=${saved.promotedToMaster})`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      snapshot: saved.snapshot,
+      promotedToMaster: saved.promotedToMaster,
+      revision: saved.revision,
+    },
+    corsHeaders
+  );
+}
+
+async function handleMagpieCommitMerge(req, res, corsHeaders) {
+  const startMs = Date.now();
+  const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
+  const { files, totalBytes } = normalizeMagpieFilesInput(body?.files);
+  const baseSnapshotIds = Array.isArray(body?.baseSnapshotIds)
+    ? body.baseSnapshotIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+
+  const saved = await saveNewMagpieSnapshotInternal({
+    deviceName: body?.sourceDevice || 'workbench-merge',
+    label: body?.label || 'Multi-device merged master',
+    files,
+    totalBytes,
+    promoteToMaster: true,
+    baseSnapshotIds,
+  });
+
+  recordAudit({
+    type: 'magpie_sync',
+    actor: getRequestActor(req),
+    target: `master@r${saved.revision}`,
+    status: 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Committed merged Magpie master r${saved.revision} (${files.length} files, bases=${baseSnapshotIds.join(',') || 'none'})`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      revision: saved.revision,
+      master: stripSnapshotFilesForMeta(saved.masterObj),
+      snapshot: saved.snapMeta,
+    },
+    corsHeaders
+  );
+}
+
+async function handleMagpieDeleteSnapshot(req, res, snapshotId, corsHeaders) {
+  const id = String(snapshotId || '').trim();
+  if (id === 'master') {
+    throw new HttpError(400, 'Cannot delete "master" configuration');
+  }
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(id)) {
+    throw new HttpError(400, `Invalid Magpie snapshot ID: "${id}"`);
+  }
+
+  const snapFile = path.join(MAGPIE_REPO_SNAPSHOTS_DIR, `${id}.json`);
+  const index = await readMagpieRepoIndex();
+  const beforeLen = index.snapshots.length;
+  index.snapshots = index.snapshots.filter((s) => s && s.id !== id);
+  const fileExisted = fs.existsSync(snapFile);
+  if (!fileExisted && index.snapshots.length === beforeLen) {
+    throw new HttpError(404, `Magpie snapshot "${id}" not found`);
+  }
+
+  if (fileExisted) {
+    await fsp.unlink(snapFile).catch(() => {});
+  }
+  await writeSecureJsonAtomic(MAGPIE_REPO_INDEX_FILE, index);
+
+  recordAudit({
+    type: 'magpie_sync',
+    actor: getRequestActor(req),
+    target: id,
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Deleted Magpie snapshot ${id}`,
+  });
+
+  sendJson(res, 200, { ok: true, deletedId: id }, corsHeaders);
+}
+
+async function handleMagpieWebdavRestore(req, res, corsHeaders) {
+  const body = await readJsonBody(req, 64 * 1024);
+  const historyId = String(body?.historyId || '').trim();
+  if (
+    !historyId ||
+    historyId.includes('/') ||
+    historyId.includes('\\') ||
+    historyId.includes('\0') ||
+    historyId.includes('..')
+  ) {
+    throw new HttpError(400, 'Invalid historyId');
+  }
+
+  const parsed = parseWebdavHistoryFilename(historyId);
+  if (!parsed) {
+    throw new HttpError(400, `Malformed WebDAV historyId: "${historyId}"`);
+  }
+  const histFile = path.join(MAGPIE_WEBDAV_HIST_DIR, historyId);
+  if (!fs.existsSync(histFile)) {
+    throw new HttpError(404, `WebDAV history entry "${historyId}" not found`);
+  }
+
+  await fsp.mkdir(MAGPIE_WEBDAV_DIR, { recursive: true, mode: 0o700 });
+  const destPath = safeResolveWithin(MAGPIE_WEBDAV_DIR, parsed.originalPath);
+  await fsp.mkdir(path.dirname(destPath), { recursive: true });
+  await fsp.copyFile(histFile, destPath);
+
+  recordAudit({
+    type: 'magpie_sync',
+    actor: getRequestActor(req),
+    target: `/webdav/${parsed.originalPath}`,
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Restored WebDAV file "${parsed.originalPath}" from history "${historyId}"`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      historyId,
+      restoredPath: parsed.originalPath,
+    },
+    corsHeaders
+  );
+}
+
+async function handleMagpieExportTar(req, res, urlObj, corsHeaders) {
+  const target = String(urlObj.searchParams.get('target') || 'master').trim();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+
+  if (target === 'webdav') {
+    await fsp.mkdir(MAGPIE_WEBDAV_DIR, { recursive: true, mode: 0o700 });
+    const filename = `magpie-webdav-${stamp}.tar.gz`;
+    await streamDirectoryAsTarGz(res, MAGPIE_WEBDAV_DIR, filename, ['.put-*'], null, {
+      req,
+      corsHeaders,
+    });
+    return;
+  }
+
+  const snapshot = await loadMagpieSnapshotById(target);
+  await fsp.mkdir(MAGPIE_ROOT_DIR, { recursive: true, mode: 0o700 });
+  const tempExportDir = path.join(
+    MAGPIE_ROOT_DIR,
+    `.export-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+  );
+  await fsp.mkdir(tempExportDir, { recursive: true, mode: 0o700 });
+
+  try {
+    for (const f of snapshot.files || []) {
+      const dest = safeResolveWithin(tempExportDir, f.path);
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      const buf =
+        f.encoding === 'base64'
+          ? Buffer.from(String(f.content || ''), 'base64')
+          : Buffer.from(String(f.content ?? ''), 'utf8');
+      await fsp.writeFile(dest, buf, { mode: 0o600 });
+    }
+
+    const safeTag = target === 'master' ? `master-r${snapshot.revision || 1}` : snapshot.id;
+    const filename = `magpie-${safeTag}-${stamp}.tar.gz`;
+    await streamDirectoryAsTarGz(
+      res,
+      tempExportDir,
+      filename,
+      [],
+      () => fsp.rm(tempExportDir, { recursive: true, force: true }),
+      { req, corsHeaders }
+    );
+  } catch (err) {
+    await fsp.rm(tempExportDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+function encodeGithubRefPath(branch) {
+  return String(branch)
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+async function githubApiRequest(method, apiPath, ghToken, bodyObj = null, maxBytes = 25 * 1024 * 1024) {
+  const url = `https://api.github.com${apiPath}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const resp = await safeFetchChecked(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${ghToken}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'MCP-Relay-Suite/2.0',
+        ...(bodyObj ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+      },
+      ...(bodyObj ? { body: JSON.stringify(bodyObj) } : {}),
+      signal: controller.signal,
+    });
+    const rawText = await readFetchTextBounded(resp, maxBytes);
+    let data = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+    }
+    return { ok: resp.ok, status: resp.status, data, rawText };
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(
+      502,
+      `GitHub API request failed: ${redactSecretsInText(err?.message || String(err), [ghToken])}`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleMagpieGithubSync(req, res, corsHeaders) {
+  const startMs = Date.now();
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  const owner = String(body?.owner || '').trim();
+  const repo = String(body?.repo || '').trim();
+  const branch = String(body?.branch || 'main').trim() || 'main';
+  const rawFolder = body?.folder === undefined ? 'magpie-backup' : String(body.folder || '').trim();
+  const ghToken = String(body?.token || '').trim();
+  const direction = String(body?.direction || 'push').trim().toLowerCase();
+
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || owner === '.' || owner === '..') {
+    throw new HttpError(400, '请输入合法的 GitHub Owner / 用户名');
+  }
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || repo === '.' || repo === '..') {
+    throw new HttpError(400, '请输入合法的 GitHub 仓库名 (repo)');
+  }
+  if (
+    !/^[A-Za-z0-9_./-]{1,120}$/.test(branch) ||
+    branch.includes('..') ||
+    branch.startsWith('/') ||
+    branch.endsWith('/')
+  ) {
+    throw new HttpError(400, '请输入合法的分支名称 (branch)');
+  }
+  if (!ghToken) {
+    throw new HttpError(400, 'GitHub Personal Access Token 不能为空');
+  }
+  if (direction !== 'push' && direction !== 'pull') {
+    throw new HttpError(400, 'direction 仅支持 "push" 或 "pull"');
+  }
+
+  const folder = rawFolder ? normalizeMagpieRelPath(rawFolder) : '';
+  const folderPrefix = folder ? `${folder}/` : '';
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+  const encodedBranchRef = encodeGithubRefPath(branch);
+  const repoBase = `/repos/${encodedOwner}/${encodedRepo}`;
+
+  if (direction === 'push') {
+    const master = await loadMagpieSnapshotById('master');
+    if (!Array.isArray(master.files) || master.files.length === 0) {
+      throw new HttpError(400, '当前主配置 (master) 为空，没有可推送至 GitHub 的文件');
+    }
+
+    let refRes = await githubApiRequest('GET', `${repoBase}/git/ref/heads/${encodedBranchRef}`, ghToken);
+
+    // Handle brand-new empty repository (409) or missing branch (404)
+    if (!refRes.ok) {
+      if (refRes.status === 401 || refRes.status === 403) {
+        throw new HttpError(
+          refRes.status,
+          `GitHub 鉴权失败 (HTTP ${refRes.status}): ${redactSecretsInText(refRes.data?.message || '', [ghToken])}`
+        );
+      }
+      if (refRes.status === 404 || refRes.status === 409) {
+        // Check repository info to see default_branch or initialize empty repo via Contents API
+        const repoInfo = await githubApiRequest('GET', repoBase, ghToken);
+        if (!repoInfo.ok) {
+          throw new HttpError(
+            repoInfo.status === 404 ? 404 : 502,
+            `无法访问 GitHub 仓库 ${owner}/${repo} (HTTP ${repoInfo.status}): ${redactSecretsInText(repoInfo.data?.message || '', [ghToken])}`
+          );
+        }
+
+        const defBranch = String(repoInfo.data?.default_branch || 'main');
+        const defRef = await githubApiRequest(
+          'GET',
+          `${repoBase}/git/ref/heads/${encodeGithubRefPath(defBranch)}`,
+          ghToken
+        );
+
+        if (defRef.ok && defRef.data?.object?.sha) {
+          const createRef = await githubApiRequest('POST', `${repoBase}/git/refs`, ghToken, {
+            ref: `refs/heads/${branch}`,
+            sha: defRef.data.object.sha,
+          });
+          if (!createRef.ok) {
+            throw new HttpError(
+              502,
+              `创建分支 ${branch} 失败: ${redactSecretsInText(createRef.data?.message || '', [ghToken])}`
+            );
+          }
+        } else {
+          // Empty repository: bootstrap branch with first file via Contents API
+          const firstFile = master.files[0];
+          const firstPath = `${folderPrefix}${firstFile.path}`
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/');
+          const firstB64 =
+            firstFile.encoding === 'base64'
+              ? firstFile.content
+              : Buffer.from(String(firstFile.content ?? ''), 'utf8').toString('base64');
+          const initPut = await githubApiRequest('PUT', `${repoBase}/contents/${firstPath}`, ghToken, {
+            message: `chore(magpie): initialize ${branch} backup from MCP Relay`,
+            content: firstB64,
+            branch,
+          });
+          if (!initPut.ok) {
+            throw new HttpError(
+              502,
+              `初始化空仓库失败 (HTTP ${initPut.status}): ${redactSecretsInText(initPut.data?.message || '', [ghToken])}`
+            );
+          }
+        }
+
+        refRes = await githubApiRequest('GET', `${repoBase}/git/ref/heads/${encodedBranchRef}`, ghToken);
+      }
+      if (!refRes.ok || !refRes.data?.object?.sha) {
+        throw new HttpError(
+          502,
+          `获取分支 ${branch} 引用失败 (HTTP ${refRes.status}): ${redactSecretsInText(refRes.data?.message || '', [ghToken])}`
+        );
+      }
+    }
+
+    const headSha = refRes.data.object.sha;
+    const commitRes = await githubApiRequest('GET', `${repoBase}/git/commits/${headSha}`, ghToken);
+    if (!commitRes.ok || !commitRes.data?.tree?.sha) {
+      throw new HttpError(502, '无法读取 GitHub 分支最新 Commit Tree');
+    }
+    const baseTreeSha = commitRes.data.tree.sha;
+
+    // Inspect existing tree under folderPrefix so removed files are cleaned up cleanly
+    const existingTreeRes = await githubApiRequest(
+      'GET',
+      `${repoBase}/git/trees/${baseTreeSha}?recursive=1`,
+      ghToken
+    );
+    const desiredPaths = new Set();
+    const treeEntries = [];
+
+    for (const f of master.files) {
+      const repoFilePath = `${folderPrefix}${f.path}`;
+      desiredPaths.add(repoFilePath);
+      const b64 =
+        f.encoding === 'base64'
+          ? String(f.content || '')
+          : Buffer.from(String(f.content ?? ''), 'utf8').toString('base64');
+      const blobRes = await githubApiRequest('POST', `${repoBase}/git/blobs`, ghToken, {
+        content: b64,
+        encoding: 'base64',
+      });
+      if (!blobRes.ok || !blobRes.data?.sha) {
+        throw new HttpError(
+          502,
+          `上传 GitHub Blob (${f.path}) 失败: ${redactSecretsInText(blobRes.data?.message || '', [ghToken])}`
+        );
+      }
+      treeEntries.push({
+        path: repoFilePath,
+        mode: '100644',
+        type: 'blob',
+        sha: blobRes.data.sha,
+      });
+    }
+
+    if (folderPrefix && existingTreeRes.ok && Array.isArray(existingTreeRes.data?.tree)) {
+      for (const node of existingTreeRes.data.tree) {
+        if (
+          node &&
+          node.type === 'blob' &&
+          typeof node.path === 'string' &&
+          node.path.startsWith(folderPrefix) &&
+          !desiredPaths.has(node.path)
+        ) {
+          treeEntries.push({
+            path: node.path,
+            mode: '100644',
+            type: 'blob',
+            sha: null,
+          });
+        }
+      }
+    }
+
+    const newTreeRes = await githubApiRequest('POST', `${repoBase}/git/trees`, ghToken, {
+      base_tree: baseTreeSha,
+      tree: treeEntries,
+    });
+    if (!newTreeRes.ok || !newTreeRes.data?.sha) {
+      throw new HttpError(
+        502,
+        `创建 GitHub Git Tree 失败: ${redactSecretsInText(newTreeRes.data?.message || '', [ghToken])}`
+      );
+    }
+
+    const commitMsg = `chore(magpie): sync master r${master.revision || 1} (${master.files.length} files) via MCP Relay`;
+    const newCommitRes = await githubApiRequest('POST', `${repoBase}/git/commits`, ghToken, {
+      message: commitMsg,
+      tree: newTreeRes.data.sha,
+      parents: [headSha],
+    });
+    if (!newCommitRes.ok || !newCommitRes.data?.sha) {
+      throw new HttpError(
+        502,
+        `创建 GitHub Commit 失败: ${redactSecretsInText(newCommitRes.data?.message || '', [ghToken])}`
+      );
+    }
+
+    const updateRefRes = await githubApiRequest(
+      'PATCH',
+      `${repoBase}/git/refs/heads/${encodedBranchRef}`,
+      ghToken,
+      { sha: newCommitRes.data.sha, force: false }
+    );
+    if (!updateRefRes.ok) {
+      throw new HttpError(
+        502,
+        `更新分支 ${branch} 指针失败: ${redactSecretsInText(updateRefRes.data?.message || '', [ghToken])}`
+      );
+    }
+
+    recordAudit({
+      type: 'magpie_sync',
+      actor: getRequestActor(req),
+      target: `github:${owner}/${repo}#${branch}`,
+      status: 'ok',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: `Pushed Magpie master r${master.revision || 1} (${master.files.length} files) to ${owner}/${repo}:${folder || '/'} @ ${newCommitRes.data.sha.slice(0, 7)}`,
+    });
+
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        direction: 'push',
+        owner,
+        repo,
+        branch,
+        folder,
+        commitSha: newCommitRes.data.sha,
+        pushedFiles: master.files.length,
+      },
+      corsHeaders
+    );
+    return;
+  }
+
+  // direction === 'pull'
+  const refRes = await githubApiRequest('GET', `${repoBase}/git/ref/heads/${encodedBranchRef}`, ghToken);
+  if (!refRes.ok || !refRes.data?.object?.sha) {
+    throw new HttpError(
+      refRes.status === 404 ? 404 : 502,
+      `无法读取 GitHub 分支 ${owner}/${repo}#${branch} (HTTP ${refRes.status}): ${redactSecretsInText(refRes.data?.message || '', [ghToken])}`
+    );
+  }
+  const commitSha = refRes.data.object.sha;
+  const commitRes = await githubApiRequest('GET', `${repoBase}/git/commits/${commitSha}`, ghToken);
+  if (!commitRes.ok || !commitRes.data?.tree?.sha) {
+    throw new HttpError(502, '无法读取 GitHub Commit Tree');
+  }
+  const treeRes = await githubApiRequest(
+    'GET',
+    `${repoBase}/git/trees/${commitRes.data.tree.sha}?recursive=1`,
+    ghToken
+  );
+  if (!treeRes.ok || !Array.isArray(treeRes.data?.tree)) {
+    throw new HttpError(502, '无法读取 GitHub 目录树');
+  }
+
+  const matchedBlobs = treeRes.data.tree.filter((item) => {
+    if (!item || item.type !== 'blob' || typeof item.path !== 'string' || !item.sha) return false;
+    if (!folderPrefix) return true;
+    return item.path.startsWith(folderPrefix) && item.path.length > folderPrefix.length;
+  });
+
+  if (matchedBlobs.length === 0) {
+    throw new HttpError(
+      404,
+      `在 ${owner}/${repo}#${branch} 的 "${folder || '/'}" 目录下未找到任何备份文件`
+    );
+  }
+
+  const pulledRawFiles = [];
+  let pulledBytes = 0;
+  const maxPullBytes = 50 * 1024 * 1024;
+
+  for (const blobItem of matchedBlobs) {
+    const relPath = folderPrefix ? blobItem.path.slice(folderPrefix.length) : blobItem.path;
+    const blobRes = await githubApiRequest('GET', `${repoBase}/git/blobs/${blobItem.sha}`, ghToken);
+    if (!blobRes.ok || typeof blobRes.data?.content !== 'string') {
+      throw new HttpError(502, `下载 GitHub 文件 "${relPath}" 失败`);
+    }
+    const cleanB64 = blobRes.data.content.replace(/\s+/g, '');
+    const buf = Buffer.from(cleanB64, 'base64');
+    pulledBytes += buf.length;
+    if (pulledBytes > maxPullBytes) {
+      throw new HttpError(413, 'GitHub 拉取的备份文件总大小超过 50MB 限制');
+    }
+    const isBinary = buf.includes(0);
+    pulledRawFiles.push({
+      path: relPath,
+      content: isBinary ? buf.toString('base64') : buf.toString('utf8'),
+      encoding: isBinary ? 'base64' : 'utf8',
+    });
+  }
+
+  const { files, totalBytes } = normalizeMagpieFilesInput(pulledRawFiles);
+  const saved = await saveNewMagpieSnapshotInternal({
+    deviceName: `github:${owner}/${repo}`,
+    label: `GitHub Pull (${branch}${folder ? ':' + folder : ''} @ ${commitSha.slice(0, 7)})`,
+    files,
+    totalBytes,
+    promoteToMaster: body?.promoteToMaster === true,
+  });
+
+  recordAudit({
+    type: 'magpie_sync',
+    actor: getRequestActor(req),
+    target: `github:${owner}/${repo}#${branch}`,
+    status: 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Pulled ${files.length} Magpie files from ${owner}/${repo}:${folder || '/'} @ ${commitSha.slice(0, 7)} (promotedToMaster=${saved.promotedToMaster})`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      direction: 'pull',
+      owner,
+      repo,
+      branch,
+      folder,
+      commitSha,
+      pulledFiles: files.length,
+      snapshot: saved.snapshot,
+      promotedToMaster: saved.promotedToMaster,
+      revision: saved.revision,
+    },
+    corsHeaders
+  );
+}
+
+/* ============================================================================
  * 9. HTTP Router & Server Lifecycle
  * ========================================================================== */
 
 async function routeRequest(req, res) {
   const requestId = crypto.randomUUID();
   const corsHeaders = buildCorsHeaders(req, requestId);
+
+  let urlObj;
+  try {
+    urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+  } catch {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    sendJson(res, 400, { ok: false, error: 'Malformed request URL' }, corsHeaders);
+    return;
+  }
+
+  // Built-in RFC 4918 WebDAV server (/webdav and /webdav/*) handles its own OPTIONS & Basic/Bearer auth
+  if (urlObj.pathname === '/webdav' || urlObj.pathname.startsWith('/webdav/')) {
+    await handleWebdavRequest(req, res, urlObj, corsHeaders);
+    return;
+  }
 
   // Preflight CORS OPTIONS always returns 204 without requiring auth
   if (req.method === 'OPTIONS') {
@@ -6249,13 +10078,6 @@ async function routeRequest(req, res) {
     return;
   }
 
-  let urlObj;
-  try {
-    urlObj = new URL(req.url || '/', 'http://127.0.0.1');
-  } catch {
-    sendJson(res, 400, { ok: false, error: 'Malformed request URL' }, corsHeaders);
-    return;
-  }
   const pathname = urlObj.pathname.replace(/\/+$/, '') || '/';
 
   const isApi = pathname === '/api' || pathname.startsWith('/api/');
@@ -6304,8 +10126,15 @@ async function routeRequest(req, res) {
   }
 
   // Strict Bearer token (or signed session token) verification on every /api/* and /mcp/* route
+  const isDirectStreamDownload =
+    req.method === 'GET' &&
+    (pathname === '/api/migration/export-bundle' ||
+      pathname === '/api/magpie/export-tar' ||
+      /^\/api\/mcps\/[^/]+\/export-archive$/.test(pathname));
   const allowQueryToken =
-    isMcp || (req.method === 'GET' && pathname.endsWith('/logs/stream'));
+    isMcp ||
+    (req.method === 'GET' && pathname.endsWith('/logs/stream')) ||
+    isDirectStreamDownload;
   const providedToken = extractRequestToken(req, urlObj, allowQueryToken);
 
   if (!isAuthorizedToken(providedToken)) {
@@ -6446,6 +10275,57 @@ async function routeRequest(req, res) {
     await handleDeleteRemoteSkill(req, res, decodeURIComponent(skillDelMatch[1]), urlObj, corsHeaders);
     return;
   }
+  // ---- Migration & Redeploy API (/api/migration/*) ----
+  if (pathname === '/api/migration/preview' && req.method === 'GET') {
+    await handleMigrationPreview(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/migration/export-bundle' && req.method === 'GET') {
+    await handleMigrationExportBundle(req, res, urlObj, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/migration/progress' && req.method === 'GET') {
+    await handleMigrationProgress(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/migration/import-bundle' && req.method === 'POST') {
+    await handleMigrationImportBundle(req, res, urlObj, corsHeaders);
+    return;
+  }
+  // ---- Magpie Multi-Device Backup, Merge & GitHub Sync API (/api/magpie/*) ----
+  if (pathname === '/api/magpie/overview' && req.method === 'GET') {
+    await handleMagpieOverview(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/snapshots' && req.method === 'POST') {
+    await handleMagpieCreateSnapshot(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/commit-merge' && req.method === 'POST') {
+    await handleMagpieCommitMerge(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/webdav-restore' && req.method === 'POST') {
+    await handleMagpieWebdavRestore(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/export-tar' && req.method === 'GET') {
+    await handleMagpieExportTar(req, res, urlObj, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/github-sync' && req.method === 'POST') {
+    await handleMagpieGithubSync(req, res, corsHeaders);
+    return;
+  }
+  const magpieSnapMatch = pathname.match(/^\/api\/magpie\/snapshots\/([^/]+)$/);
+  if (magpieSnapMatch && req.method === 'GET') {
+    await handleMagpieGetSnapshot(req, res, decodeURIComponent(magpieSnapMatch[1]), corsHeaders);
+    return;
+  }
+  if (magpieSnapMatch && req.method === 'DELETE') {
+    await handleMagpieDeleteSnapshot(req, res, decodeURIComponent(magpieSnapMatch[1]), corsHeaders);
+    return;
+  }
   if (pathname === '/api/mcps' && req.method === 'GET') {
     await handleListMcps(req, res, corsHeaders);
     return;
@@ -6511,6 +10391,10 @@ async function routeRequest(req, res) {
     }
     if (sub === 'logs/stream' && req.method === 'GET') {
       await handleStreamMcpLogs(req, res, idOrSlug, urlObj, corsHeaders);
+      return;
+    }
+    if (sub === 'export-archive' && req.method === 'GET') {
+      await handleExportMcpArchive(req, res, idOrSlug, urlObj, corsHeaders);
       return;
     }
   }

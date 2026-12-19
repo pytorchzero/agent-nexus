@@ -20,11 +20,23 @@
   global.MCPRelay = global.MCPRelay || {};
 
   var unlockCallback = null;
+  var lockListeners = [];
   var previewSession = null;
   var idleTimer = null;
   var lastActivityAt = Date.now();
   var idleEventsBound = false;
   var gateEl = null;
+
+  function onLock(cb) {
+    if (typeof cb !== 'function') return function () {};
+    if (lockListeners.indexOf(cb) === -1) {
+      lockListeners.push(cb);
+    }
+    return function () {
+      var idx = lockListeners.indexOf(cb);
+      if (idx >= 0) lockListeners.splice(idx, 1);
+    };
+  }
 
   /* ---- Storage & Environment Helpers ---- */
 
@@ -156,7 +168,7 @@
       headers: { Accept: 'application/json' },
       cache: 'no-store'
     }).then(function (res) {
-      return res.json().then(function (data) {
+      return res.json().catch(function () { return null; }).then(function (data) {
         if (!res.ok || !data) {
           throw new Error((data && data.error) || ('HTTP ' + res.status));
         }
@@ -942,6 +954,14 @@
 
   function lock(reason) {
     clearSession();
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
+    var cbs = lockListeners.slice();
+    for (var i = 0; i < cbs.length; i++) {
+      try { cbs[i](reason); } catch (_) {}
+    }
     var msg = reason || '工作台已锁定，请重新输入服务端管理员密码';
     if (isPreviewBypass()) {
       renderServerLoginGate({ initialized: true, nodeId: 'local-preview', version: '2.0.0' }, msg, null);
@@ -979,6 +999,7 @@
   global.MCPRelay.auth = {
     requireUnlock: requireUnlock,
     ensureAuthenticated: requireUnlock,
+    onLock: onLock,
     lock: lock,
     logout: logout,
     getSessionToken: getSessionToken,

@@ -186,20 +186,23 @@
   function normalizeDirPath(p) {
     var s = String(p || '').trim();
     if (!s) return '';
-    if (s === '/' || s === '~') return s;
-    return s.replace(/\/+$/, '');
+    if (s === '/' || s === '\\' || s === '~') return s;
+    if (/^[A-Za-z]:[\\/]+$/.test(s)) {
+      return s.slice(0, 2) + (s.indexOf('\\') !== -1 ? '\\' : '/');
+    }
+    return s.replace(/[\\/]+$/, '');
   }
 
   function getParentDir(dirPath) {
     var raw = normalizeDirPath(dirPath);
-    if (!raw || raw === '/' || raw === '~' || /^[A-Za-z]:[\\/]?$/.test(raw)) {
+    if (!raw || raw === '/' || raw === '\\' || raw === '~' || /^[A-Za-z]:[\\/]?$/.test(raw)) {
       return null;
     }
-    var sep = raw.indexOf('\\') !== -1 && raw.indexOf('/') === -1 ? '\\' : '/';
-    var parts = raw.split(sep);
+    var sep = raw.indexOf('\\') !== -1 ? '\\' : '/';
+    var parts = raw.split(/[\\/]+/);
     parts.pop();
     if (parts.length === 0) {
-      return raw.charAt(0) === '/' ? '/' : null;
+      return /^[\\/]/.test(raw) ? sep : null;
     }
     if (parts.length === 1) {
       if (parts[0] === '') return '/';
@@ -211,7 +214,9 @@
 
   function getQuickDirs(server) {
     var root = normalizeDirPath((server && server.deployRoot) || '/opt/mcp-relay') || '/opt/mcp-relay';
-    var instances = (root === '/' ? '' : root) + '/instances';
+    var sep = root.indexOf('\\') !== -1 && root.indexOf('/') === -1 ? '\\' : '/';
+    var base = (root === '/' || root === '\\' || /^[A-Za-z]:[\\/]$/.test(root)) ? root.replace(/[\\/]+$/, '') : root;
+    var instances = base + sep + 'instances';
     return [
       { key: 'deployRoot', label: 'deployRoot', path: root, icon: 'folder_open' },
       { key: 'instances', label: 'instances', path: instances, icon: 'deployed_code' },
@@ -529,14 +534,17 @@
       };
     },
 
-    headerActions: function () {
+    headerActions: function (ctx) {
+      var isOn = activeController && typeof activeController.isAutoRefresh === 'function'
+        ? activeController.isAutoRefresh()
+        : Boolean(ctx && ctx.store && Array.isArray(ctx.store.getState().servers) && ctx.store.getState().servers.length > 0);
       return [
         {
           id: 'node-ops-toggle-auto',
-          label: '切换自动刷新',
+          label: isOn ? '暂停自动刷新' : '开启自动刷新',
           icon: 'schedule',
           variant: 'ghost',
-          title: '开启或暂停 5 秒自动采样',
+          title: isOn ? '自动刷新运行中 (5s)，点击暂停' : '自动刷新已暂停，点击开启 (5s)',
           onClick: function () {
             if (activeController) activeController.toggleAutoRefresh();
           }
@@ -560,6 +568,9 @@
       var destroyed = false;
       var pollTimer = null;
       var metricsInFlight = false;
+      var pendingMetricsResample = false;
+      var beforeUnloadBound = false;
+      var fileLoadSeq = 0;
 
       var initState = ctx.store.getState();
       var initServers = Array.isArray(initState.servers) ? initState.servers : [];
@@ -592,6 +603,7 @@
         dirLoading: false,
         dirError: null,
         activeFilePath: null,
+        activeFileServerId: null,
         savedContent: '',
         editorContent: '',
         fileLoading: false,
@@ -642,6 +654,25 @@
         return Boolean(uiState.activeFilePath) && uiState.editorContent !== uiState.savedContent;
       }
 
+      function onBeforeUnload(ev) {
+        if (!destroyed && isEditorDirty()) {
+          ev.preventDefault();
+          ev.returnValue = '';
+          return '';
+        }
+      }
+
+      function syncBeforeUnloadBinding() {
+        var shouldBind = !destroyed && isEditorDirty();
+        if (shouldBind && !beforeUnloadBound) {
+          global.addEventListener('beforeunload', onBeforeUnload);
+          beforeUnloadBound = true;
+        } else if (!shouldBind && beforeUnloadBound) {
+          global.removeEventListener('beforeunload', onBeforeUnload);
+          beforeUnloadBound = false;
+        }
+      }
+
       /* ---------------- Polling Lifecycle ---------------- */
 
       function stopAutoRefresh() {
@@ -670,6 +701,10 @@
         if (!btn) return;
         btn.classList.toggle('wb-badge-cyan', uiState.autoRefresh);
         btn.title = uiState.autoRefresh ? '自动刷新运行中 (5s)，点击暂停' : '自动刷新已暂停，点击开启 (5s)';
+        var labelEl = btn.querySelector('span:last-child');
+        if (labelEl && !labelEl.classList.contains('material-symbols-outlined')) {
+          labelEl.textContent = uiState.autoRefresh ? '暂停自动刷新' : '开启自动刷新';
+        }
       }
 
       function toggleAutoRefresh() {
@@ -701,13 +736,18 @@
 
       /* ---------------- Async Data Actions ---------------- */
 
-      function sampleMetrics(manual) {
+      function sampleMetrics(manual, queueIfBusy) {
         var server = getCurrentServer();
         if (!server) {
           if (manual) ctx.ui.toast('暂无可采样的服务器节点', 'warning');
           return Promise.resolve();
         }
-        if (metricsInFlight) return Promise.resolve();
+        if (metricsInFlight) {
+          if (manual || queueIfBusy) {
+            pendingMetricsResample = true;
+          }
+          return Promise.resolve();
+        }
 
         var targetServerId = server.id;
         metricsInFlight = true;
@@ -718,7 +758,14 @@
           function (metrics) {
             metricsInFlight = false;
             uiState.metricsLoading = false;
-            if (destroyed || uiState.serverId !== targetServerId) return;
+            if (destroyed) return;
+            if (uiState.serverId !== targetServerId) {
+              if (pendingMetricsResample) {
+                pendingMetricsResample = false;
+                sampleMetrics(false);
+              }
+              return;
+            }
 
             var normalized = metrics || {};
             latestMetricsMap[targetServerId] = normalized;
@@ -749,11 +796,23 @@
                 2200
               );
             }
+
+            if (pendingMetricsResample && !destroyed) {
+              pendingMetricsResample = false;
+              sampleMetrics(false);
+            }
           },
           function (err) {
             metricsInFlight = false;
             uiState.metricsLoading = false;
-            if (destroyed || uiState.serverId !== targetServerId) return;
+            if (destroyed) return;
+            if (uiState.serverId !== targetServerId) {
+              if (pendingMetricsResample) {
+                pendingMetricsResample = false;
+                sampleMetrics(false);
+              }
+              return;
+            }
 
             var msg = (err && err.message) ? err.message : '遥测采样失败';
             uiState.metricsError = msg;
@@ -762,6 +821,11 @@
 
             if (manual) {
               ctx.ui.toast('遥测采样失败：' + msg, 'error', 3600);
+            }
+
+            if (pendingMetricsResample && !destroyed) {
+              pendingMetricsResample = false;
+              sampleMetrics(false);
             }
           }
         );
@@ -795,8 +859,29 @@
               patchTelemetryViews();
               return;
             }
+            var curMetrics = latestMetricsMap[server.id];
+            if (curMetrics && Array.isArray(curMetrics.processes)) {
+              var nextStatus = (res && res.instance && res.instance.status) || (action === 'stop' ? 'stopped' : 'running');
+              curMetrics.processes = curMetrics.processes.map(function (p) {
+                if ((p.id || p.slug) !== procKey && p.slug !== proc.slug) return p;
+                var updated = Object.assign({}, p, { status: nextStatus });
+                if (nextStatus === 'stopped') {
+                  updated.pid = null;
+                  updated.cpuPct = 0;
+                  updated.memoryMb = 0;
+                  updated.uptimeSec = 0;
+                } else if (res && res.instance) {
+                  if (res.instance.pid !== undefined) updated.pid = res.instance.pid;
+                  if (action === 'restart' || action === 'start') {
+                    updated.uptimeSec = res.instance.uptimeSec || 1;
+                  }
+                }
+                return updated;
+              });
+            }
+            patchTelemetryViews();
             ctx.ui.toast('已' + label + ' MCP 进程：' + proc.name, 'success', 2400);
-            sampleMetrics(false);
+            sampleMetrics(false, true);
           },
           function (err) {
             delete uiState.busyProcs[procKey];
@@ -896,7 +981,7 @@
         uiState.dirLoading = true;
         uiState.dirError = null;
         uiState.pathInput = reqDir;
-        renderFilesPaneInPlace();
+        patchFilesDirectoryInPlace();
 
         return ctx.adapter.listRemoteOpsFiles(server, reqDir).then(
           function (res) {
@@ -915,7 +1000,7 @@
             uiState.dirEntries = entries;
             uiState.dirLoading = false;
             uiState.dirError = null;
-            renderFilesPaneInPlace();
+            patchFilesDirectoryInPlace();
             if (showToast) {
               ctx.ui.toast('已刷新目录 ' + resolvedDir + '（' + entries.length + ' 项）', 'info', 1800);
             }
@@ -924,7 +1009,7 @@
             if (destroyed || uiState.serverId !== targetServerId) return;
             uiState.dirLoading = false;
             uiState.dirError = (err && err.message) ? err.message : '读取远端目录失败';
-            renderFilesPaneInPlace();
+            patchFilesDirectoryInPlace();
             if (showToast) {
               ctx.ui.toast('读取目录失败：' + uiState.dirError, 'error', 3600);
             }
@@ -933,42 +1018,83 @@
       }
 
       function openRemoteFile(filePath, skipDirtyConfirm) {
+        if (!filePath || uiState.fileSaving) return;
         var server = getCurrentServer();
-        if (!server || !filePath) return;
+        if (!server) return;
 
         function doLoad() {
-          var targetServerId = server.id;
+          var curSrv = getCurrentServer();
+          if (!curSrv) return;
+          var reqSeq = ++fileLoadSeq;
+          var targetServerId = curSrv.id;
+          var isSameFile = (
+            filePath === uiState.activeFilePath &&
+            (!uiState.activeFileServerId || uiState.activeFileServerId === targetServerId)
+          );
+          var preserveDirtyEditorOnFail = Boolean(
+            isSameFile &&
+            isEditorDirty() &&
+            container.querySelector('[data-no-editor]')
+          );
+
           uiState.fileLoading = true;
           uiState.fileError = null;
-          uiState.activeFilePath = filePath;
-          renderFilesPaneInPlace();
 
-          ctx.adapter.readRemoteOpsFile(server, filePath).then(
+          if (!isSameFile) {
+            uiState.editorContent = '';
+            uiState.savedContent = '';
+            uiState.activeFilePath = filePath;
+            uiState.activeFileServerId = targetServerId;
+            syncBeforeUnloadBinding();
+            renderEditorCardInPlace();
+          } else if (preserveDirtyEditorOnFail) {
+            uiState.activeFileServerId = targetServerId;
+            syncEditorChrome();
+          } else {
+            uiState.activeFilePath = filePath;
+            uiState.activeFileServerId = targetServerId;
+            renderEditorCardInPlace();
+          }
+
+          ctx.adapter.readRemoteOpsFile(curSrv, filePath).then(
             function (res) {
-              if (destroyed || uiState.serverId !== targetServerId) return;
+              if (destroyed || uiState.serverId !== targetServerId || reqSeq !== fileLoadSeq) return;
               var content = String((res && res.content) != null ? res.content : '');
               uiState.activeFilePath = (res && res.path) || filePath;
+              uiState.activeFileServerId = targetServerId;
               uiState.savedContent = content;
               uiState.editorContent = content;
               uiState.fileLoading = false;
               uiState.fileError = null;
-              renderFilesPaneInPlace();
+              renderEditorCardInPlace();
             },
             function (err) {
-              if (destroyed || uiState.serverId !== targetServerId) return;
+              if (destroyed || uiState.serverId !== targetServerId || reqSeq !== fileLoadSeq) return;
               uiState.fileLoading = false;
-              uiState.fileError = (err && err.message) ? err.message : '读取远端文件失败';
-              renderFilesPaneInPlace();
+              var errMsg = (err && err.message) ? err.message : '读取远端文件失败';
+              if (preserveDirtyEditorOnFail) {
+                uiState.fileError = null;
+                syncEditorChrome();
+                ctx.ui.toast('重新读取文件失败（已保留当前未保存内容）：' + errMsg, 'error', 3800);
+                return;
+              }
+              uiState.editorContent = '';
+              uiState.savedContent = '';
+              uiState.fileError = errMsg;
+              renderEditorCardInPlace();
               ctx.ui.toast('读取文件失败：' + uiState.fileError, 'error', 3600);
             }
           );
         }
 
-        if (!skipDirtyConfirm && isEditorDirty() && filePath !== uiState.activeFilePath) {
+        if (!skipDirtyConfirm && isEditorDirty()) {
+          var isReload = filePath === uiState.activeFilePath;
           ctx.ui.confirm({
-            title: '放弃未保存的文件修改？',
-            message: '当前文件 ' + uiState.activeFilePath + ' 有尚未保存至远端的更改，切换文件将丢弃这些修改。',
-            confirmText: '放弃并切换',
+            title: isReload ? '重新加载并放弃未保存修改？' : '放弃未保存的文件修改？',
+            message: isReload
+              ? ('当前文件 ' + uiState.activeFilePath + ' 有尚未保存的本地修改，从远端重新读取将覆盖这些更改。')
+              : ('当前文件 ' + uiState.activeFilePath + ' 有尚未保存至远端的更改，切换文件将丢弃这些修改。'),
+            confirmText: isReload ? '重新加载' : '放弃并切换',
             cancelText: '继续编辑',
             danger: true
           }).then(function (ok) {
@@ -980,8 +1106,21 @@
       }
 
       function saveActiveFile() {
-        var server = getCurrentServer();
-        if (!server || !uiState.activeFilePath || uiState.fileSaving) return;
+        if (!uiState.activeFilePath || uiState.fileSaving || uiState.fileLoading) return;
+        var servers = getServers();
+        var originServerExists = Boolean(
+          uiState.activeFileServerId &&
+          servers.some(function (s) { return s.id === uiState.activeFileServerId; })
+        );
+        var server = servers.find(function (s) { return s.id === uiState.serverId; }) || null;
+        if (!server || !originServerExists || uiState.activeFileServerId !== server.id) {
+          ctx.ui.toast(
+            '原文件所属服务器节点已被删除或已切换，已阻止跨节点覆盖写入，请先复制或备份当前编辑内容',
+            'warning',
+            4500
+          );
+          return;
+        }
         if (!isEditorDirty()) {
           ctx.ui.toast('文件内容未发生变化', 'info', 1600);
           return;
@@ -999,7 +1138,7 @@
           function () {
             if (destroyed || uiState.serverId !== targetServerId) return;
             uiState.fileSaving = false;
-            if (uiState.activeFilePath === targetPath) {
+            if (uiState.activeFilePath === targetPath && uiState.activeFileServerId === targetServerId) {
               uiState.savedContent = payload;
             }
             syncEditorChrome();
@@ -1050,9 +1189,11 @@
           uiState.dirEntries = [];
           uiState.dirError = null;
           uiState.activeFilePath = null;
+          uiState.activeFileServerId = null;
           uiState.savedContent = '';
           uiState.editorContent = '';
           uiState.fileError = null;
+          syncBeforeUnloadBinding();
 
           if (syncToStore) {
             uiState.lastStoreActiveServerId = next.id;
@@ -1634,16 +1775,16 @@
               '<span data-no-dirty-badge>' + statusBadge + '</span>' +
             '</div>' +
             '<div class="no-editor-actions">' +
-              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="revert-file"' + (!dirty || uiState.fileSaving ? ' disabled' : '') + ' title="还原未保存的修改">' +
+              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="revert-file"' + (!dirty || uiState.fileSaving || uiState.fileLoading ? ' disabled' : '') + ' title="还原未保存的修改">' +
                 '<span>还原</span>' +
               '</button>' +
               '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="reload-file"' + (uiState.fileLoading || uiState.fileSaving ? ' disabled' : '') + ' title="从远端重新读取">' +
                 '<span class="material-symbols-outlined">refresh</span>' +
               '</button>' +
-              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="copy-file-content"' + (uiState.fileLoading ? ' disabled' : '') + ' title="复制文件内容">' +
+              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="copy-file-content"' + (uiState.fileLoading || Boolean(uiState.fileError) ? ' disabled' : '') + ' title="复制文件内容">' +
                 '<span class="material-symbols-outlined">content_copy</span>' +
               '</button>' +
-              '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="save-file"' + (!dirty || uiState.fileSaving || uiState.fileLoading ? ' disabled' : '') + '>' +
+              '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="save-file"' + (!dirty || uiState.fileSaving || uiState.fileLoading || Boolean(uiState.fileError) ? ' disabled' : '') + '>' +
                 '<span class="material-symbols-outlined">save</span>' +
                 '<span>' + (uiState.fileSaving ? '保存中…' : '保存至远端 Ctrl+S') + '</span>' +
               '</button>' +
@@ -1653,10 +1794,9 @@
         );
       }
 
-      function renderFilesPaneHtml(server) {
+      function renderPathBarInnerHtml(server) {
         var quickDirs = getQuickDirs(server);
         var curNorm = normalizeDirPath(uiState.currentDir);
-        var parentDir = getParentDir(curNorm);
 
         var chipsHtml = quickDirs.map(function (qd) {
           var isAct = curNorm === normalizeDirPath(qd.path);
@@ -1669,31 +1809,45 @@
         }).join('');
 
         return (
+          '<div class="no-dir-chips">' + chipsHtml + '</div>' +
+          '<form class="no-path-input-row" data-no-path-form>' +
+            '<input type="text" class="wb-input" data-no-path-input value="' + esc(uiState.pathInput || curNorm) + '" placeholder="输入远端目录路径，例如 /opt/mcp-relay 或 ~" />' +
+            '<button type="submit" class="wb-btn wb-btn-sm" title="跳转至输入目录">' +
+              '<span class="material-symbols-outlined">arrow_forward</span>' +
+              '<span>进入</span>' +
+            '</button>' +
+            '<button type="button" class="wb-btn wb-btn-sm" data-action="refresh-dir"' + (uiState.dirLoading ? ' disabled' : '') + '>' +
+              '<span class="material-symbols-outlined' + (uiState.dirLoading ? ' no-spin' : '') + '">refresh</span>' +
+              '<span>刷新目录</span>' +
+            '</button>' +
+          '</form>'
+        );
+      }
+
+      function renderFileTreeHeadInnerHtml() {
+        var curNorm = normalizeDirPath(uiState.currentDir);
+        var parentDir = getParentDir(curNorm);
+        return (
+          '<span class="no-file-tree-dir" title="' + esc(curNorm) + '">' + esc(curNorm || '/') + '</span>' +
+          '<div class="wb-row" style="gap:4px;flex-shrink:0">' +
+            '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" data-nav-dir="' + esc(parentDir || '') + '"' + (parentDir === null ? ' disabled' : '') + ' title="返回上级目录 (..)">' +
+              '<span class="material-symbols-outlined" style="font-size:15px">chevron_left</span>' +
+            '</button>' +
+            '<span class="wb-badge wb-badge-neutral">' + uiState.dirEntries.length + '</span>' +
+          '</div>'
+        );
+      }
+
+      function renderFilesPaneHtml(server) {
+        return (
           '<div class="no-path-bar">' +
-            '<div class="no-dir-chips">' + chipsHtml + '</div>' +
-            '<form class="no-path-input-row" data-no-path-form>' +
-              '<input type="text" class="wb-input" data-no-path-input value="' + esc(uiState.pathInput || curNorm) + '" placeholder="输入远端目录路径，例如 /opt/mcp-relay 或 ~" />' +
-              '<button type="submit" class="wb-btn wb-btn-sm" title="跳转至输入目录">' +
-                '<span class="material-symbols-outlined">arrow_forward</span>' +
-                '<span>进入</span>' +
-              '</button>' +
-              '<button type="button" class="wb-btn wb-btn-sm" data-action="refresh-dir"' + (uiState.dirLoading ? ' disabled' : '') + '>' +
-                '<span class="material-symbols-outlined' + (uiState.dirLoading ? ' no-spin' : '') + '">refresh</span>' +
-                '<span>刷新目录</span>' +
-              '</button>' +
-            '</form>' +
+            renderPathBarInnerHtml(server) +
           '</div>' +
 
           '<div class="no-file-split">' +
             '<aside class="no-file-tree-card">' +
               '<div class="no-file-tree-head">' +
-                '<span class="no-file-tree-dir" title="' + esc(curNorm) + '">' + esc(curNorm || '/') + '</span>' +
-                '<div class="wb-row" style="gap:4px;flex-shrink:0">' +
-                  '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" data-nav-dir="' + esc(parentDir || '') + '"' + (parentDir === null ? ' disabled' : '') + ' title="返回上级目录 (..)">' +
-                    '<span class="material-symbols-outlined" style="font-size:15px">chevron_left</span>' +
-                  '</button>' +
-                  '<span class="wb-badge wb-badge-neutral">' + uiState.dirEntries.length + '</span>' +
-                '</div>' +
+                renderFileTreeHeadInnerHtml() +
               '</div>' +
               '<div class="no-file-list" data-no-file-list>' + renderFileTreeEntriesHtml() + '</div>' +
             '</aside>' +
@@ -1754,15 +1908,55 @@
         if (pane) {
           pane.innerHTML = renderFilesPaneHtml(server);
           bindFilesDynamicHandlers();
+          syncBeforeUnloadBinding();
         }
+      }
+
+      function patchFilesDirectoryInPlace() {
+        var server = getCurrentServer();
+        if (!server) return;
+        var pane = container.querySelector('[data-no-pane="files"]');
+        if (!pane) return;
+        var hasMountedEditor = Boolean(pane.querySelector('[data-no-editor]'));
+        var pathBarEl = pane.querySelector('.no-path-bar');
+        var treeHeadEl = pane.querySelector('.no-file-tree-head');
+        var fileListEl = pane.querySelector('[data-no-file-list]');
+        if (hasMountedEditor && pathBarEl && treeHeadEl && fileListEl) {
+          pathBarEl.innerHTML = renderPathBarInnerHtml(server);
+          treeHeadEl.innerHTML = renderFileTreeHeadInnerHtml();
+          fileListEl.innerHTML = renderFileTreeEntriesHtml();
+          bindPathBarHandlers();
+          return;
+        }
+        renderFilesPaneInPlace();
+      }
+
+      function renderEditorCardInPlace() {
+        var pane = container.querySelector('[data-no-pane="files"]');
+        if (!pane) return;
+        var editorCard = pane.querySelector('[data-no-editor-card]');
+        var fileListEl = pane.querySelector('[data-no-file-list]');
+        if (editorCard) {
+          editorCard.innerHTML = renderEditorPanelHtml();
+          bindEditorHandlers();
+          if (fileListEl) {
+            fileListEl.innerHTML = renderFileTreeEntriesHtml();
+          }
+          syncBeforeUnloadBinding();
+          return;
+        }
+        renderFilesPaneInPlace();
       }
 
       function syncEditorChrome() {
         var dirty = isEditorDirty();
+        syncBeforeUnloadBinding();
         var badgeWrap = container.querySelector('[data-no-dirty-badge]');
         if (badgeWrap) {
           if (uiState.fileSaving) {
             badgeWrap.innerHTML = '<span class="wb-badge wb-badge-cyan"><span class="material-symbols-outlined no-spin" style="font-size:12px">sync</span><span>保存中…</span></span>';
+          } else if (uiState.fileLoading) {
+            badgeWrap.innerHTML = '<span class="wb-badge wb-badge-cyan"><span class="material-symbols-outlined no-spin" style="font-size:12px">sync</span><span>读取中…</span></span>';
           } else if (dirty) {
             badgeWrap.innerHTML = '<span class="wb-badge wb-badge-amber"><span class="wb-dot wb-dot-amber"></span><span>未保存修改</span></span>';
           } else {
@@ -1771,13 +1965,27 @@
         }
         var saveBtn = container.querySelector('[data-action="save-file"]');
         if (saveBtn) {
-          saveBtn.disabled = !dirty || uiState.fileSaving || uiState.fileLoading;
+          saveBtn.disabled = !dirty || uiState.fileSaving || uiState.fileLoading || Boolean(uiState.fileError);
           var labelSpan = saveBtn.querySelector('span:last-child');
           if (labelSpan) labelSpan.textContent = uiState.fileSaving ? '保存中…' : '保存至远端 Ctrl+S';
         }
         var revertBtn = container.querySelector('[data-action="revert-file"]');
         if (revertBtn) {
-          revertBtn.disabled = !dirty || uiState.fileSaving;
+          revertBtn.disabled = !dirty || uiState.fileSaving || uiState.fileLoading;
+        }
+        var reloadBtn = container.querySelector('[data-action="reload-file"]');
+        if (reloadBtn) {
+          reloadBtn.disabled = Boolean(uiState.fileLoading || uiState.fileSaving);
+          var reloadIcon = reloadBtn.querySelector('.material-symbols-outlined');
+          if (reloadIcon) reloadIcon.classList.toggle('no-spin', Boolean(uiState.fileLoading));
+        }
+        var copyBtn = container.querySelector('[data-action="copy-file-content"]');
+        if (copyBtn) {
+          copyBtn.disabled = Boolean(uiState.fileLoading || uiState.fileError);
+        }
+        var editorEl = container.querySelector('[data-no-editor]');
+        if (editorEl) {
+          editorEl.readOnly = Boolean(uiState.fileLoading || uiState.fileSaving);
         }
         var statsEl = container.querySelector('[data-no-editor-stats]');
         if (statsEl) {
@@ -1785,9 +1993,10 @@
         }
       }
 
-      function bindFilesDynamicHandlers() {
+      function bindPathBarHandlers() {
         var pathForm = container.querySelector('[data-no-path-form]');
-        if (pathForm) {
+        if (pathForm && !pathForm._noBound) {
+          pathForm._noBound = true;
           pathForm.addEventListener('submit', function (e) {
             e.preventDefault();
             var inp = pathForm.querySelector('[data-no-path-input]');
@@ -1797,14 +2006,18 @@
         }
 
         var pathInput = container.querySelector('[data-no-path-input]');
-        if (pathInput) {
+        if (pathInput && !pathInput._noBound) {
+          pathInput._noBound = true;
           pathInput.addEventListener('input', function () {
             uiState.pathInput = pathInput.value;
           });
         }
+      }
 
+      function bindEditorHandlers() {
         var editorEl = container.querySelector('[data-no-editor]');
-        if (editorEl) {
+        if (editorEl && !editorEl._noBound) {
+          editorEl._noBound = true;
           editorEl.addEventListener('input', function () {
             uiState.editorContent = editorEl.value;
             syncEditorChrome();
@@ -1827,6 +2040,11 @@
             }
           });
         }
+      }
+
+      function bindFilesDynamicHandlers() {
+        bindPathBarHandlers();
+        bindEditorHandlers();
       }
 
       /* ---------------- Full Page Render ---------------- */
@@ -1958,7 +2176,7 @@
         } else if (nextTab === 'presets') {
           renderPresetsPaneInPlace();
         } else if (nextTab === 'files') {
-          renderFilesPaneInPlace();
+          patchFilesDirectoryInPlace();
           if (uiState.filesLoadedServerId !== server.id) {
             loadRemoteDirectory(uiState.currentDir || server.deployRoot || '/opt/mcp-relay', false);
           }
@@ -2047,18 +2265,30 @@
             saveActiveFile();
           } else if (act === 'reload-file') {
             if (uiState.activeFilePath) {
-              openRemoteFile(uiState.activeFilePath, true);
+              openRemoteFile(uiState.activeFilePath, false);
             }
           } else if (act === 'revert-file') {
             if (uiState.activeFilePath && isEditorDirty()) {
-              uiState.editorContent = uiState.savedContent;
-              var ed = container.querySelector('[data-no-editor]');
-              if (ed) ed.value = uiState.editorContent;
-              syncEditorChrome();
-              ctx.ui.toast('已还原至上次保存内容', 'info', 1800);
+              var revertTarget = uiState.activeFilePath;
+              ctx.ui.confirm({
+                title: '还原未保存的文件修改？',
+                message: '确定要丢弃当前对 ' + revertTarget + ' 的未保存修改，并还原至上次保存的内容吗？',
+                confirmText: '确认还原',
+                cancelText: '继续编辑',
+                danger: true
+              }).then(function (ok) {
+                if (!ok || destroyed || uiState.activeFilePath !== revertTarget) return;
+                uiState.editorContent = uiState.savedContent;
+                var ed = container.querySelector('[data-no-editor]');
+                if (ed) ed.value = uiState.editorContent;
+                syncEditorChrome();
+                ctx.ui.toast('已还原至上次保存内容', 'info', 1800);
+              });
             }
           } else if (act === 'copy-file-content') {
-            ctx.ui.copyText(uiState.editorContent, '文件内容已复制');
+            if (!uiState.fileLoading && !uiState.fileError) {
+              ctx.ui.copyText(uiState.editorContent, '文件内容已复制');
+            }
           }
         }
       }
@@ -2109,17 +2339,31 @@
       document.addEventListener('keydown', onGlobalKeyDown);
 
       activeController = {
+        isAutoRefresh: function () {
+          return Boolean(uiState.autoRefresh);
+        },
         toggleAutoRefresh: toggleAutoRefresh,
         sampleMetrics: sampleMetrics,
         handleStoreUpdate: function (nextState) {
           if (destroyed) return;
+          syncHeaderAutoButton();
           var nextServers = Array.isArray(nextState.servers) ? nextState.servers : [];
           var nextMode = (nextState.settings && nextState.settings.connectionMode) || 'mock';
 
           // Handle 0 servers <-> >=1 servers transitions or deleted active server
           if (nextServers.length === 0) {
+            if (isEditorDirty()) {
+              stopAutoRefresh();
+              ctx.ui.toast('当前服务器节点已被移除，请先复制备份未保存的文件内容', 'warning', 4500);
+              return;
+            }
             uiState.serverId = null;
             uiState.lastStoreActiveServerId = null;
+            uiState.activeFilePath = null;
+            uiState.activeFileServerId = null;
+            uiState.savedContent = '';
+            uiState.editorContent = '';
+            syncBeforeUnloadBinding();
             renderAll();
             return;
           }
@@ -2177,6 +2421,10 @@
       return function cleanup() {
         destroyed = true;
         stopAutoRefresh();
+        if (beforeUnloadBound) {
+          global.removeEventListener('beforeunload', onBeforeUnload);
+          beforeUnloadBound = false;
+        }
         container.removeEventListener('click', onContainerClick);
         container.removeEventListener('change', onContainerChange);
         document.removeEventListener('keydown', onGlobalKeyDown);

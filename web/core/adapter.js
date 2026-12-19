@@ -280,6 +280,7 @@
     return {
       id: localId,
       remoteId: raw.id || slug,
+      deployDir: raw.deployDir || (existing && existing.deployDir) || '',
       slug: slug,
       name: raw.name || raw.id || slug,
       version: raw.version || (existing && existing.version) || '1.0.0',
@@ -614,50 +615,30 @@
       return liveFetch(server, '/api/mcps', { method: 'GET' }).then(function (res) {
         var rawInstances = Array.isArray(res.data && res.data.instances) ? res.data.instances : [];
         var currentMcps = st ? st.getState().mcps : [];
-        var synced = [];
-        var seenIds = {};
-        var structuralChange = false;
-        var prevSkip = Boolean(global.__mcpRelaySkipNextCloudAutoPush);
-
-        try {
-          if (silent) {
-            global.__mcpRelaySkipNextCloudAutoPush = true;
-          }
-          rawInstances.forEach(function (raw) {
-            var existing = currentMcps.find(function (m) {
-              return m.serverId === server.id && (m.remoteId === raw.id || m.slug === raw.slug || m.id === raw.id);
-            });
-            var normalized = normalizeLiveMcp(server, raw, existing);
-            seenIds[normalized.id] = true;
-            if (existing && st) {
-              st.updateMcp(existing.id, normalized);
-            } else if (st) {
-              structuralChange = true;
-              global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
-              st.addMcp(normalized);
-              if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
-            }
-            synced.push(normalized);
+        var synced = rawInstances.map(function (raw) {
+          var normSlug = sanitizeSlug(raw.slug || raw.name || raw.id);
+          var expectedLocalId = 'live-' + server.id + '-' + sanitizeSlug(raw.id || normSlug);
+          var existing = currentMcps.find(function (m) {
+            return m.serverId === server.id && (
+              m.id === expectedLocalId ||
+              (raw.id && m.remoteId === raw.id) ||
+              m.slug === normSlug ||
+              (raw.slug && m.slug === raw.slug) ||
+              (raw.id && m.id === raw.id)
+            );
           });
+          return normalizeLiveMcp(server, raw, existing);
+        });
 
-          if (st) {
-            currentMcps.forEach(function (m) {
-              if (m.serverId === server.id && !seenIds[m.id]) {
-                structuralChange = true;
-                global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
-                st.deleteMcp(m.id);
-                if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
-              }
-            });
-          }
-        } finally {
-          global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
+        var batchRes = { changed: false, structuralChange: false, instances: synced };
+        if (st && typeof st.syncServerMcpsBatch === 'function') {
+          batchRes = st.syncServerMcpsBatch(server.id, synced, { silent: silent });
         }
 
-        if (!silent || structuralChange) {
+        if (!silent || batchRes.structuralChange) {
           logConsole('INFO', server.name, 'sync', '已从远端 Agent 同步 ' + synced.length + ' 个 MCP 实例', 'logs');
         }
-        return { ok: true, instances: synced };
+        return { ok: true, instances: batchRes.instances || synced, changed: batchRes.changed };
       });
     },
 
@@ -766,10 +747,11 @@
       });
     },
 
-    fetchMcpLogs: function (serverInput, mcpId) {
+    fetchMcpLogs: function (serverInput, mcpId, opts) {
       var server = resolveServer(serverInput);
       var st = getStore();
       var mcp = findStoredMcp(mcpId);
+      var silent = Boolean(opts && opts.silent);
       if (!server && mcp && st) {
         server = st.getServerById(mcp.serverId);
       }
@@ -785,7 +767,15 @@
               source: 'bridge',
               message: 'Health probe OK · endpoint ' + mcp.endpointUrl + ' (P95 ' + (mcp.p95LatencyMs || 28) + 'ms)'
             };
-            st.appendMcpLog(mcp.id, hb);
+            if (st) {
+              var prevSkipMock = global.__mcpRelaySkipNextCloudAutoPush;
+              try {
+                if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
+                st.appendMcpLog(mcp.id, hb);
+              } finally {
+                global.__mcpRelaySkipNextCloudAutoPush = prevSkipMock;
+              }
+            }
             logs.push(hb);
           }
           return logs;
@@ -797,7 +787,13 @@
       return liveFetch(server, '/api/mcps/' + remoteId + '/logs?tail=200', { method: 'GET' }).then(function (res) {
         var logs = Array.isArray(res.data && res.data.logs) ? res.data.logs : [];
         if (st && mcp) {
-          st.updateMcp(mcp.id, { logs: logs });
+          var prevSkip = global.__mcpRelaySkipNextCloudAutoPush;
+          try {
+            if (silent) global.__mcpRelaySkipNextCloudAutoPush = true;
+            st.updateMcp(mcp.id, { logs: logs });
+          } finally {
+            global.__mcpRelaySkipNextCloudAutoPush = prevSkip;
+          }
         }
         return logs;
       });
@@ -1870,6 +1866,9 @@
 
     var selfHosted = isSelfHostServer(srv);
     var base = getServerGatewayBaseUrl(srv);
+    if (!base && !(selfHosted && isHttpOrigin())) {
+      return Promise.reject(new Error('服务器网关地址未配置完整'));
+    }
     var cleanPath = '/api/mcps/upload-archive?filename=' + encodeURIComponent(file.name || 'package.tar.gz');
     var url = (selfHosted && isHttpOrigin()) ? (global.location.origin + cleanPath) : (base + cleanPath);
 
@@ -1884,10 +1883,15 @@
       authToken = srv.token;
     }
 
+    var customHeaders = parseCustomHeaders(srv && srv.customHeaders);
+
     return new Promise(function (resolve, reject) {
       var xhr = new XMLHttpRequest();
       var startMs = Date.now();
       xhr.open('POST', url, true);
+      Object.keys(customHeaders).forEach(function (hk) {
+        try { xhr.setRequestHeader(hk, customHeaders[hk]); } catch (_) {}
+      });
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       if (authToken) {

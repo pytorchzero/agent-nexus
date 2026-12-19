@@ -21,12 +21,20 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const SEA_SENTINEL_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'tmp', '.cache']);
-const IGNORED_SERVER_FILES = new Set(['admin-auth.json', 'workbench-state.json', 'package-lock.json']);
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'tmp', '.cache', 'instances', 'uploads', 'magpie-sync']);
+const IGNORED_SERVER_FILES = new Set([
+  'admin-auth.json',
+  'workbench-state.json',
+  'package-lock.json',
+  'agent-config.json',
+  'registry.json',
+  'cron-jobs.json',
+  'server.env',
+]);
 
 const SERVER_EXTENSIONS = new Set(['.mjs', '.json', '.cjs', '.js']);
 const WEB_TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.webmanifest']);
-const WEB_BINARY_EXTENSIONS = new Set(['.ico', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.woff', '.woff2']);
+const WEB_BINARY_EXTENSIONS = new Set(['.ico', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.woff', '.woff2', '.ttf']);
 
 function toPosixRelPath(fullPath) {
   return path.relative(ROOT_DIR, fullPath).split(path.sep).join('/').replace(/\\/g, '/');
@@ -47,7 +55,7 @@ function collectDirectoryFiles(baseDir, filterFn, outList = []) {
     if (entry.name.startsWith('.DS_Store')) continue;
     const fullPath = path.join(baseDir, entry.name);
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name)) continue;
+      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
       collectDirectoryFiles(fullPath, filterFn, outList);
     } else if (entry.isFile()) {
       const encoding = filterFn(fullPath, entry.name);
@@ -383,11 +391,21 @@ function main() {
     timeout: 45000,
   }).trim();
 
+  const selfTestRaw = execFileSync(outExePath, ['--self-test'], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8',
+    timeout: 45000,
+  }).trim();
+  const selfTest = JSON.parse(selfTestRaw);
+  if (!selfTest || selfTest.ok !== true || selfTest.isSea !== true || !(selfTest.filesCount >= 22)) {
+    throw new Error(`SEA --self-test verification failed: ${selfTestRaw}`);
+  }
+
   console.log(`[7/7] Verified standalone binary execution!`);
   console.log(`      Output : release/${exeName}`);
   console.log(`      Size   : ${finalSizeMb} MB (${finalStat.size.toLocaleString()} bytes)`);
   console.log(`      SHA256 : ${exeSha256}`);
-  console.log(`      Check  : "${versionOutput}"`);
+  console.log(`      Check  : "${versionOutput}" (SEA assets=${selfTest.filesCount})`);
 }
 
 const isDirectExecution =

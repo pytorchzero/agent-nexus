@@ -17,6 +17,7 @@
   var activeRouteParams = {};
   var suppressHashChange = false;
   var healthPollTimer = null;
+  var lastConsoleBodySig = '';
 
   // Shell DOM references
   var els = {
@@ -451,7 +452,9 @@
   }
 
   function renderSparkline(values, color) {
-    var arr = Array.isArray(values) && values.length ? values.map(Number) : [0, 0, 0, 0];
+    var arr = Array.isArray(values) && values.length
+      ? values.map(function (v) { var n = Number(v); return isFinite(n) ? n : 0; })
+      : [0, 0, 0, 0];
     var strokeColor = color || 'var(--accent)';
     var w = 84;
     var h = 22;
@@ -462,7 +465,7 @@
     var points = arr.map(function (v, idx) {
       var x = arr.length === 1 ? w / 2 : (idx / (arr.length - 1)) * (w - pad * 2) + pad;
       var y = span === 0 ? h / 2 : h - pad - ((v - min) / span) * (h - pad * 2);
-      return x.toFixed(1) + ',' + y.toFixed(1);
+      return (isFinite(x) ? x : w / 2).toFixed(1) + ',' + (isFinite(y) ? y : h / 2).toFixed(1);
     });
     var lastPt = points[points.length - 1].split(',');
     return (
@@ -814,11 +817,7 @@
       toast('已清空当前控制台标签页', 'info', 1800);
     });
 
-    document.addEventListener('click', function (e) {
-      if (els.serverSwitcher && !els.serverSwitcher.contains(e.target)) {
-        closeServerMenu();
-      }
-    });
+    lastConsoleBodySig = '';
   }
 
   function closeServerMenu() {
@@ -843,15 +842,25 @@
     toast(next === 'light' ? '已切换至 Daylight 浅色模式' : '已切换至深色工作台模式', 'info', 1800);
   }
 
-  function lockWorkbench(reason) {
-    if (!global.MCPRelay.auth) return;
+  function cleanupOnWorkbenchLock() {
     if (typeof activeCleanup === 'function') {
       try { activeCleanup(); } catch (_) {}
       activeCleanup = null;
     }
+    if (healthPollTimer) {
+      global.clearInterval(healthPollTimer);
+      healthPollTimer = null;
+    }
     closeDrawer();
     closeModal();
     closePalette();
+    closeServerMenu();
+    booted = false;
+  }
+
+  function lockWorkbench(reason) {
+    cleanupOnWorkbenchLock();
+    if (!global.MCPRelay.auth) return;
     global.MCPRelay.auth.lock(reason);
   }
 
@@ -1009,60 +1018,71 @@
     }
 
     if (els.serverMenu) {
-      var mcpCountBySrv = {};
-      state.mcps.forEach(function (m) {
-        mcpCountBySrv[m.serverId] = (mcpCountBySrv[m.serverId] || 0) + 1;
-      });
-      var itemsHtml = state.servers.map(function (srv) {
-        var selected = activeSrv && srv.id === activeSrv.id;
-        var tone = serverStatusTone(srv.agentState);
-        var count = mcpCountBySrv[srv.id] || 0;
-        return (
-          '<button type="button" class="wb-server-option' + (selected ? ' is-active' : '') + '" data-select-srv="' + escapeHtml(srv.id) + '">' +
-            '<div class="wb-server-option-left">' +
-              '<span class="wb-dot wb-dot-' + tone + '"></span>' +
-              '<div style="min-width:0">' +
-                '<div class="wb-server-option-name">' +
-                  '<span>' + escapeHtml(srv.name) + '</span>' +
-                  '<span class="wb-badge wb-badge-neutral" style="font-size:9.5px;padding:1px 5px">' + escapeHtml(srv.env) + '</span>' +
+      var menuIsOpen = Boolean(els.serverSwitcher && els.serverSwitcher.classList.contains('is-open'));
+      var existingServerOptionIds = menuIsOpen
+        ? Array.prototype.map.call(els.serverMenu.querySelectorAll('[data-select-srv]'), function (b) {
+            return b.getAttribute('data-select-srv');
+          }).join('|')
+        : '';
+      var currentServerIds = state.servers.map(function (s) { return s.id; }).join('|');
+      var skipOpenMenuRebuild = menuIsOpen && existingServerOptionIds === currentServerIds && els.serverMenu.children.length > 0;
+
+      if (!skipOpenMenuRebuild) {
+        var mcpCountBySrv = {};
+        state.mcps.forEach(function (m) {
+          mcpCountBySrv[m.serverId] = (mcpCountBySrv[m.serverId] || 0) + 1;
+        });
+        var itemsHtml = state.servers.map(function (srv) {
+          var selected = activeSrv && srv.id === activeSrv.id;
+          var tone = serverStatusTone(srv.agentState);
+          var count = mcpCountBySrv[srv.id] || 0;
+          return (
+            '<button type="button" class="wb-server-option' + (selected ? ' is-active' : '') + '" data-select-srv="' + escapeHtml(srv.id) + '">' +
+              '<div class="wb-server-option-left">' +
+                '<span class="wb-dot wb-dot-' + tone + '"></span>' +
+                '<div style="min-width:0">' +
+                  '<div class="wb-server-option-name">' +
+                    '<span>' + escapeHtml(srv.name) + '</span>' +
+                    '<span class="wb-badge wb-badge-neutral" style="font-size:9.5px;padding:1px 5px">' + escapeHtml(srv.env) + '</span>' +
+                  '</div>' +
+                  '<div class="wb-server-option-meta wb-truncate">' + escapeHtml(srv.host + ':' + srv.gatewayPort) + '</div>' +
                 '</div>' +
-                '<div class="wb-server-option-meta wb-truncate">' + escapeHtml(srv.host + ':' + srv.gatewayPort) + '</div>' +
               '</div>' +
-            '</div>' +
-            '<div class="wb-server-option-right">' +
-              '<div>' + escapeHtml(serverStatusText(srv)) + '</div>' +
-              '<div class="wb-text-muted">' + count + ' MCP</div>' +
-            '</div>' +
-          '</button>'
-        );
-      }).join('');
+              '<div class="wb-server-option-right">' +
+                '<div>' + escapeHtml(serverStatusText(srv)) + '</div>' +
+                '<div class="wb-text-muted">' + count + ' MCP</div>' +
+              '</div>' +
+            '</button>'
+          );
+        }).join('');
 
-      els.serverMenu.innerHTML =
-        '<div class="wb-server-menu-header"><span>目标服务器节点</span><span>' + state.servers.length + ' 台</span></div>' +
-        '<div class="wb-server-menu-list">' + (itemsHtml || '<div class="wb-hint" style="padding:10px">暂无服务器节点</div>') + '</div>' +
-        '<div class="wb-server-menu-footer">' +
-          '<button type="button" class="wb-server-menu-action" data-goto-servers>' +
-            '<span class="material-symbols-outlined" style="font-size:15px">add_circle</span>' +
-            '<span>管理服务器节点与初始化</span>' +
-          '</button>' +
-        '</div>';
+        els.serverMenu.innerHTML =
+          '<div class="wb-server-menu-header"><span>目标服务器节点</span><span>' + state.servers.length + ' 台</span></div>' +
+          '<div class="wb-server-menu-list">' + (itemsHtml || '<div class="wb-hint" style="padding:10px">暂无服务器节点</div>') + '</div>' +
+          '<div class="wb-server-menu-footer">' +
+            '<button type="button" class="wb-server-menu-action" data-goto-servers>' +
+              '<span class="material-symbols-outlined" style="font-size:15px">add_circle</span>' +
+              '<span>管理服务器节点与初始化</span>' +
+            '</button>' +
+          '</div>';
 
-      els.serverMenu.querySelectorAll('[data-select-srv]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var id = btn.getAttribute('data-select-srv');
-          st.setActiveServer(id);
-          var picked = st.getServerById(id);
-          closeServerMenu();
-          if (picked) toast('已切换活跃节点: ' + picked.name, 'info', 1800);
+        els.serverMenu.querySelectorAll('[data-select-srv]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-select-srv');
+            st.setActiveServer(id);
+            var picked = st.getServerById(id);
+            closeServerMenu();
+            if (picked) toast('已切换活跃节点: ' + picked.name, 'info', 1800);
+          });
         });
-      });
 
-      var gotoBtn = els.serverMenu.querySelector('[data-goto-servers]');
-      if (gotoBtn) {
-        gotoBtn.addEventListener('click', function () {
-          closeServerMenu();
-          navigate('servers');
-        });
+        var gotoBtn = els.serverMenu.querySelector('[data-goto-servers]');
+        if (gotoBtn) {
+          gotoBtn.addEventListener('click', function () {
+            closeServerMenu();
+            navigate('servers');
+          });
+        }
       }
     }
 
@@ -1226,8 +1246,26 @@
 
     if (con.collapsed) return;
 
+    var hasConsoleSelection = false;
+    if (global.getSelection && els.consoleBody) {
+      var sel = global.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount) {
+        hasConsoleSelection = Boolean(
+          (sel.anchorNode && els.consoleBody.contains(sel.anchorNode)) ||
+          (sel.focusNode && els.consoleBody.contains(sel.focusNode))
+        );
+      }
+    }
+
     if (activeTab === 'transfers') {
       var transfers = con.transfers || [];
+      var txSig = 'transfers:' + transfers.map(function (tx) {
+        return [tx.id, tx.progress, tx.status, tx.speed].join(':');
+      }).join('|');
+      if (txSig === lastConsoleBodySig && els.consoleBody.children.length > 0) return;
+      if (hasConsoleSelection && els.consoleBody.children.length > 0) return;
+      lastConsoleBodySig = txSig;
+      var prevTxScroll = els.consoleBody.scrollTop;
       if (!transfers.length) {
         els.consoleBody.innerHTML = '<div class="wb-text-muted" style="padding:18px 0;text-align:center">暂无文件传输记录</div>';
       } else {
@@ -1248,14 +1286,25 @@
             '</div>'
           );
         }).join('');
+        els.consoleBody.scrollTop = prevTxScroll;
       }
       return;
     }
 
     var rows = activeTab === 'diagnostics' ? (con.diagnostics || []) : (con.logs || []);
+    var lastRow = rows.length ? rows[rows.length - 1] : null;
+    var firstRow = rows.length ? rows[0] : null;
+    var logSig = activeTab + ':' + rows.length + ':' + ((firstRow && firstRow.id) || '') + ':' + ((lastRow && (lastRow.id || lastRow.ts + lastRow.message)) || '');
+    if (logSig === lastConsoleBodySig && els.consoleBody.children.length > 0) return;
+    if (hasConsoleSelection && els.consoleBody.children.length > 0) return;
+    lastConsoleBodySig = logSig;
+
     if (!rows.length) {
       els.consoleBody.innerHTML = '<div class="wb-text-muted" style="padding:18px 0;text-align:center">暂无控制台输出</div>';
     } else {
+      var hadExistingLines = els.consoleBody.querySelectorAll('.wb-console-line').length > 0;
+      var prevScrollTop = els.consoleBody.scrollTop;
+      var wasAtBottom = !hadExistingLines || (els.consoleBody.scrollHeight - els.consoleBody.scrollTop - els.consoleBody.clientHeight <= 28);
       els.consoleBody.innerHTML = rows.map(function (entry) {
         var lvl = String(entry.level || 'INFO').toUpperCase();
         var lvlClass = lvl === 'ERROR'
@@ -1271,7 +1320,7 @@
           '</div>'
         );
       }).join('');
-      els.consoleBody.scrollTop = els.consoleBody.scrollHeight;
+      els.consoleBody.scrollTop = wasAtBottom ? els.consoleBody.scrollHeight : prevScrollTop;
     }
   }
 
@@ -1575,6 +1624,12 @@
       }
     });
 
+    document.addEventListener('click', function (e) {
+      if (els.serverSwitcher && !els.serverSwitcher.contains(e.target)) {
+        closeServerMenu();
+      }
+    });
+
     document.addEventListener('keydown', function (e) {
       if (global.MCPRelay.auth && !global.MCPRelay.auth.isAuthenticated()) {
         return;
@@ -1641,6 +1696,8 @@
     if (settings.connectionMode !== 'live' || intervalSec <= 0) return;
 
     healthPollTimer = global.setInterval(function () {
+      if (global.document && global.document.visibilityState === 'hidden') return;
+      if (global.MCPRelay.auth && typeof global.MCPRelay.auth.isAuthenticated === 'function' && !global.MCPRelay.auth.isAuthenticated()) return;
       var state = st.getState();
       if (state.settings.connectionMode !== 'live') return;
       var activeSrv = st.getActiveServer();
@@ -1740,6 +1797,9 @@
     }
 
     var authApi = global.MCPRelay.auth;
+    if (authApi && typeof authApi.onLock === 'function') {
+      authApi.onLock(cleanupOnWorkbenchLock);
+    }
     if (authApi && typeof authApi.requireUnlock === 'function') {
       authApi.requireUnlock(function () {
         hydrateAndMountShell();

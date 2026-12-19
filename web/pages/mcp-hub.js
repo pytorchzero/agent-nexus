@@ -327,10 +327,14 @@
     autoRefresh: true,
     autoRefreshSec: 5,
     autoRefreshTimer: null,
+    sshPollTimer: null,
+    isPointerDown: false,
+    pendingSilentRefresh: false,
     lastAutoSyncAt: '',
     busyMcps: {},
     activeDrawer: null,
     lastServerSelectSig: '',
+    lastServersSig: '',
     lastActiveServerId: '',
     mountedContainer: null,
     mountedCtx: null
@@ -394,6 +398,7 @@
       '.mh-seg-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-family: var(--font-body); font-size: 12.5px; font-weight: 500; padding: 6px 12px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: background 150ms ease, color 150ms ease, border-color 150ms ease; white-space: nowrap; }',
       '.mh-seg-btn:hover { color: var(--text-primary); }',
       '.mh-seg-btn.is-active { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--border-default); }',
+      'html[data-theme="light"] .mh-ws-tab.is-active, html[data-theme="light"] .mh-seg-btn.is-active { background: var(--bg-card); box-shadow: 0 1px 2px rgba(15,23,42,0.06); }',
 
       /* Dropzone */
       '.mh-dropzone { border: 1px dashed var(--border-strong); background: var(--bg-inset); border-radius: 10px; padding: 22px 20px; transition: border-color 150ms ease, background 150ms ease; }',
@@ -713,25 +718,71 @@
   }
 
   function renderSparklineSvg(ctx, values, color) {
-    var pts = Array.isArray(values) && values.length >= 2 ? values : [12, 16, 14, 18, 15, 19, 17, 20];
+    var cleaned = Array.isArray(values)
+      ? values.map(function (v) { var n = Number(v); return isFinite(n) ? n : 0; })
+      : [];
+    var pts = cleaned.length >= 2
+      ? cleaned
+      : (cleaned.length === 1 ? [cleaned[0], cleaned[0]] : [12, 16, 14, 18, 15, 19, 17, 20]);
     if (ctx && ctx.ui && typeof ctx.ui.renderSparkline === 'function') {
       return ctx.ui.renderSparkline(pts, color || 'var(--accent)');
     }
     var min = Math.min.apply(null, pts);
     var max = Math.max.apply(null, pts);
-    var span = max - min || 1;
+    var span = (max - min) || 1;
     var w = 82;
     var h = 22;
     var coords = pts.map(function (v, idx) {
       var x = (idx / (pts.length - 1)) * (w - 4) + 2;
       var y = h - 3 - ((v - min) / span) * (h - 6);
-      return x.toFixed(1) + ',' + y.toFixed(1);
+      return (isFinite(x) ? x : 2).toFixed(1) + ',' + (isFinite(y) ? y : h / 2).toFixed(1);
     });
     return (
       '<svg class="mh-spark-svg" viewBox="0 0 ' + w + ' ' + h + '" fill="none" aria-hidden="true">' +
       '<polyline points="' + coords.join(' ') + '" stroke="' + esc(color || 'var(--accent)') + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />' +
       '</svg>'
     );
+  }
+
+  function hasSelectionInside(el) {
+    if (!el || typeof window.getSelection !== 'function') return false;
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    var anchor = sel.anchorNode;
+    var focus = sel.focusNode;
+    return Boolean((anchor && el.contains(anchor)) || (focus && el.contains(focus)));
+  }
+
+  function canBackgroundRefreshMatrix(container) {
+    if (!container) return false;
+    if (pageState.isPointerDown) {
+      pageState.pendingSilentRefresh = true;
+      return false;
+    }
+    var slot = container.querySelector('[data-slot="runtime-matrix"]');
+    if (slot && hasSelectionInside(slot)) return false;
+    return true;
+  }
+
+  function canBackgroundRefreshDrawer(ds) {
+    if (!ds || !ds.bodyEl || !document.body.contains(ds.bodyEl)) return false;
+    if (pageState.isPointerDown) {
+      pageState.pendingSilentRefresh = true;
+      return false;
+    }
+    if (hasSelectionInside(ds.bodyEl)) return false;
+    var act = document.activeElement;
+    if (act && ds.bodyEl.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName)) {
+      return false;
+    }
+    return true;
+  }
+
+  function computeServersSig(state) {
+    var list = (state && Array.isArray(state.servers)) ? state.servers : [];
+    return list.map(function (s) {
+      return [s.id, s.name, s.agentState, s.host, s.gatewayPort, s.gatewayProtocol, s.latencyMs].join(':');
+    }).join('|');
   }
 
   function slugify(text) {
@@ -1343,11 +1394,21 @@
               if (!jobRes || !jobRes.ok || !jobRes.jobId) {
                 throw new Error((jobRes && jobRes.error) || '启动 SSH 通道传输失败');
               }
+              if (pageState.sshPollTimer) {
+                window.clearTimeout(pageState.sshPollTimer);
+                pageState.sshPollTimer = null;
+              }
               return new Promise(function (resolve, reject) {
                 function poll() {
+                  pageState.sshPollTimer = null;
+                  if (!pageState.mountedContainer) {
+                    reject(new Error('页面已卸载，已停止轮询'));
+                    return;
+                  }
                   fetch(bridgeBase + '/api/ssh/upload-package/' + encodeURIComponent(jobRes.jobId))
                     .then(function (r) { return r.json(); })
                     .then(function (st) {
+                      if (!pageState.mountedContainer) return;
                       if (!st || !st.ok) {
                         reject(new Error((st && st.error) || '查询 SSH 传输进度失败'));
                         return;
@@ -1358,19 +1419,21 @@
                       draft.sshUploadText =
                         'SSH 加密通道直传 ' + st.fileName + ': ' + sentMb + ' / ' + totMb + ' MB' +
                         (st.speedMbps ? ' · ' + st.speedMbps + ' MB/s' : '');
-                      renderUploadSourceBody(container);
+                      if (pageState.mountedContainer) {
+                        renderUploadSourceBody(pageState.mountedContainer);
+                      }
 
                       if (st.status === 'done') {
                         resolve(st);
                       } else if (st.status === 'failed') {
                         reject(new Error(st.error || 'SSH 通道传输失败'));
                       } else {
-                        setTimeout(poll, 1000);
+                        pageState.sshPollTimer = window.setTimeout(poll, 1000);
                       }
                     })
                     .catch(reject);
                 }
-                setTimeout(poll, 800);
+                pageState.sshPollTimer = window.setTimeout(poll, 800);
               });
             });
         })
@@ -2470,6 +2533,8 @@
     var statusText = '<span class="mh-mcp-proto">就绪待命</span>';
     if (pipe.status === 'running') {
       statusText = '<span class="mh-pill is-cyan"><span class="material-symbols-outlined mh-spin" style="font-size:12px;">progress_activity</span><span>部署执行中</span></span>';
+    } else if (pipe.status === 'success' && pipe.errorMessage) {
+      statusText = '<span class="mh-pill is-amber">部分节点失败 · ' + esc(formatMs(pipe.lastTotalMs)) + '</span>';
     } else if (pipe.status === 'success') {
       statusText = '<span class="mh-pill is-emerald">部署成功 · ' + esc(formatMs(pipe.lastTotalMs)) + '</span>';
     } else if (pipe.status === 'error') {
@@ -2539,7 +2604,7 @@
       '  ' + statusText +
       '</div>' +
       batchHtml +
-      (pipe.status === 'error' && pipe.errorMessage
+      (pipe.errorMessage && pipe.status !== 'running'
         ? '<div class="mh-banner is-rose" style="padding:9px 12px;font-size:12px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">' +
           '  <span style="flex:1;min-width:0;word-break:break-word;">' + esc(pipe.errorMessage) + '</span>' +
           '  <button type="button" class="mh-btn mh-btn-sm" data-action="goto-ai-doctor" style="flex-shrink:0;padding:4px 9px;font-size:11.5px;background:var(--bg-card);color:var(--rose);border-color:var(--rose-border);">' +
@@ -2733,7 +2798,13 @@
     var showSparks = state.settings.showSparklines !== false;
 
     if (pageState.filters.viewMode === 'table') {
+      var prevTableWrap = slot.querySelector('.mh-table-wrap');
+      var prevScrollLeft = prevTableWrap ? prevTableWrap.scrollLeft : 0;
       slot.innerHTML = renderTableView(filtered, state, ctx, showSparks);
+      if (prevScrollLeft > 0) {
+        var nextTableWrap = slot.querySelector('.mh-table-wrap');
+        if (nextTableWrap) nextTableWrap.scrollLeft = prevScrollLeft;
+      }
     } else {
       slot.innerHTML = renderCardsView(filtered, state, ctx);
     }
@@ -2817,7 +2888,7 @@
           (mcp.lastToolName && mcp.lastCallAt
             ? '  <div class="mh-mono" style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:var(--bg-inset);">' +
               '    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="最近调用工具: ' + esc(mcp.lastToolName) + '">⚡ 最近: <strong style="color:var(--text-secondary);font-weight:600;">' + esc(mcp.lastToolName) + '</strong>' + (mcp.lastCallLatencyMs ? ' (' + Math.round(mcp.lastCallLatencyMs) + 'ms)' : '') + '</span>' +
-              '    <span style="flex-shrink:0;">' + esc(formatRelative(ctx, mcp.lastCallAt)) + '</span>' +
+              '    <span style="flex-shrink:0;">' + esc(formatRelativeTime(ctx, mcp.lastCallAt)) + '</span>' +
               '  </div>'
             : '') +
           '  <div class="mh-card-foot">' +
@@ -3162,6 +3233,7 @@
 
     var syncedTotal = 0;
     var failedNodes = [];
+    var anyChanged = false;
 
     Promise.all(
       targets.map(function (srv) {
@@ -3169,6 +3241,7 @@
           .syncServerMcps(srv, { silent: !!silent })
           .then(function (res) {
             if (res && res.ok && Array.isArray(res.instances)) {
+              if (res.changed) anyChanged = true;
               if (!silent) {
                 res.instances.forEach(function (inst) {
                   upsertInstanceInStore(ctx, srv, inst);
@@ -3188,9 +3261,15 @@
       pageState.lastAutoSyncAt = new Date().toISOString();
       var latest = getStateSafe(ctx);
       if (pageState.mountedContainer) {
-        renderWorkspaceStatus(pageState.mountedContainer, latest);
-        renderKpiSlot(pageState.mountedContainer, latest);
-        renderRuntimeMatrix(pageState.mountedContainer, latest, ctx);
+        if (!silent) {
+          renderWorkspaceStatus(pageState.mountedContainer, latest);
+          renderKpiSlot(pageState.mountedContainer, latest);
+          renderRuntimeMatrix(pageState.mountedContainer, latest, ctx);
+        } else if (anyChanged && canBackgroundRefreshMatrix(pageState.mountedContainer)) {
+          renderWorkspaceStatus(pageState.mountedContainer, latest);
+          renderKpiSlot(pageState.mountedContainer, latest);
+          renderRuntimeMatrix(pageState.mountedContainer, latest, ctx);
+        }
       }
       if (silent && pageState.activeDrawer && pageState.activeDrawer.tab === 'logs' && !pageState.activeDrawer.loadingLogs) {
         loadDrawerLogs(ctx, true);
@@ -3308,6 +3387,14 @@
     if (!mcp) return;
     var draft = ensureDraft(state);
 
+    draft.files = [];
+    draft.archiveFile = null;
+    draft.remoteArchivePath = '';
+    draft.archiveBase64 = '';
+    draft.archiveName = '';
+    draft.archiveSize = 0;
+    draft.skippedCount = 0;
+
     draft.name = mcp.name || '';
     draft.slug = mcp.slug || slugify(mcp.name);
     draft.slugTouched = true;
@@ -3385,6 +3472,19 @@
     return out;
   }
 
+  function resolveEffectiveServerToken(srv) {
+    if (!srv) return '';
+    var isSelf = Boolean(srv.isSelfHost === true || srv.id === 'srv-self-host');
+    if (isSelf) {
+      return String(
+        (window.MCPRelay && window.MCPRelay.gatewayInfo && window.MCPRelay.gatewayInfo.gatewayToken) ||
+        srv.token ||
+        ''
+      );
+    }
+    return String(srv.token || '');
+  }
+
   function fallbackGenerateClientConfig(adapter, server, mcp, clientType) {
     if (adapter && typeof adapter.generateClientConfig === 'function') {
       try {
@@ -3393,7 +3493,7 @@
       } catch (_) {}
     }
     var url = mcp.endpointUrl || getExposedUrlPreview(adapter, server, mcp);
-    var token = (server && server.token) || '<YOUR_SERVER_TOKEN>';
+    var token = resolveEffectiveServerToken(server) || '<YOUR_SERVER_TOKEN>';
     var key = mcp.slug || mcp.name;
     var entry =
       clientType === 'antigravity'
@@ -3476,7 +3576,7 @@
       ds.loadingLogs = true;
     }
     ctx.adapter
-      .fetchMcpLogs(srv, mcp.id)
+      .fetchMcpLogs(srv, mcp.id, { silent: !!silent })
       .then(function (res) {
         ds.loadingLogs = false;
         var remoteLogs = Array.isArray(res) ? res : (res && Array.isArray(res.logs) ? res.logs : []);
@@ -3493,7 +3593,7 @@
         });
         var changed = merged.length !== ds.logs.length;
         ds.logs = merged;
-        if (!silent || changed) {
+        if (!silent || (changed && canBackgroundRefreshDrawer(ds))) {
           renderDrawerTabBody(ctx);
         }
       })
@@ -3785,8 +3885,9 @@
   function renderDrawerConfig(slot, mcp, srv, ctx, ds) {
     var rawConfig = fallbackGenerateClientConfig(ctx.adapter, srv, mcp, ds.clientType);
     var displayConfig = rawConfig;
-    if (ds.maskConfigToken && srv && srv.token) {
-      displayConfig = rawConfig.split(srv.token).join('mcpr_••••••••••••');
+    var effectiveToken = resolveEffectiveServerToken(srv);
+    if (ds.maskConfigToken && effectiveToken) {
+      displayConfig = rawConfig.split(effectiveToken).join('mcpr_••••••••••••');
     }
     var activeMeta = CLIENT_CONFIG_META.filter(function (c) { return c.id === ds.clientType; })[0] || CLIENT_CONFIG_META[0];
 
@@ -3814,8 +3915,8 @@
       '  <pre class="mh-code-slot" style="max-height:360px;">' + esc(displayConfig) + '</pre>' +
       '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-secondary);">' +
       '    <span>提示：点击“一键复制配置”会复制包含完整 Bearer Token 的可直接粘贴 JSON。</span>' +
-      (srv && srv.token
-        ? '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-copy-text="' + esc(srv.token) + '">仅复制 Bearer Token</button>'
+      (effectiveToken
+        ? '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-copy-text="' + esc(effectiveToken) + '">仅复制 Bearer Token</button>'
         : '') +
       '  </div>' +
       '</div>';
@@ -4158,7 +4259,7 @@
       var upTab = e.target.closest('[data-upload-tab]');
       if (upTab) {
         draft.activeTab = upTab.getAttribute('data-upload-tab');
-        if (draft.activeTab === 'files') draft.sourceType = draft.archiveBase64 ? 'archive' : 'files';
+        if (draft.activeTab === 'files') draft.sourceType = (draft.archiveFile || draft.remoteArchivePath || draft.archiveBase64) ? 'archive' : 'files';
         else if (draft.activeTab === 'mcp-json') draft.sourceType = 'mcp-json';
         else draft.sourceType = 'package';
         renderUploadTabs(container);
@@ -4683,10 +4784,13 @@
       pageState.mountedContainer = container;
       pageState.mountedCtx = ctx;
       pageState.lastServerSelectSig = '';
+      pageState.isPointerDown = false;
+      pageState.pendingSilentRefresh = false;
 
       var state = getStateSafe(ctx);
       var routeParams = (ctx && ctx.routeParams) || {};
       pageState.lastActiveServerId = state.activeServerId || '';
+      pageState.lastServersSig = computeServersSig(state);
       pageState.workspaceTab = routeParams.focusUpload ? 'deploy' : 'runtime';
       ensureDraft(state, routeParams);
 
@@ -4699,6 +4803,33 @@
       renderRuntimeMatrix(container, state, ctx);
 
       var detachEvents = bindMainEvents(container, ctx);
+
+      function onPointerDown() {
+        pageState.isPointerDown = true;
+      }
+      function onPointerUp() {
+        if (!pageState.isPointerDown) return;
+        pageState.isPointerDown = false;
+        if (pageState.pendingSilentRefresh) {
+          pageState.pendingSilentRefresh = false;
+          window.setTimeout(function () {
+            if (!pageState.mountedContainer || pageState.isPointerDown) return;
+            var latestState = getStateSafe(ctx);
+            if (canBackgroundRefreshMatrix(pageState.mountedContainer)) {
+              renderRuntimeMatrix(pageState.mountedContainer, latestState, ctx);
+            }
+            if (pageState.activeDrawer && canBackgroundRefreshDrawer(pageState.activeDrawer)) {
+              if (pageState.activeDrawer.tab === 'overview' || pageState.activeDrawer.tab === 'logs') {
+                renderDrawerTabBody(ctx);
+              }
+            }
+          }, 0);
+        }
+      }
+      document.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('pointerup', onPointerUp, true);
+      window.addEventListener('pointercancel', onPointerUp, true);
+      window.addEventListener('blur', onPointerUp);
 
       // Immediate silent telemetry sync on mount + 5s auto-refresh polling when tab is visible
       if (state.settings && state.settings.connectionMode === 'live') {
@@ -4736,11 +4867,24 @@
 
       return function cleanup() {
         detachEvents();
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        window.removeEventListener('pointerup', onPointerUp, true);
+        window.removeEventListener('pointercancel', onPointerUp, true);
+        window.removeEventListener('blur', onPointerUp);
         document.removeEventListener('visibilitychange', onVisibilityChange);
         if (pageState.autoRefreshTimer) {
           window.clearInterval(pageState.autoRefreshTimer);
           pageState.autoRefreshTimer = null;
         }
+        if (pageState.sshPollTimer) {
+          window.clearTimeout(pageState.sshPollTimer);
+          pageState.sshPollTimer = null;
+        }
+        if (pageState.draft && pageState.draft.sshUploading) {
+          pageState.draft.sshUploading = false;
+        }
+        pageState.isPointerDown = false;
+        pageState.pendingSilentRefresh = false;
         if (pageState.mountedContainer === container) {
           pageState.mountedContainer = null;
           pageState.mountedCtx = null;
@@ -4760,20 +4904,32 @@
         }
       }
 
+      var nextServersSig = computeServersSig(state);
+      var serversChanged = nextServersSig !== pageState.lastServersSig;
+      pageState.lastServersSig = nextServersSig;
+
       // Incrementally refresh reactive slots ONLY (never recreating active form inputs!)
       renderWorkspaceStatus(container, state);
       renderKpiSlot(container, state);
-      renderUploadServers(container, state);
-      renderGatewayPreview(container, state, ctx);
-      renderPreflightAndCta(container, state);
-      renderPipelineSlot(container, state);
-      renderRuntimeMatrix(container, state, ctx);
 
-      // Keep slide-over drawer live if open (only refresh overview or logs when not editing inspector textarea)
+      if (pageState.workspaceTab === 'deploy' || serversChanged) {
+        renderUploadServers(container, state);
+        renderGatewayPreview(container, state, ctx);
+        renderPreflightAndCta(container, state);
+        renderPipelineSlot(container, state);
+      }
+
+      if (canBackgroundRefreshMatrix(container)) {
+        renderRuntimeMatrix(container, state, ctx);
+      }
+
+      // Keep slide-over drawer live if open (guarded against active pointer-down, text selection, or input focus)
       if (pageState.activeDrawer && pageState.activeDrawer.bodyEl && document.body.contains(pageState.activeDrawer.bodyEl)) {
         var ds = pageState.activeDrawer;
         if (ds.tab === 'overview') {
-          renderDrawerTabBody(ctx);
+          if (canBackgroundRefreshDrawer(ds)) {
+            renderDrawerTabBody(ctx);
+          }
         } else if (ds.tab === 'logs') {
           var liveMcp = findMcp(state, ds.mcpId);
           if (liveMcp && Array.isArray(liveMcp.logs)) {
@@ -4788,7 +4944,9 @@
             });
             if (merged.length !== ds.logs.length) {
               ds.logs = merged;
-              renderDrawerTabBody(ctx);
+              if (canBackgroundRefreshDrawer(ds)) {
+                renderDrawerTabBody(ctx);
+              }
             }
           }
         }

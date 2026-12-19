@@ -155,16 +155,42 @@ function recordAudit({ type, actor, target, status = 'ok', latencyMs = 0, detail
   return ev;
 }
 
+function isLoopbackSocketAddress(addr) {
+  if (!addr || typeof addr !== 'string') return false;
+  const clean = addr.trim().toLowerCase();
+  return (
+    clean === '127.0.0.1' ||
+    clean === '::1' ||
+    clean === '::ffff:127.0.0.1' ||
+    clean.startsWith('127.')
+  );
+}
+
 function getClientIp(req) {
-  const xf = req?.headers?.['x-forwarded-for'];
-  if (typeof xf === 'string' && xf.trim()) {
-    return xf.split(',')[0].trim();
+  const remoteAddr = req?.socket?.remoteAddress || '';
+  if (isLoopbackSocketAddress(remoteAddr)) {
+    const xf = req?.headers?.['x-forwarded-for'];
+    if (typeof xf === 'string' && xf.trim()) {
+      return xf.split(',')[0].trim();
+    }
+    const xr = req?.headers?.['x-real-ip'];
+    if (typeof xr === 'string' && xr.trim()) {
+      return xr.trim();
+    }
   }
-  return req?.socket?.remoteAddress || 'unknown';
+  return remoteAddr || 'unknown';
 }
 
 function getRequestActor(req, urlObj = null) {
-  const token = extractRequestToken(req, urlObj, true);
+  let effectiveUrl = urlObj;
+  if (!effectiveUrl && req?.url) {
+    try {
+      effectiveUrl = new URL(req.url, 'http://127.0.0.1');
+    } catch {
+      effectiveUrl = null;
+    }
+  }
+  const token = extractRequestToken(req, effectiveUrl, true);
   const sess = verifySessionToken(token);
   if (sess && sess.u) return `session:${sess.u}`;
   const ip = getClientIp(req);
@@ -345,37 +371,77 @@ async function tryServeStaticWorkbench(req, res, pathname) {
   if (!config.webDir) return false;
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
 
-  const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  if (!relPath || relPath.includes('\0') || relPath.split(/[\\/]/).some((seg) => seg.startsWith('.'))) {
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathname || '/');
+  } catch {
     return false;
   }
 
-  const normalized = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const candidate = path.resolve(config.webDir, normalized);
+  const relPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+  if (!relPath || relPath.includes('\0')) {
+    return false;
+  }
+
+  const segments = relPath.split(/[\\/]/).filter(Boolean);
+  if (
+    segments.length === 0 ||
+    segments.some((seg) => seg === '..' || seg === '.' || seg.startsWith('.'))
+  ) {
+    return false;
+  }
+
+  const candidate = path.resolve(config.webDir, ...segments);
   if (!isPathInside(candidate, config.webDir)) {
     return false;
   }
 
+  let realCandidate;
+  let realWebDir;
   let stat;
   try {
-    stat = await fsp.stat(candidate);
+    [realCandidate, realWebDir] = await Promise.all([
+      fsp.realpath(candidate),
+      fsp.realpath(config.webDir),
+    ]);
+    if (!isPathInside(realCandidate, realWebDir)) {
+      return false;
+    }
+    stat = await fsp.stat(realCandidate);
   } catch {
     return false;
   }
   if (!stat.isFile()) return false;
 
-  const ext = path.extname(candidate).toLowerCase();
+  const ext = path.extname(realCandidate).toLowerCase();
   const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  const isCodeOrHtml =
+    ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css' || ext === '.json';
+  const cacheControl = isCodeOrHtml ? 'no-cache' : 'public, max-age=3600';
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end();
+    return true;
+  }
+
   res.writeHead(200, {
     'Content-Type': mime,
     'Content-Length': stat.size,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    ETag: etag,
+    'Cache-Control': cacheControl,
+    'X-Content-Type-Options': 'nosniff',
   });
   if (req.method === 'HEAD') {
     res.end();
     return true;
   }
-  const stream = fs.createReadStream(candidate);
+  const stream = fs.createReadStream(realCandidate);
   stream.on('error', () => {
     if (!res.writableEnded) res.end();
   });
@@ -626,8 +692,23 @@ async function createAdminAuthRecord(username, password) {
   };
 }
 
-function readAdminAuthRecordSync() {
+let cachedAdminAuthState = {
+  record: null,
+  mtimeMs: -1,
+  checkedAt: 0,
+};
+
+function readAdminAuthRecordSync(forceReload = false) {
+  const now = Date.now();
+  if (!forceReload && now - cachedAdminAuthState.checkedAt < 1000) {
+    return cachedAdminAuthState.record;
+  }
   try {
+    const st = fs.statSync(ADMIN_AUTH_FILE);
+    if (!forceReload && st.mtimeMs === cachedAdminAuthState.mtimeMs && cachedAdminAuthState.record) {
+      cachedAdminAuthState.checkedAt = now;
+      return cachedAdminAuthState.record;
+    }
     const raw = fs.readFileSync(ADMIN_AUTH_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     if (
@@ -640,22 +721,26 @@ function readAdminAuthRecordSync() {
       /^[0-9a-fA-F]{8,}$/.test(parsed.saltHex) &&
       parsed.saltHex.length % 2 === 0
     ) {
-      return {
+      const record = {
         username: String(parsed.username || config.authUser || 'admin').trim() || 'admin',
         saltHex: parsed.saltHex.toLowerCase(),
         iterations: Number(parsed.iterations) || PBKDF2_ITERATIONS,
         hashHex: parsed.hashHex.toLowerCase(),
         updatedAt: parsed.updatedAt || null,
       };
+      cachedAdminAuthState = { record, mtimeMs: st.mtimeMs, checkedAt: now };
+      return record;
     }
   } catch {
     // admin-auth.json does not exist yet
   }
+  cachedAdminAuthState = { record: null, mtimeMs: -1, checkedAt: now };
   return null;
 }
 
 async function saveAdminAuthRecord(record) {
   await writeSecureJsonAtomic(ADMIN_AUTH_FILE, record);
+  readAdminAuthRecordSync(true);
 }
 
 function hasAdminConfigured() {
@@ -702,12 +787,44 @@ async function verifyAdminCredentials(username, password) {
 const loginRateBuckets = new Map();
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
+function pruneLoginRateBuckets(now = Date.now()) {
+  if (loginRateBuckets.size <= 64) return;
+  for (const [key, b] of loginRateBuckets.entries()) {
+    if (!b || now > b.resetAt) {
+      loginRateBuckets.delete(key);
+    }
+  }
+  if (loginRateBuckets.size > 4096) {
+    let excess = loginRateBuckets.size - 4096;
+    for (const key of loginRateBuckets.keys()) {
+      loginRateBuckets.delete(key);
+      if (--excess <= 0) break;
+    }
+  }
+}
+
+function getSessionHmacKey() {
+  const rec = readAdminAuthRecordSync();
+  let hashSlice = 'uninitialized';
+  if (rec && typeof rec.hashHex === 'string' && rec.hashHex.length >= 16) {
+    hashSlice = rec.hashHex.slice(0, 16).toLowerCase();
+  } else if (config.authPassHash) {
+    const parsed = parsePbkdf2HashSpec(config.authPassHash);
+    if (parsed && parsed.hashHex) {
+      hashSlice = parsed.hashHex.slice(0, 16).toLowerCase();
+    }
+  } else if (config.authPass) {
+    hashSlice = sha256Buffer(config.authPass).toString('hex').slice(0, 16);
+  }
+  return `${config.token}:${hashSlice}`;
+}
+
 function signSessionToken(username, expMs = Date.now() + SESSION_TTL_MS) {
   const payload = Buffer.from(
     JSON.stringify({ u: username, exp: expMs, n: crypto.randomBytes(6).toString('hex') }),
     'utf8'
   ).toString('base64url');
-  const sig = crypto.createHmac('sha256', config.token).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', getSessionHmacKey()).update(payload).digest('base64url');
   return `mcpr_sess_${payload}.${sig}`;
 }
 
@@ -720,7 +837,7 @@ function verifySessionToken(rawToken) {
   if (dot <= 0) return null;
   const payload = rest.slice(0, dot);
   const sig = rest.slice(dot + 1);
-  const expected = crypto.createHmac('sha256', config.token).update(payload).digest('base64url');
+  const expected = crypto.createHmac('sha256', getSessionHmacKey()).update(payload).digest('base64url');
   if (!timingSafeTokenEquals(sig, expected)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
@@ -809,6 +926,7 @@ async function handleAuthSetup(req, res, corsHeaders) {
 async function handleAuthLogin(req, res, corsHeaders) {
   const ip = getClientIp(req);
   const now = Date.now();
+  pruneLoginRateBuckets(now);
   let bucket = loginRateBuckets.get(ip);
   if (!bucket || now > bucket.resetAt) {
     bucket = { count: 0, resetAt: now + 5 * 60 * 1000 };
@@ -990,14 +1108,9 @@ async function handlePutWorkbenchState(req, res, corsHeaders) {
 const DEFAULT_SKILL_DIR = '~/.claude/skills';
 const SKILL_IGNORE_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store']);
 
-function resolveSkillTargetDir(dirSpec) {
+async function resolveSkillTargetDir(dirSpec) {
   const raw = String(dirSpec || DEFAULT_SKILL_DIR).trim() || DEFAULT_SKILL_DIR;
-  if (raw.includes('\0')) throw new HttpError(400, 'Invalid targetDir');
-  if (raw === '~') return os.homedir();
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return path.resolve(os.homedir(), raw.slice(2));
-  }
-  return path.resolve(raw);
+  return resolveAllowedPath(raw, [os.homedir(), config.deployRoot], os.homedir());
 }
 
 function normalizeSkillRelPath(relPath) {
@@ -1085,7 +1198,7 @@ async function readSkillDirFiles(skillDir, maxTotalBytes = 5 * 1024 * 1024) {
 
 async function handleListRemoteSkills(req, res, urlObj, corsHeaders) {
   const targetDir = urlObj.searchParams.get('targetDir') || DEFAULT_SKILL_DIR;
-  const resolvedDir = resolveSkillTargetDir(targetDir);
+  const resolvedDir = await resolveSkillTargetDir(targetDir);
 
   let entries = [];
   try {
@@ -1144,7 +1257,7 @@ async function handlePushRemoteSkills(req, res, corsHeaders) {
 
   const results = [];
   for (const dirSpec of rawDirs) {
-    const resolvedBase = resolveSkillTargetDir(dirSpec);
+    const resolvedBase = await resolveSkillTargetDir(dirSpec);
     await fsp.mkdir(resolvedBase, { recursive: true });
     const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
 
@@ -1158,7 +1271,7 @@ async function handlePushRemoteSkills(req, res, corsHeaders) {
         throw new HttpError(400, `Skill "${slug}" has no files to push`);
       }
 
-      const skillDir = path.resolve(resolvedBase, slug);
+      const skillDir = await resolveAllowedPath(path.join(resolvedBase, slug), [resolvedBase], resolvedBase);
       if (!skillDir.startsWith(baseWithSep)) {
         throw new HttpError(400, `Unsafe skill directory for slug "${slug}"`);
       }
@@ -1168,7 +1281,7 @@ async function handlePushRemoteSkills(req, res, corsHeaders) {
       let written = 0;
       for (const f of files) {
         const rel = normalizeSkillRelPath(f.path);
-        const dest = path.resolve(skillDir, rel);
+        const dest = await resolveAllowedPath(path.join(skillDir, rel), [skillDir], skillDir);
         if (!dest.startsWith(skillDirWithSep)) {
           throw new HttpError(400, `Path traversal rejected: "${rel}"`);
         }
@@ -1213,9 +1326,9 @@ async function handlePullRemoteSkill(req, res, corsHeaders) {
   if (!SLUG_REGEX.test(slug)) {
     throw new HttpError(400, `Invalid skill slug: "${slug}"`);
   }
-  const resolvedBase = resolveSkillTargetDir(targetDir);
+  const resolvedBase = await resolveSkillTargetDir(targetDir);
   const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
-  const skillDir = path.resolve(resolvedBase, slug);
+  const skillDir = await resolveAllowedPath(path.join(resolvedBase, slug), [resolvedBase], resolvedBase);
   if (!skillDir.startsWith(baseWithSep)) {
     throw new HttpError(400, 'Invalid skill path');
   }
@@ -1260,12 +1373,48 @@ async function handleDeleteRemoteSkill(req, res, slug, urlObj, corsHeaders) {
     throw new HttpError(400, `Invalid skill slug: "${slug}"`);
   }
   const targetDir = urlObj.searchParams.get('targetDir') || DEFAULT_SKILL_DIR;
-  const resolvedBase = resolveSkillTargetDir(targetDir);
+  const resolvedBase = await resolveSkillTargetDir(targetDir);
   const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
-  const skillDir = path.resolve(resolvedBase, slug);
-  if (!skillDir.startsWith(baseWithSep)) {
+  const skillDir = await resolveAllowedPath(path.join(resolvedBase, slug), [resolvedBase], resolvedBase);
+  if (
+    !skillDir.startsWith(baseWithSep) ||
+    skillDir === path.resolve(os.homedir()) ||
+    skillDir === path.resolve(config.deployRoot)
+  ) {
     throw new HttpError(400, 'Unsafe skill path');
   }
+
+  let dirStat;
+  try {
+    dirStat = await fsp.lstat(skillDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new HttpError(404, `Skill "${slug}" not found in ${targetDir}`);
+    }
+    throw err;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new HttpError(400, `Refusing to delete non-directory skill path: "${slug}"`);
+  }
+
+  const hasSkillMd =
+    fs.existsSync(path.join(skillDir, 'SKILL.md')) ||
+    fs.existsSync(path.join(skillDir, 'skill.md'));
+  const baseSegments = path
+    .resolve(resolvedBase)
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map((s) => s.toLowerCase());
+  const insideSkillsDir = baseSegments.includes('skills');
+
+  if (!hasSkillMd && !insideSkillsDir) {
+    throw new HttpError(
+      403,
+      `Refusing to delete "${slug}": target does not contain SKILL.md and is not inside a skills directory`
+    );
+  }
+
   await fsp.rm(skillDir, { recursive: true, force: true });
   sendJson(res, 200, { ok: true, deletedSlug: slug, targetDir }, corsHeaders);
 }
@@ -1484,8 +1633,8 @@ function buildCorsHeaders(req, requestId) {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-MCP-Relay-Token, Mcp-Session-Id, Accept',
-    'Access-Control-Expose-Headers': 'Mcp-Session-Id, X-Request-Id',
+      'Authorization, Content-Type, X-MCP-Relay-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-Id, X-File-Name, Accept, Cache-Control',
+    'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version, X-Request-Id',
     'X-Request-Id': requestId,
   };
   if (vary) {
@@ -1548,17 +1697,156 @@ async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
 }
 
 function getRequestOrigin(req) {
-  const xfProto = req.headers['x-forwarded-proto'];
+  const trustProxy = isLoopbackSocketAddress(req?.socket?.remoteAddress);
+  const xfProto = trustProxy ? req.headers['x-forwarded-proto'] : '';
   const proto = typeof xfProto === 'string' && xfProto.trim()
     ? xfProto.split(',')[0].trim()
     : (req.socket?.encrypted ? 'https' : 'http');
 
-  const xfHost = req.headers['x-forwarded-host'];
+  const xfHost = trustProxy ? req.headers['x-forwarded-host'] : '';
   const host = typeof xfHost === 'string' && xfHost.trim()
     ? xfHost.split(',')[0].trim()
     : (req.headers.host || `127.0.0.1:${config.port}`);
 
   return `${proto}://${host}`;
+}
+
+function assertNotCloudMetadataUrl(urlStr) {
+  let parsed;
+  try {
+    parsed = new URL(String(urlStr || '').trim());
+  } catch {
+    throw new HttpError(400, 'Invalid URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HttpError(400, 'URL must use http:// or https://');
+  }
+
+  const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const blockedHosts = new Set([
+    'metadata.google.internal',
+    'metadata.goog',
+    'metadata',
+    'instance-data',
+    '100.100.100.200',
+    'fd00:ec2::254',
+  ]);
+  if (blockedHosts.has(rawHost) || rawHost.endsWith('.metadata.google.internal')) {
+    throw new HttpError(403, `Blocked cloud metadata endpoint: ${parsed.hostname}`);
+  }
+
+  const ipv4Match = rawHost.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b, c, d] = ipv4Match.slice(1).map(Number);
+    if (a === 169 && b === 254) {
+      throw new HttpError(403, `Blocked link-local / cloud metadata address: ${rawHost}`);
+    }
+    if (a === 100 && b === 100 && c === 100 && d === 200) {
+      throw new HttpError(403, `Blocked Alibaba Cloud metadata address: ${rawHost}`);
+    }
+  }
+
+  if (net.isIPv6(rawHost)) {
+    const normV6 = rawHost.toLowerCase();
+    if (
+      normV6 === 'fd00:ec2::254' ||
+      /^fd00:0*ec2:(?:0+:)*0*254$/.test(normV6) ||
+      normV6.startsWith('::ffff:a9fe:') ||
+      normV6.startsWith('0:0:0:0:0:ffff:a9fe:') ||
+      normV6 === '::ffff:6464:64c8' ||
+      normV6 === '0:0:0:0:0:ffff:6464:64c8' ||
+      normV6.startsWith('::ffff:169.254.') ||
+      normV6 === '::ffff:100.100.100.200'
+    ) {
+      throw new HttpError(403, `Blocked IPv6 cloud metadata address: ${parsed.hostname}`);
+    }
+  }
+
+  return parsed;
+}
+
+async function safeFetchChecked(urlStr, init = {}, maxRedirects = 3) {
+  let currentUrl = String(urlStr || '');
+  let currentHeaders = { ...(init.headers || {}) };
+  let currentMethod = String(init.method || 'GET').toUpperCase();
+  let currentBody = init.body;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const checkedUrl = assertNotCloudMetadataUrl(currentUrl);
+    const resp = await fetch(checkedUrl.toString(), {
+      ...init,
+      method: currentMethod,
+      headers: currentHeaders,
+      body: currentBody,
+      redirect: 'manual',
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) return resp;
+      try { await resp.body?.cancel?.(); } catch {}
+      if (hop === maxRedirects) {
+        throw new HttpError(502, 'Too many upstream HTTP redirects');
+      }
+      const nextUrl = new URL(loc, checkedUrl);
+      assertNotCloudMetadataUrl(nextUrl.toString());
+      if (nextUrl.origin !== checkedUrl.origin) {
+        delete currentHeaders.Authorization;
+        delete currentHeaders.authorization;
+        delete currentHeaders['x-api-key'];
+        delete currentHeaders['x-goog-api-key'];
+      }
+      if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && currentMethod === 'POST')) {
+        currentMethod = 'GET';
+        currentBody = undefined;
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    if (resp.url) {
+      assertNotCloudMetadataUrl(resp.url);
+    }
+    return resp;
+  }
+
+  throw new HttpError(502, 'Upstream redirect limit exceeded');
+}
+
+async function readFetchTextBounded(resp, maxBytes = 4 * 1024 * 1024) {
+  const cl = Number(resp?.headers?.get?.('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    try { await resp.body?.cancel?.(); } catch {}
+    throw new HttpError(502, `Upstream response exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit (${cl} bytes)`);
+  }
+  if (!resp?.body || typeof resp.body.getReader !== 'function') {
+    const text = await resp.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new HttpError(502, `Upstream response exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit`);
+    }
+    return text;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        total += buf.length;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpError(502, `Upstream response exceeded ${Math.round(maxBytes / (1024 * 1024))}MB limit`);
+        }
+        chunks.push(buf);
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /* ============================================================================
@@ -1779,6 +2067,55 @@ async function unwrapSingleTopLevelFolder(destDir) {
   return wrapperName;
 }
 
+async function sanitizeExtractedSymlinks(destDir) {
+  const realDest = await fsp.realpath(destDir);
+
+  async function walk(curDir) {
+    const entries = await fsp.readdir(curDir);
+    for (const name of entries) {
+      const fullPath = path.join(curDir, name);
+      const lst = await fsp.lstat(fullPath);
+      if (lst.isSymbolicLink()) {
+        let linkRaw = '';
+        try {
+          linkRaw = await fsp.readlink(fullPath);
+        } catch {
+          await fsp.unlink(fullPath).catch(() => {});
+          throw new HttpError(400, `Archive contains unreadable symlink: "${name}"`);
+        }
+        const resolvedTarget = path.isAbsolute(linkRaw)
+          ? path.resolve(linkRaw)
+          : path.resolve(path.dirname(fullPath), linkRaw);
+        const targetReal = await resolveRealpathNearest(resolvedTarget);
+        if (!isPathInside(targetReal, realDest)) {
+          await fsp.unlink(fullPath).catch(() => {});
+          throw new HttpError(
+            400,
+            `Archive contains symlink escaping destination directory: "${name}" -> "${linkRaw}"`
+          );
+        }
+        try {
+          const finalReal = await fsp.realpath(fullPath);
+          if (!isPathInside(finalReal, realDest)) {
+            await fsp.unlink(fullPath).catch(() => {});
+            throw new HttpError(
+              400,
+              `Archive symlink resolves outside destination directory: "${name}"`
+            );
+          }
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          // Dangling symlink pointing strictly within realDest is ok
+        }
+      } else if (lst.isDirectory()) {
+        await walk(fullPath);
+      }
+    }
+  }
+
+  await walk(realDest);
+}
+
 async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, destDir) {
   const ext = detectArchiveExt(archiveName || sourceArchivePath);
   if (ext === '.tar.gz' || ext === '.tgz' || ext === '.tar') {
@@ -1791,13 +2128,15 @@ async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, dest
       if (entry.trim()) assertArchiveEntrySafe(entry.trim());
     }
     const extractArgs = ext === '.tar'
-      ? ['-xf', sourceArchivePath, '-C', destDir]
-      : ['-xzf', sourceArchivePath, '-C', destDir];
+      ? ['--no-same-owner', '--no-same-permissions', '-xf', sourceArchivePath, '-C', destDir]
+      : ['--no-same-owner', '--no-same-permissions', '-xzf', sourceArchivePath, '-C', destDir];
     const extRes = await runProcessCapture('tar', extractArgs, { cwd: destDir, timeoutMs: 300_000 });
     if (extRes.code !== 0) {
       throw new Error(`tar extraction failed: ${extRes.stderr || extRes.stdout || 'unknown error'}`);
     }
+    await sanitizeExtractedSymlinks(destDir);
     await unwrapSingleTopLevelFolder(destDir);
+    await sanitizeExtractedSymlinks(destDir);
     return;
   }
 
@@ -1819,7 +2158,9 @@ async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, dest
         if (extRes.code !== 0) {
           throw new Error(`unzip failed: ${extRes.stderr || extRes.stdout}`);
         }
+        await sanitizeExtractedSymlinks(destDir);
         await unwrapSingleTopLevelFolder(destDir);
+        await sanitizeExtractedSymlinks(destDir);
         return;
       }
     } catch (err) {
@@ -1836,14 +2177,20 @@ async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, dest
     for (const entry of tarList.stdout.split(/\r?\n/)) {
       if (entry.trim()) assertArchiveEntrySafe(entry.trim());
     }
-    const tarExt = await runProcessCapture('tar', ['-xf', sourceArchivePath, '-C', destDir], {
-      cwd: destDir,
-      timeoutMs: 300_000,
-    });
+    const tarExt = await runProcessCapture(
+      'tar',
+      ['--no-same-owner', '--no-same-permissions', '-xf', sourceArchivePath, '-C', destDir],
+      {
+        cwd: destDir,
+        timeoutMs: 300_000,
+      }
+    );
     if (tarExt.code !== 0) {
       throw new Error(`Archive extraction failed: ${tarExt.stderr || tarExt.stdout}`);
     }
+    await sanitizeExtractedSymlinks(destDir);
     await unwrapSingleTopLevelFolder(destDir);
+    await sanitizeExtractedSymlinks(destDir);
     return;
   }
 
@@ -1888,7 +2235,9 @@ async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, dest
   if (psRes.code !== 0) {
     throw new Error(`Zip extraction failed: ${psRes.stderr || psRes.stdout || 'unknown error'}`);
   }
+  await sanitizeExtractedSymlinks(destDir);
   await unwrapSingleTopLevelFolder(destDir);
+  await sanitizeExtractedSymlinks(destDir);
 }
 
 async function extractArchiveSafely(archiveBuffer, archiveName, destDir) {
@@ -1984,7 +2333,7 @@ function serializeInstance(record, req) {
     toolsCount: tools.length,
     resourcesCount: resources.length,
     promptsCount: prompts.length,
-    cpuPct: 0,
+    cpuPct: metrics.status === 'running' && metrics.pid ? sampleLinuxProcessCpuPct(metrics.pid) : 0,
     memoryMb: readProcessMemoryMb(metrics.pid),
     uptimeSec: metrics.uptimeSec,
     requests24h: metrics.requests24h,
@@ -1998,6 +2347,83 @@ function serializeInstance(record, req) {
     deployedAt: record.deployedAt,
     lastError: metrics.lastError ?? record.lastError ?? null,
   };
+}
+
+const LINUX_CLK_TCK = 100;
+/** @type {Map<number, { ticks: number, starttime: number, tsMs: number, lastPct: number }>} */
+const linuxProcCpuSamples = new Map();
+
+function sampleLinuxProcessCpuPct(pid) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0 || process.platform !== 'linux') {
+    return 0;
+  }
+
+  let statText;
+  try {
+    statText = fs.readFileSync(`/proc/${numPid}/stat`, 'utf8');
+  } catch {
+    linuxProcCpuSamples.delete(numPid);
+    return 0;
+  }
+
+  const lastParen = statText.lastIndexOf(')');
+  if (lastParen === -1) return 0;
+  const fields = statText.slice(lastParen + 2).trim().split(/\s+/);
+  // fields[0] is field #3 (state); utime is #14 -> fields[11], stime is #15 -> fields[12], starttime is #22 -> fields[19]
+  if (fields.length < 20) return 0;
+
+  const utime = Number(fields[11]);
+  const stime = Number(fields[12]);
+  const starttime = Number(fields[19]);
+  if (!Number.isFinite(utime) || !Number.isFinite(stime) || !Number.isFinite(starttime)) {
+    return 0;
+  }
+
+  const ticks = utime + stime;
+  const nowMs = Date.now();
+  const maxPct = Math.max(1, (os.cpus() || []).length) * 100;
+  const prev = linuxProcCpuSamples.get(numPid);
+
+  if (prev && prev.starttime === starttime) {
+    const elapsedMs = nowMs - prev.tsMs;
+    if (elapsedMs < 250) {
+      return prev.lastPct;
+    }
+    const deltaSec = elapsedMs / 1000;
+    const cpuSec = Math.max(0, ticks - prev.ticks) / LINUX_CLK_TCK;
+    const pct = Number(Math.min(maxPct, Math.max(0, (cpuSec / deltaSec) * 100)).toFixed(1));
+    linuxProcCpuSamples.set(numPid, { ticks, starttime, tsMs: nowMs, lastPct: pct });
+    return pct;
+  }
+
+  // First sample for this (pid, starttime): compute lifetime average baseline if /proc/uptime is readable
+  let initialPct = 0;
+  try {
+    const uptimeRaw = fs.readFileSync('/proc/uptime', 'utf8').trim().split(/\s+/)[0];
+    const hostUptimeSec = Number(uptimeRaw);
+    if (Number.isFinite(hostUptimeSec) && hostUptimeSec > 0) {
+      const procAliveSec = hostUptimeSec - starttime / LINUX_CLK_TCK;
+      if (procAliveSec >= 0.2) {
+        const cpuSec = ticks / LINUX_CLK_TCK;
+        initialPct = Number(Math.min(maxPct, Math.max(0, (cpuSec / procAliveSec) * 100)).toFixed(1));
+      }
+    }
+  } catch {
+    initialPct = 0;
+  }
+
+  if (linuxProcCpuSamples.size > 256) {
+    const staleCutoff = nowMs - 10 * 60_000;
+    for (const [k, v] of linuxProcCpuSamples.entries()) {
+      if (!v || v.tsMs < staleCutoff) {
+        linuxProcCpuSamples.delete(k);
+      }
+    }
+  }
+
+  linuxProcCpuSamples.set(numPid, { ticks, starttime, tsMs: nowMs, lastPct: initialPct });
+  return initialPct;
 }
 
 function readProcessMemoryMb(pid) {
@@ -2018,8 +2444,23 @@ function readProcessMemoryMb(pid) {
 }
 
 let registrySaveQueue = Promise.resolve();
+let debouncedRegistrySaveTimer = null;
+
+function scheduleRegistrySave(delayMs = 5000) {
+  if (shuttingDown) return;
+  if (debouncedRegistrySaveTimer) return;
+  debouncedRegistrySaveTimer = setTimeout(() => {
+    debouncedRegistrySaveTimer = null;
+    saveRegistry();
+  }, delayMs);
+  debouncedRegistrySaveTimer.unref?.();
+}
 
 function saveRegistry() {
+  if (debouncedRegistrySaveTimer) {
+    clearTimeout(debouncedRegistrySaveTimer);
+    debouncedRegistrySaveTimer = null;
+  }
   registrySaveQueue = registrySaveQueue
     .then(async () => {
       const data = {
@@ -2046,6 +2487,7 @@ function saveRegistry() {
           tools: r.proc?.tools?.length ? r.proc.tools : (r.tools || []),
           resources: r.proc?.resources?.length ? r.proc.resources : (r.resources || []),
           prompts: r.proc?.prompts?.length ? r.proc.prompts : (r.prompts || []),
+          metrics: r.proc?.exportPersistedMetrics() || r.metrics || null,
           deployedAt: r.deployedAt,
           lastError: r.proc?.lastError ?? r.lastError ?? null,
         })),
@@ -2109,6 +2551,17 @@ function createManagedProcess(record) {
     env: record.env,
     autoRestart: record.autoRestart !== false,
     onNotification: (msg) => broadcastMcpNotification(record.slug, msg),
+    onMetricsRecorded: () => scheduleRegistrySave(5000),
+    onToolCallAudit: ({ slug, toolName, latencyMs, status, detail, req: proxiedReq }) => {
+      recordAudit({
+        type: 'tool_call',
+        actor: proxiedReq ? getRequestActor(proxiedReq) : 'gateway-proxy',
+        target: `${slug}::${toolName}`,
+        status,
+        latencyMs,
+        detail: detail || 'Gateway HTTP proxy tools/call',
+      });
+    },
   };
 
   if (record.transport === 'streamable-http' || record.transport === 'sse') {
@@ -2142,6 +2595,7 @@ async function restoreRegistry() {
       tools: Array.isArray(item.tools) ? item.tools : [],
       resources: Array.isArray(item.resources) ? item.resources : [],
       prompts: Array.isArray(item.prompts) ? item.prompts : [],
+      metrics: item.metrics && typeof item.metrics === 'object' ? item.metrics : null,
       deployDir: item.deployDir || path.join(INSTANCES_DIR, item.slug),
       proc: null,
     };
@@ -2149,6 +2603,9 @@ async function restoreRegistry() {
     record.proc.tools = record.tools;
     record.proc.resources = record.resources;
     record.proc.prompts = record.prompts;
+    if (item.metrics) {
+      record.proc.hydratePersistedMetrics(item.metrics);
+    }
     instances.set(record.id, record);
 
     if (record.desiredState === 'running' && record.autoRestart !== false && fs.existsSync(record.deployDir)) {
@@ -2795,8 +3252,11 @@ async function handleDeployMcp(req, res, corsHeaders) {
       return `slug=${slug}, transport=${transport}, source=${remoteArchiveInfo ? remoteArchiveInfo.fileName : (archiveBuffer ? 'archive-b64' : `files(${filesToWrite.length})`)}`;
     });
 
-    // If re-deploying an existing slug, cleanly stop previous process first
+    // If re-deploying an existing slug, capture persisted metrics & cleanly stop previous process first
     const existing = findInstanceBySlug(slug);
+    const carriedMetrics = existing
+      ? (existing.proc?.exportPersistedMetrics?.() || existing.metrics || null)
+      : null;
     if (existing && existing.proc) {
       await existing.proc.stop();
       closeSlugSseSessions(slug);
@@ -2901,6 +3361,9 @@ async function handleDeployMcp(req, res, corsHeaders) {
     const instanceId = (typeof body.id === 'string' && body.id.trim())
       ? body.id.trim()
       : (existing ? existing.id : slug);
+    if (existing && existing.id !== instanceId) {
+      instances.delete(existing.id);
+    }
 
     record = {
       id: instanceId,
@@ -2929,12 +3392,16 @@ async function handleDeployMcp(req, res, corsHeaders) {
       tools: [],
       resources: [],
       prompts: [],
+      metrics: carriedMetrics,
       deployedAt: new Date().toISOString(),
       lastError: null,
       proc: null,
     };
 
     record.proc = createManagedProcess(record);
+    if (carriedMetrics) {
+      record.proc.hydratePersistedMetrics(carriedMetrics);
+    }
     instances.set(record.id, record);
 
     // Step 4: Start managed process & bridge
@@ -3354,7 +3821,7 @@ async function handleStreamMcpLogs(req, res, idOrSlug, urlObj, corsHeaders) {
     activeLogStreams.delete(res);
   };
 
-  req.on('close', cleanup);
+  req.on('aborted', cleanup);
   res.on('close', cleanup);
 }
 
@@ -3362,7 +3829,24 @@ async function handleStreamMcpLogs(req, res, idOrSlug, urlObj, corsHeaders) {
  * 8. Unified Exposed MCP Gateway (/mcp/:slug, /mcp/:slug/sse, /mcp/:slug/messages)
  * ========================================================================== */
 
-async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
+function buildUpstreamSearchWithoutToken(urlObj) {
+  if (!urlObj || !urlObj.search) return '';
+  const params = new URLSearchParams(urlObj.search);
+  params.delete('token');
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+function closeMatchingGatewaySessions(slug, incomingSessionId) {
+  if (!incomingSessionId) return;
+  for (const [sid, sess] of sseSessions.entries()) {
+    if (sess.slug === slug && (sid === incomingSessionId || sess.mcpSessionId === incomingSessionId)) {
+      closeSseSession(sid);
+    }
+  }
+}
+
+async function handleGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
   const rec = findInstanceBySlug(slug);
   if (!rec) {
     sendJson(
@@ -3378,7 +3862,40 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
     return;
   }
 
+  const rawSessionHeader = req.headers['mcp-session-id'];
+  const incomingSessionId =
+    typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
+      ? rawSessionHeader.trim()
+      : '';
+
+  // Native HTTP/SSE MCP -> reverse proxy GET/POST/DELETE directly to 127.0.0.1:<upstreamPort> (stripping ?token=)
+  if (rec.transport !== 'stdio' && rec.proc instanceof ManagedHttpMcpProcess) {
+    if (!rec.proc || rec.proc.status !== 'running') {
+      if (req.method === 'DELETE') {
+        closeMatchingGatewaySessions(slug, incomingSessionId);
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+      }
+      sendJson(
+        res,
+        503,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32000, message: `MCP instance "${slug}" is not running` },
+        },
+        corsHeaders
+      );
+      return;
+    }
+    const cleanSearch = buildUpstreamSearchWithoutToken(urlObj);
+    rec.proc.proxyHttpRequest(req, res, `${rec.proc.upstreamPath || '/mcp'}${cleanSearch}`, corsHeaders);
+    return;
+  }
+
   if (req.method === 'DELETE') {
+    closeMatchingGatewaySessions(slug, incomingSessionId);
     res.writeHead(204, corsHeaders);
     res.end();
     return;
@@ -3398,34 +3915,117 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
     return;
   }
 
-  // Native HTTP/SSE MCP -> reverse proxy directly to 127.0.0.1:<upstreamPort>
-  if (rec.transport !== 'stdio' && rec.proc instanceof ManagedHttpMcpProcess) {
-    rec.proc.proxyHttpRequest(req, res, rec.proc.upstreamPath || '/mcp', corsHeaders);
+  if (req.method === 'GET') {
+    const acceptHeader = String(req.headers.accept || '').toLowerCase();
+    if (!acceptHeader.includes('text/event-stream')) {
+      sendJson(
+        res,
+        405,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: 'Method Not Allowed: GET /mcp/:slug requires Accept: text/event-stream',
+          },
+        },
+        { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+      );
+      return;
+    }
+
+    const mcpSessionId = incomingSessionId || crypto.randomUUID();
+    const regSessionKey = sseSessions.has(mcpSessionId)
+      ? `${mcpSessionId}:${crypto.randomUUID()}`
+      : mcpSessionId;
+    const protoVer = rec.proc.protocolVersion || '2025-03-26';
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Mcp-Session-Id': mcpSessionId,
+      'MCP-Protocol-Version': protoVer,
+      ...corsHeaders,
+    });
+    res.write(': streamable-http notification stream connected\n\n');
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 20_000);
+    heartbeat.unref?.();
+
+    sseSessions.set(regSessionKey, {
+      id: regSessionKey,
+      mcpSessionId,
+      slug,
+      res,
+      heartbeat,
+    });
+
+    req.on('aborted', () => closeSseSession(regSessionKey));
+    res.on('close', () => closeSseSession(regSessionKey));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(
+      res,
+      405,
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: `Method ${req.method} Not Allowed` },
+      },
+      { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+    );
     return;
   }
 
   // Stdio-backed MCP -> bridge JSON-RPC 2.0 over stdin/stdout
   const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES);
-  const incomingSessionId = req.headers['mcp-session-id'];
-  let sessionId = typeof incomingSessionId === 'string' && incomingSessionId.trim()
-    ? incomingSessionId.trim()
-    : '';
+  let sessionId = incomingSessionId;
 
   if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      sendJson(
+        res,
+        400,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: batch array cannot be empty' },
+        },
+        corsHeaders
+      );
+      return;
+    }
+
     const responses = [];
     for (const msg of payload) {
-      if (msg?.method === 'initialize' && !sessionId) {
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
+        responses.push({
+          jsonrpc: '2.0',
+          id: msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id !== undefined ? msg.id : null,
+          error: { code: -32600, message: 'Invalid JSON-RPC 2.0 batch item: missing "method"' },
+        });
+        continue;
+      }
+      if (msg.method === 'initialize' && !sessionId) {
         sessionId = crypto.randomUUID();
       }
       const t0 = Date.now();
       const rpcResp = await rec.proc.forwardRawJsonRpc(msg);
-      if (msg?.method === 'tools/call') {
+      if (msg.method === 'tools/call') {
         const callLatency = Math.max(1, Date.now() - t0);
         const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
         rec.proc?.recordToolCall?.(msg?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
         recordAudit({
           type: 'tool_call',
-          actor: getRequestActor(req),
+          actor: getRequestActor(req, urlObj),
           target: `${slug}::${msg?.params?.name || 'unknown'}`,
           status: callStatus,
           latencyMs: callLatency,
@@ -3434,7 +4034,11 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
       }
       if (rpcResp !== null) responses.push(rpcResp);
     }
-    const headers = { ...corsHeaders, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) };
+    const headers = {
+      ...corsHeaders,
+      ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+      ...(rec.proc.protocolVersion ? { 'MCP-Protocol-Version': rec.proc.protocolVersion } : {}),
+    };
     if (responses.length === 0) {
       res.writeHead(202, headers);
       res.end();
@@ -3444,7 +4048,7 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
     return;
   }
 
-  if (!payload || typeof payload !== 'object' || typeof payload.method !== 'string') {
+  if (!payload || typeof payload !== 'object' || typeof payload.method !== 'string' || !payload.method.trim()) {
     sendJson(
       res,
       400,
@@ -3461,20 +4065,21 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
   if (payload.method === 'initialize' && !sessionId) {
     sessionId = crypto.randomUUID();
   }
-  const extraHeaders = {
-    ...corsHeaders,
-    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
-  };
 
   const t0 = Date.now();
   const rpcResp = await rec.proc.forwardRawJsonRpc(payload);
+  const extraHeaders = {
+    ...corsHeaders,
+    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+    ...(rec.proc.protocolVersion ? { 'MCP-Protocol-Version': rec.proc.protocolVersion } : {}),
+  };
   if (payload.method === 'tools/call') {
     const callLatency = Math.max(1, Date.now() - t0);
     const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
     rec.proc?.recordToolCall?.(payload?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
     recordAudit({
       type: 'tool_call',
-      actor: getRequestActor(req),
+      actor: getRequestActor(req, urlObj),
       target: `${slug}::${payload?.params?.name || 'unknown'}`,
       status: callStatus,
       latencyMs: callLatency,
@@ -3490,7 +4095,7 @@ async function handleGatewayStreamableHttp(req, res, slug, corsHeaders) {
   sendJson(res, 200, rpcResp, extraHeaders);
 }
 
-async function handleGatewaySse(req, res, slug, corsHeaders) {
+async function handleGatewaySse(req, res, slug, urlObj, corsHeaders) {
   const rec = findInstanceBySlug(slug);
   if (!rec) {
     throw new HttpError(404, `MCP endpoint "/mcp/${slug}" not found`);
@@ -3499,9 +4104,10 @@ async function handleGatewaySse(req, res, slug, corsHeaders) {
     throw new HttpError(503, `MCP instance "${slug}" is not running`);
   }
 
-  // Native SSE passthrough if explicitly configured
+  // Native SSE passthrough if explicitly configured (stripping ?token= query param)
   if (rec.transport !== 'stdio' && rec.bridgeMode === 'passthrough' && rec.proc instanceof ManagedHttpMcpProcess) {
-    rec.proc.proxyHttpRequest(req, res, '/sse', corsHeaders);
+    const cleanSearch = buildUpstreamSearchWithoutToken(urlObj);
+    rec.proc.proxyHttpRequest(req, res, `/sse${cleanSearch}`, corsHeaders);
     return;
   }
 
@@ -3512,11 +4118,17 @@ async function handleGatewaySse(req, res, slug, corsHeaders) {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
     'Mcp-Session-Id': sessionId,
+    ...(rec.proc.protocolVersion ? { 'MCP-Protocol-Version': rec.proc.protocolVersion } : {}),
     ...corsHeaders,
   });
 
+  // Preserve &token=... on the announced /messages URL when client authenticated via ?token= without headers
+  const hasHeaderToken = Boolean(extractRequestToken(req, null, false));
+  const queryToken = urlObj?.searchParams?.get('token')?.trim() || '';
+  const tokenQuerySuffix = !hasHeaderToken && queryToken ? `&token=${encodeURIComponent(queryToken)}` : '';
+
   // Per MCP HTTP+SSE protocol: immediately announce the POST messages endpoint
-  res.write(`event: endpoint\ndata: /mcp/${slug}/messages?sessionId=${sessionId}\n\n`);
+  res.write(`event: endpoint\ndata: /mcp/${slug}/messages?sessionId=${sessionId}${tokenQuerySuffix}\n\n`);
 
   const heartbeat = setInterval(() => {
     if (!res.writableEnded) {
@@ -3525,9 +4137,9 @@ async function handleGatewaySse(req, res, slug, corsHeaders) {
   }, 20_000);
   heartbeat.unref?.();
 
-  sseSessions.set(sessionId, { id: sessionId, slug, res, heartbeat });
+  sseSessions.set(sessionId, { id: sessionId, mcpSessionId: sessionId, slug, res, heartbeat });
 
-  req.on('close', () => closeSseSession(sessionId));
+  req.on('aborted', () => closeSseSession(sessionId));
   res.on('close', () => closeSseSession(sessionId));
 }
 
@@ -3541,7 +4153,8 @@ async function handleGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
   }
 
   if (rec.transport !== 'stdio' && rec.bridgeMode === 'passthrough' && rec.proc instanceof ManagedHttpMcpProcess) {
-    rec.proc.proxyHttpRequest(req, res, `/messages${urlObj.search}`, corsHeaders);
+    const cleanSearch = buildUpstreamSearchWithoutToken(urlObj);
+    rec.proc.proxyHttpRequest(req, res, `/messages${cleanSearch}`, corsHeaders);
     return;
   }
 
@@ -3552,12 +4165,52 @@ async function handleGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
   }
 
   const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (Array.isArray(payload) && payload.length === 0) {
+    sendJson(
+      res,
+      400,
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: batch array cannot be empty' },
+      },
+      corsHeaders
+    );
+    return;
+  }
+
   const messages = Array.isArray(payload) ? payload : [payload];
 
   for (const msg of messages) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
+      if (!Array.isArray(payload)) {
+        sendJson(
+          res,
+          400,
+          {
+            jsonrpc: '2.0',
+            id: msg && typeof msg === 'object' && !Array.isArray(msg) ? (msg.id ?? null) : null,
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: missing "method"' },
+          },
+          corsHeaders
+        );
+        return;
+      }
+      if (!session.res.writableEnded) {
+        session.res.write(
+          `event: message\ndata: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id !== undefined ? msg.id : null,
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 batch item: missing "method"' },
+          })}\n\n`
+        );
+      }
+      continue;
+    }
+
     const t0 = Date.now();
     const rpcResp = await rec.proc.forwardRawJsonRpc(msg);
-    if (msg?.method === 'tools/call') {
+    if (msg.method === 'tools/call') {
       const callLatency = Math.max(1, Date.now() - t0);
       const callStatus = rpcResp?.error ? 'error' : (rpcResp?.result?.isError ? 'warn' : 'ok');
       rec.proc?.recordToolCall?.(msg?.params?.name || 'unknown', callLatency, callStatus, rpcResp?.error?.message || '');
@@ -3578,6 +4231,7 @@ async function handleGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
   res.writeHead(202, {
     'Content-Type': 'application/json; charset=utf-8',
     'Mcp-Session-Id': sessionId,
+    ...(rec.proc.protocolVersion ? { 'MCP-Protocol-Version': rec.proc.protocolVersion } : {}),
     ...corsHeaders,
   });
   res.end(JSON.stringify({ ok: true, accepted: true }));
@@ -3895,6 +4549,12 @@ async function executeCronJob(job, trigger = 'scheduler') {
         );
         const stepLatency = Math.max(1, Date.now() - stepStart);
         const stepOk = !(callResult && callResult.isError);
+        rec.proc?.recordToolCall?.(
+          toolName,
+          stepLatency,
+          stepOk ? 'ok' : 'warn',
+          `cron:${job.name || job.id}`
+        );
         if (!stepOk) allOk = false;
         results.push({
           mcpSlug: rec.slug,
@@ -3904,12 +4564,14 @@ async function executeCronJob(job, trigger = 'scheduler') {
           result: callResult,
         });
       } catch (err) {
+        const stepLatency = Math.max(1, Date.now() - stepStart);
+        rec.proc?.recordToolCall?.(toolName, stepLatency, 'error', err.message);
         allOk = false;
         results.push({
           mcpSlug: rec.slug,
           toolName,
           ok: false,
-          latencyMs: Math.max(1, Date.now() - stepStart),
+          latencyMs: stepLatency,
           error: err.message,
         });
       }
@@ -4217,14 +4879,16 @@ async function handleOpsMetrics(req, res, corsHeaders) {
 
   const processes = [...instances.values()].map((rec) => {
     const metrics = rec.proc ? rec.proc.getMetrics() : { status: 'stopped', pid: null, uptimeSec: 0 };
-    const memMb = metrics.status === 'running' && metrics.pid ? readLinuxProcessRssMb(metrics.pid) : 0;
+    const isRunningWithPid = metrics.status === 'running' && metrics.pid;
+    const memMb = isRunningWithPid ? readLinuxProcessRssMb(metrics.pid) : 0;
+    const procCpuPct = isRunningWithPid ? sampleLinuxProcessCpuPct(metrics.pid) : 0;
     return {
       id: rec.id,
       slug: rec.slug,
       name: rec.name,
       status: metrics.status,
       pid: metrics.pid,
-      cpuPct: 0,
+      cpuPct: procCpuPct,
       memoryMb: memMb,
       uptimeSec: metrics.uptimeSec,
     };
@@ -4548,11 +5212,9 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
 
   let parsedUrl;
   try {
-    parsedUrl = new URL(rawUrl);
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      throw new Error('Invalid protocol');
-    }
-  } catch {
+    parsedUrl = assertNotCloudMetadataUrl(rawUrl);
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
     throw new HttpError(400, 'Invalid webhook URL');
   }
 
@@ -4642,13 +5304,13 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
   const startMs = Date.now();
 
   try {
-    const resp = await fetch(parsedUrl.toString(), {
+    const resp = await safeFetchChecked(parsedUrl.toString(), {
       method: 'POST',
       headers,
       body: payloadJson,
       signal: controller.signal,
     });
-    const text = await resp.text();
+    const text = await readFetchTextBounded(resp, 4 * 1024 * 1024);
     const latencyMs = Math.max(1, Date.now() - startMs);
     sendJson(
       res,
@@ -4657,15 +5319,18 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
         ok: resp.ok,
         httpStatus: resp.status,
         latencyMs,
-        responsePreview: text.slice(0, 400),
+        responsePreview: redactSecretsInText(text).slice(0, 400),
       },
       corsHeaders
     );
   } catch (err) {
+    if (err instanceof HttpError && err.statusCode < 500) {
+      throw err;
+    }
     const latencyMs = Math.max(1, Date.now() - startMs);
     const errMsg = err?.name === 'AbortError'
       ? 'Webhook request timed out after 10000ms'
-      : (err?.message || String(err));
+      : redactSecretsInText(err?.message || String(err));
     sendJson(
       res,
       502,
@@ -4687,55 +5352,211 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
  * 8.6 Multi-Provider Server-Proxied AI Diagnostics (/api/ai/test & /api/ai/diagnose)
  * ========================================================================== */
 
-function redactSecretsInText(str) {
+const BENIGN_ENV_KEYS_FOR_LITERAL_REDACT = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'TERM',
+  'NODE_ENV',
+  'HOST',
+  'PORT',
+  'LOG_LEVEL',
+]);
+
+const BENIGN_LITERAL_VALUES = new Set([
+  'production',
+  'development',
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  'ollama',
+]);
+
+const SECRET_CLI_FLAG_REGEX =
+  /^-(?:-[a-z0-9_-]*?(?:api[-_]?key|apikey|token|secret|password|passwd|passphrase|cookie|private[-_]?key|auth[-_]?token|bearer|credential)[a-z0-9_-]*)$/i;
+
+const SECRET_CLI_INLINE_FLAG_REGEX =
+  /^(-(?:-[a-z0-9_-]*?(?:api[-_]?key|apikey|token|secret|password|passwd|passphrase|cookie|private[-_]?key|auth[-_]?token|bearer|credential)[a-z0-9_-]*)=)(.+)$/i;
+
+function collectRuntimeSecretLiterals(extraSecrets = []) {
+  const literals = new Set();
+  const addCandidate = (val) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (trimmed.length < 8) return;
+    if (BENIGN_LITERAL_VALUES.has(trimmed.toLowerCase())) return;
+    if (trimmed.includes('***REDACTED***')) return;
+    literals.add(trimmed);
+  };
+
+  addCandidate(config.token);
+  addCandidate(config.authPass);
+  if (Array.isArray(extraSecrets)) {
+    for (const s of extraSecrets) addCandidate(s);
+  }
+
+  for (const rec of instances.values()) {
+    if (!rec || !rec.env || typeof rec.env !== 'object') continue;
+    for (const [k, v] of Object.entries(rec.env)) {
+      if (BENIGN_ENV_KEYS_FOR_LITERAL_REDACT.has(String(k).toUpperCase())) continue;
+      addCandidate(v);
+    }
+  }
+
+  return [...literals].sort((a, b) => b.length - a.length);
+}
+
+function redactSecretsInText(str, extraSecrets = []) {
   if (str === null || str === undefined) return '';
   let text = String(str);
   if (!text) return '';
 
+  // 1. Exact runtime secrets (config.token, cleanApiKey, instance env values len >= 8)
+  const runtimeLiterals = collectRuntimeSecretLiterals(extraSecrets);
+  for (const secretVal of runtimeLiterals) {
+    if (text.includes(secretVal)) {
+      text = text.split(secretVal).join('***REDACTED***');
+    }
+  }
+
+  // 2. PEM private key blocks
+  text = text.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    '-----BEGIN PRIVATE KEY-----[***REDACTED***]-----END PRIVATE KEY-----'
+  );
+
+  // 3. Database & basic-auth URIs (e.g. postgres://user:pass@host, redis://:pass@host)
+  text = text.replace(
+    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@]*:)([^@\s/]+)(@)/g,
+    '$1***REDACTED***$3'
+  );
+
+  // 4. JWTs (header.payload.signature)
+  text = text.replace(
+    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    'eyJ***REDACTED_JWT***'
+  );
+
+  // 5. URL query tokens (?token=..., &key=..., ?api_key=..., ?access_token=..., ?secret=...)
+  text = text.replace(
+    /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passphrase|sig|signature)=)([^&\s"'#]+)/gi,
+    '$1***REDACTED***'
+  );
+
+  // 6. Known vendor API key / token formats
   text = text.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, 'sk-***REDACTED***');
-  text = text.replace(/\bghp_[A-Za-z0-9]{12,}\b/g, 'ghp_***REDACTED***');
+  text = text.replace(/\bhf_[A-Za-z0-9]{16,}\b/g, 'hf_***REDACTED***');
+  text = text.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, 'AKIA***REDACTED***');
+  text = text.replace(/\bglpat-[A-Za-z0-9_-]{12,}\b/g, 'glpat-***REDACTED***');
+  text = text.replace(/\bxox[baprs]-[A-Za-z0-9-]{12,}\b/g, 'xox-***REDACTED***');
+  text = text.replace(/\bgh[pousr]_[A-Za-z0-9]{12,}\b/g, 'gh_***REDACTED***');
   text = text.replace(/\bgithub_pat_[A-Za-z0-9_]{12,}\b/g, 'github_pat_***REDACTED***');
   text = text.replace(/\bmcpr_live_[A-Za-z0-9_]{10,}\b/g, 'mcpr_live_***REDACTED***');
   text = text.replace(/\bmcpr_sess_[A-Za-z0-9._-]{12,}\b/g, 'mcpr_sess_***REDACTED***');
   text = text.replace(/\bAIza[A-Za-z0-9_-]{20,}\b/g, 'AIza***REDACTED***');
-  text = text.replace(/Bearer\s+[A-Za-z0-9._-]{14,}/gi, 'Bearer ***REDACTED***');
+
+  // 7. Authorization / Cookie headers & CLI flags in command strings
+  text = text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]{10,}/gi, 'Bearer ***REDACTED***');
+  text = text.replace(/Basic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic ***REDACTED***');
+  text = text.replace(/\b((?:Set-Cookie|Cookie)\s*:\s*)([^\r\n]+)/gi, '$1***REDACTED***');
   text = text.replace(
-    /("(?:apiKey|api_key|token|access_token|secret|password|sshPassword|sshPrivateKey)"\s*:\s*")([^"]+)(")/gi,
+    /(--(?:api[-_]?key|apikey|token|access[-_]?token|secret|password|passwd|passphrase|cookie|private[-_]?key|auth[-_]?token|bearer)(?:\s+|=))("[^"]*"|'[^']*'|[^\s"']+)/gi,
+    '$1***REDACTED***'
+  );
+
+  // 8. JSON & ENV secret key-value assignments
+  text = text.replace(
+    /("(?:apiKey|api_key|token|access_token|refresh_token|secret|client_secret|password|passwd|passphrase|cookie|cookies|authorization|sshPassword|sshPrivateKey|sshPassphrase|privateKey|private_key)"\s*:\s*")([^"]+)(")/gi,
     '$1***REDACTED***$3'
   );
   text = text.replace(
-    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*)(["'])([^"']+)(\2)/g,
+    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PASSPHRASE|COOKIE)[A-Z0-9_]*\s*[=:]\s*)(["'])([^"']+)(\2)/g,
     '$1$2***REDACTED***$4'
   );
   text = text.replace(
-    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*)([^\s"']+)/g,
+    /([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PASSPHRASE|COOKIE)[A-Z0-9_]*\s*[=:]\s*)([^\s"']+)/g,
     (match, prefix, value) => (value.includes('REDACTED') ? match : `${prefix}***REDACTED***`)
   );
   return text;
 }
 
-function redactSecretsDeep(val, depth = 0) {
+function redactCliArgsArray(args, extraSecrets = []) {
+  if (!Array.isArray(args)) return [];
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const rawItem = args[i];
+    if (typeof rawItem !== 'string') {
+      out.push(redactSecretsDeep(rawItem, 1, extraSecrets));
+      continue;
+    }
+    const inlineMatch = rawItem.match(SECRET_CLI_INLINE_FLAG_REGEX);
+    if (inlineMatch) {
+      out.push(`${inlineMatch[1]}***REDACTED***`);
+      continue;
+    }
+    if (SECRET_CLI_FLAG_REGEX.test(rawItem)) {
+      out.push(rawItem);
+      if (i + 1 < args.length && typeof args[i + 1] === 'string' && !args[i + 1].startsWith('-')) {
+        out.push('***REDACTED***');
+        i += 1;
+      }
+      continue;
+    }
+    out.push(redactSecretsInText(rawItem, extraSecrets));
+  }
+  return out;
+}
+
+function redactSecretsDeep(val, depth = 0, extraSecrets = []) {
   if (depth > 5 || val === null || val === undefined) return null;
-  if (typeof val === 'string') return redactSecretsInText(val).slice(0, 4000);
+  if (typeof val === 'string') return redactSecretsInText(val, extraSecrets).slice(0, 4000);
   if (typeof val === 'number' || typeof val === 'boolean') return val;
   if (Array.isArray(val)) {
-    return val.slice(0, 50).map((item) => redactSecretsDeep(item, depth + 1));
+    const sliced = val.slice(0, 50);
+    if (sliced.some((x) => typeof x === 'string' && (SECRET_CLI_FLAG_REGEX.test(x) || SECRET_CLI_INLINE_FLAG_REGEX.test(x)))) {
+      return redactCliArgsArray(sliced, extraSecrets);
+    }
+    return sliced.map((item) => redactSecretsDeep(item, depth + 1, extraSecrets));
   }
   if (typeof val === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(val).slice(0, 60)) {
-      if (/(?:apiKey|api_key|secret|password|token|privateKey)/i.test(k) && typeof v === 'string' && v.trim()) {
-        out[k] = '***REDACTED***';
+      if (/^vaultSecrets$/i.test(k)) {
+        if (Array.isArray(v)) {
+          out[k] = v.slice(0, 50).map((item) =>
+            item && typeof item === 'object'
+              ? { key: String(item.key || item.name || 'secret'), value: '***REDACTED***' }
+              : '***REDACTED***'
+          );
+        } else {
+          out[k] = '***REDACTED***';
+        }
+      } else if (
+        /(?:api[-_]?key|secret|password|passwd|passphrase|token|private[-_]?key|cookie|authorization|credential)/i.test(k) &&
+        v !== null &&
+        v !== undefined &&
+        typeof v !== 'boolean' &&
+        typeof v !== 'number'
+      ) {
+        if (typeof v === 'string') {
+          out[k] = v.trim() ? '***REDACTED***' : '';
+        } else {
+          out[k] = '***REDACTED***';
+        }
       } else {
-        out[k] = redactSecretsDeep(v, depth + 1);
+        out[k] = redactSecretsDeep(v, depth + 1, extraSecrets);
       }
     }
     return out;
   }
-  return String(val);
+  return redactSecretsInText(String(val), extraSecrets);
 }
 
-function extractUpstreamLlmError(status, rawText, parsedData) {
+function extractUpstreamLlmError(status, rawText, parsedData, extraSecrets = []) {
   let msg = '';
   if (parsedData && typeof parsedData === 'object') {
     if (typeof parsedData.error === 'string') {
@@ -4751,7 +5572,110 @@ function extractUpstreamLlmError(status, rawText, parsedData) {
   if (!msg && rawText) {
     msg = String(rawText).trim().slice(0, 320);
   }
-  return redactSecretsInText(msg || `HTTP ${status}`).slice(0, 400);
+  return redactSecretsInText(msg || `HTTP ${status}`, extraSecrets).slice(0, 400);
+}
+
+function isLocalOrPrivateHost(hostname) {
+  const raw = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!raw) return false;
+  if (
+    raw === 'localhost' ||
+    raw === '::1' ||
+    raw === 'host.docker.internal' ||
+    raw.endsWith('.local') ||
+    raw.endsWith('.lan')
+  ) {
+    return true;
+  }
+  const v4 = raw.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = v4.slice(1).map(Number);
+    if (a === 127) return true;
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    return false;
+  }
+  if (net.isIPv6(raw)) {
+    return raw === '::1' || raw.startsWith('fc') || raw.startsWith('fd') || raw.startsWith('fe80:');
+  }
+  return false;
+}
+
+function isOpenAiReasoningModel(modelName) {
+  const leaf = String(modelName || '').trim().toLowerCase().split('/').pop() || '';
+  return /^(?:o1|o3|o4|gpt-5)(?:$|[-_.\d])/.test(leaf);
+}
+
+function normalizeUpstreamLlmEndpoint(proto, rawBase, parsedBase, cleanModel, cleanApiKey) {
+  const cleanBase = rawBase.trim().replace(/\/+$/, '');
+  const hostLower = parsedBase.hostname.toLowerCase();
+  const pathClean = parsedBase.pathname.replace(/\/+$/, '');
+
+  if (proto === 'openai') {
+    if (pathClean.endsWith('/chat/completions')) {
+      return { endpoint: cleanBase };
+    }
+    if (hostLower === 'generativelanguage.googleapis.com') {
+      if (pathClean === '') {
+        return { endpoint: `${cleanBase}/v1beta/openai/chat/completions` };
+      }
+      if (pathClean === '/v1beta') {
+        return { endpoint: `${cleanBase}/openai/chat/completions` };
+      }
+      if (pathClean === '/v1beta/openai') {
+        return { endpoint: `${cleanBase}/chat/completions` };
+      }
+    }
+    if (
+      pathClean === '' ||
+      pathClean === '/compatible-mode' ||
+      (hostLower.endsWith('openrouter.ai') && pathClean === '/api') ||
+      (hostLower === 'api.groq.com' && pathClean === '/openai')
+    ) {
+      return { endpoint: `${cleanBase}/v1/chat/completions` };
+    }
+    return { endpoint: `${cleanBase}/chat/completions` };
+  }
+
+  if (proto === 'anthropic') {
+    if (pathClean.endsWith('/messages')) {
+      return { endpoint: cleanBase };
+    }
+    if (pathClean.endsWith('/v1')) {
+      return { endpoint: `${cleanBase}/messages` };
+    }
+    return { endpoint: `${cleanBase}/v1/messages` };
+  }
+
+  // proto === 'gemini'
+  const cleanGeminiModel = cleanModel.replace(/^models\//, '');
+  let effectiveGeminiKey = cleanApiKey;
+  if (cleanBase.includes(':generateContent')) {
+    const u = new URL(rawBase);
+    const urlKey = u.searchParams.get('key');
+    if (urlKey && !effectiveGeminiKey) {
+      effectiveGeminiKey = urlKey.trim();
+    }
+    u.searchParams.delete('key');
+    return { endpoint: u.toString(), effectiveGeminiKey };
+  }
+  if (pathClean === '') {
+    return {
+      endpoint: `${cleanBase}/v1beta/models/${encodeURIComponent(cleanGeminiModel)}:generateContent`,
+      effectiveGeminiKey,
+    };
+  }
+  if (pathClean.endsWith('/models')) {
+    return {
+      endpoint: `${cleanBase}/${encodeURIComponent(cleanGeminiModel)}:generateContent`,
+      effectiveGeminiKey,
+    };
+  }
+  return {
+    endpoint: `${cleanBase}/models/${encodeURIComponent(cleanGeminiModel)}:generateContent`,
+    effectiveGeminiKey,
+  };
 }
 
 async function callUpstreamLlm({
@@ -4777,12 +5701,10 @@ async function callUpstreamLlm({
 
   let parsedBase;
   try {
-    parsedBase = new URL(rawBase);
-    if (!['http:', 'https:'].includes(parsedBase.protocol)) {
-      throw new Error('Invalid protocol');
-    }
-  } catch {
-    throw new HttpError(400, `无效的 AI Base URL: "${rawBase}"`);
+    parsedBase = assertNotCloudMetadataUrl(rawBase);
+  } catch (err) {
+    if (err instanceof HttpError && err.statusCode === 403) throw err;
+    throw new HttpError(400, `无效的 AI Base URL: "${redactSecretsInText(rawBase)}"`);
   }
 
   const cleanModel = String(model || '').trim();
@@ -4790,14 +5712,16 @@ async function callUpstreamLlm({
     throw new HttpError(400, 'AI 模型名称 (model) 不能为空');
   }
 
-  const isLocalHost = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsedBase.hostname.toLowerCase());
   const cleanApiKey = String(apiKey || '').trim();
-  if (!cleanApiKey && !isLocalHost) {
-    throw new HttpError(400, 'API Key 不能为空（仅本地 localhost / 127.0.0.1 Ollama 服务可免密调用）');
+  const isOllamaToken = cleanApiKey.toLowerCase() === 'ollama';
+  const allowKeyless = isOllamaToken || isLocalOrPrivateHost(parsedBase.hostname);
+  if (!cleanApiKey && !allowKeyless) {
+    throw new HttpError(400, 'API Key 不能为空（仅本地 / 局域网私有节点或 apiKey="ollama" 可免密调用）');
   }
   if (/^\$\{VAULT\.[^}]+\}$/.test(cleanApiKey)) {
     throw new HttpError(400, `API Key 引用的保险箱凭据 ${cleanApiKey} 未找到或未解析，请先在密钥保险箱中配置`);
   }
+  const extraSecrets = cleanApiKey && !isOllamaToken ? [cleanApiKey] : [];
 
   const normalizedMessages = (Array.isArray(messages) ? messages : [])
     .filter((m) => m && typeof m === 'object' && String(m.content || '').trim())
@@ -4809,13 +5733,18 @@ async function callUpstreamLlm({
     throw new HttpError(400, 'messages 不能为空');
   }
 
-  const cleanBase = rawBase.replace(/\/+$/, '');
   const cleanSys = String(systemPrompt || '');
   const safeTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2;
   const safeMaxTokens = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Math.floor(Number(maxTokens)) : 4096;
   const safeTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.floor(Number(timeoutMs)) : 90_000;
 
-  let endpoint = '';
+  const { endpoint, effectiveGeminiKey } = normalizeUpstreamLlmEndpoint(
+    proto,
+    rawBase,
+    parsedBase,
+    cleanModel,
+    cleanApiKey
+  );
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -4824,29 +5753,30 @@ async function callUpstreamLlm({
   let requestBody = null;
 
   if (proto === 'openai') {
-    endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
     if (cleanApiKey) {
       headers.Authorization = `Bearer ${cleanApiKey}`;
     }
     const oaiMessages = cleanSys
       ? [{ role: 'system', content: cleanSys }, ...normalizedMessages]
       : normalizedMessages;
-    requestBody = {
-      model: cleanModel,
-      messages: oaiMessages,
-      temperature: safeTemp,
-      max_tokens: safeMaxTokens,
-      stream: false,
-    };
-  } else if (proto === 'anthropic') {
-    if (cleanBase.endsWith('/v1/messages')) {
-      endpoint = cleanBase;
-    } else if (cleanBase.endsWith('/v1')) {
-      endpoint = `${cleanBase}/messages`;
+    if (isOpenAiReasoningModel(cleanModel)) {
+      requestBody = {
+        model: cleanModel,
+        messages: oaiMessages,
+        max_completion_tokens: safeMaxTokens,
+        stream: false,
+      };
     } else {
-      endpoint = `${cleanBase}/v1/messages`;
+      requestBody = {
+        model: cleanModel,
+        messages: oaiMessages,
+        temperature: safeTemp,
+        max_tokens: safeMaxTokens,
+        stream: false,
+      };
     }
-    if (cleanApiKey) {
+  } else if (proto === 'anthropic') {
+    if (cleanApiKey && !isOllamaToken) {
       headers['x-api-key'] = cleanApiKey;
     }
     headers['anthropic-version'] = '2023-06-01';
@@ -4861,17 +5791,9 @@ async function callUpstreamLlm({
       })),
     };
   } else {
-    // proto === 'gemini'
-    const cleanGeminiModel = cleanModel.replace(/^models\//, '');
-    if (cleanBase.includes(':generateContent')) {
-      endpoint = cleanBase;
-    } else if (cleanBase.endsWith('/models')) {
-      endpoint = `${cleanBase}/${encodeURIComponent(cleanGeminiModel)}:generateContent?key=${encodeURIComponent(cleanApiKey)}`;
-    } else {
-      endpoint = `${cleanBase}/models/${encodeURIComponent(cleanGeminiModel)}:generateContent?key=${encodeURIComponent(cleanApiKey)}`;
-    }
-    if (cleanApiKey && !/[?&]key=/.test(endpoint)) {
-      headers['x-goog-api-key'] = cleanApiKey;
+    // proto === 'gemini' — always pass API key via x-goog-api-key header, never in URL query string
+    if (effectiveGeminiKey && !isOllamaToken) {
+      headers['x-goog-api-key'] = effectiveGeminiKey;
     }
     requestBody = {
       ...(cleanSys ? { systemInstruction: { parts: [{ text: cleanSys }] } } : {}),
@@ -4892,18 +5814,24 @@ async function callUpstreamLlm({
   let resp;
   let rawText = '';
   try {
-    resp = await fetch(endpoint, {
+    resp = await safeFetchChecked(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
-    rawText = await resp.text();
+    rawText = await readFetchTextBounded(resp, 4 * 1024 * 1024);
   } catch (err) {
+    if (err instanceof HttpError) {
+      throw err;
+    }
     if (err && err.name === 'AbortError') {
       throw new HttpError(502, `上游 AI 模型请求超时 (${safeTimeoutMs}ms)`);
     }
-    throw new HttpError(502, `无法连接上游 AI 接口 (${parsedBase.origin}): ${redactSecretsInText(err?.message || String(err))}`);
+    throw new HttpError(
+      502,
+      `无法连接上游 AI 接口 (${parsedBase.origin}): ${redactSecretsInText(err?.message || String(err), extraSecrets)}`
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -4918,13 +5846,16 @@ async function callUpstreamLlm({
   }
 
   if (!resp.ok) {
-    const errDetail = extractUpstreamLlmError(resp.status, rawText, data);
+    const errDetail = extractUpstreamLlmError(resp.status, rawText, data, extraSecrets);
     const statusOut = resp.status === 400 ? 400 : 502;
     throw new HttpError(statusOut, `上游 AI 接口返回错误 (HTTP ${resp.status}): ${errDetail}`);
   }
 
   if (!data || typeof data !== 'object') {
-    throw new HttpError(502, `上游 AI 接口未返回合法 JSON 响应: ${redactSecretsInText(rawText.slice(0, 200))}`);
+    throw new HttpError(
+      502,
+      `上游 AI 接口未返回合法 JSON 响应: ${redactSecretsInText(rawText.slice(0, 200), extraSecrets)}`
+    );
   }
 
   let reply = '';
@@ -4950,7 +5881,9 @@ async function callUpstreamLlm({
   } else {
     const parts = data?.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
-      reply = parts.map((p) => String(p?.text || '')).join('');
+      const nonThoughtParts = parts.filter((p) => p && !p.thought && typeof p.text === 'string');
+      const chosenParts = nonThoughtParts.length > 0 ? nonThoughtParts : parts;
+      reply = chosenParts.map((p) => String(p?.text || '')).join('');
     }
   }
 
@@ -4966,6 +5899,7 @@ async function collectServerDiagnosticSnapshot({
   includeOps = true,
   includeLogs = true,
   includeAudit = true,
+  extraSecrets = [],
 } = {}) {
   const [runtimes, disk] = await Promise.all([
     probeRuntimes(false).catch(() => ({ node: process.version })),
@@ -4979,8 +5913,8 @@ async function collectServerDiagnosticSnapshot({
       execCommandText('df', ['-h', '/'], 2500),
     ]);
     linuxOps = {
-      freeM: freeM || null,
-      dfRoot: dfRoot || null,
+      freeM: freeM ? redactSecretsInText(freeM, extraSecrets) : null,
+      dfRoot: dfRoot ? redactSecretsInText(dfRoot, extraSecrets) : null,
     };
   }
 
@@ -5013,11 +5947,11 @@ async function collectServerDiagnosticSnapshot({
     if (!proc || typeof proc.getLogs !== 'function') return [];
     const list = proc.getLogs(limit) || [];
     return list.slice(-limit).map((entry) => {
-      if (typeof entry === 'string') return redactSecretsInText(entry).slice(0, 500);
+      if (typeof entry === 'string') return redactSecretsInText(entry, extraSecrets).slice(0, 500);
       const ts = entry.ts || '';
       const lvl = entry.level || 'INFO';
       const src = entry.source || 'proc';
-      const msg = redactSecretsInText(String(entry.message || '')).slice(0, 500);
+      const msg = redactSecretsInText(String(entry.message || ''), extraSecrets).slice(0, 500);
       return `[${ts}] [${lvl}] [${src}] ${msg}`.trim();
     });
   };
@@ -5038,7 +5972,7 @@ async function collectServerDiagnosticSnapshot({
         };
     const tools = rec.proc && rec.proc.tools?.length > 0 ? rec.proc.tools : (rec.tools || []);
     const rawErr = metrics.lastError ?? rec.lastError ?? '';
-    const isErrorState = metrics.status === 'error' || Boolean(rawErr);
+    const isErrorState = metrics.status === 'error' || metrics.status === 'degraded' || Boolean(rawErr);
     if (isErrorState) errorMcpsCount += 1;
 
     const isTarget =
@@ -5047,6 +5981,7 @@ async function collectServerDiagnosticSnapshot({
         String(rec.slug).toLowerCase() === cleanTarget ||
         cleanTarget.endsWith(`-${String(rec.slug).toLowerCase()}`));
 
+    const isRunningWithPid = metrics.status === 'running' && metrics.pid;
     const item = {
       id: rec.id,
       slug: rec.slug,
@@ -5054,17 +5989,18 @@ async function collectServerDiagnosticSnapshot({
       status: metrics.status,
       pid: metrics.pid,
       uptimeSec: metrics.uptimeSec,
-      memoryMb: metrics.status === 'running' && metrics.pid ? readLinuxProcessRssMb(metrics.pid) : 0,
+      cpuPct: isRunningWithPid ? sampleLinuxProcessCpuPct(metrics.pid) : 0,
+      memoryMb: isRunningWithPid ? readLinuxProcessRssMb(metrics.pid) : 0,
       transport: rec.transport || 'stdio',
       bridgeMode: rec.bridgeMode || 'auto-http',
       exposedProtocol: computeExposedProtocol(rec.transport, rec.bridgeMode),
-      command: redactSecretsInText(rec.command || ''),
-      args: Array.isArray(rec.args) ? rec.args.map((a) => redactSecretsInText(String(a))) : [],
+      command: redactSecretsInText(rec.command || '', extraSecrets),
+      args: Array.isArray(rec.args) ? redactCliArgsArray(rec.args.map(String), extraSecrets) : [],
       envKeys: Object.keys(rec.env || {}),
       toolsCount: tools.length,
       requests24h: metrics.requests24h || 0,
       p95LatencyMs: metrics.p95LatencyMs || 0,
-      lastError: redactSecretsInText(rawErr),
+      lastError: redactSecretsInText(rawErr, extraSecrets),
     };
 
     if (includeLogs) {
@@ -5089,10 +6025,10 @@ async function collectServerDiagnosticSnapshot({
         label: s.label,
         status: s.status,
         durationMs: s.durationMs,
-        detail: redactSecretsInText(s.detail || ''),
+        detail: redactSecretsInText(s.detail || '', extraSecrets),
       })),
-      recentLines: (prog.logLines || []).slice(-25).map((l) => redactSecretsInText(l)),
-      error: redactSecretsInText(prog.error || ''),
+      recentLines: (prog.logLines || []).slice(-25).map((l) => redactSecretsInText(l, extraSecrets)),
+      error: redactSecretsInText(prog.error || '', extraSecrets),
       updatedAt: prog.updatedAt,
     });
   }
@@ -5105,7 +6041,7 @@ async function collectServerDiagnosticSnapshot({
         target: ev.target,
         status: ev.status,
         latencyMs: ev.latencyMs,
-        detail: redactSecretsInText(ev.detail || ''),
+        detail: redactSecretsInText(ev.detail || '', extraSecrets),
       }))
     : [];
 
@@ -5163,7 +6099,7 @@ async function handleAiTest(req, res, corsHeaders) {
     systemPrompt: 'You are a connectivity probe.',
     messages: [{ role: 'user', content: 'Reply with: OK' }],
     temperature: 0,
-    maxTokens: 32,
+    maxTokens: 256,
     timeoutMs: 25_000,
   });
   const latencyMs = Math.max(1, Date.now() - startMs);
@@ -5195,13 +6131,17 @@ async function handleAiDiagnose(req, res, corsHeaders) {
   const includeLogs = body.includeLogs !== false;
   const includeAudit = body.includeAudit !== false;
 
+  const providerKey = typeof provider.apiKey === 'string' ? provider.apiKey.trim() : '';
+  const extraSecrets = providerKey && providerKey.toLowerCase() !== 'ollama' ? [providerKey] : [];
+
   const snapshot = await collectServerDiagnosticSnapshot({
     targetMcpId,
     includeOps,
     includeLogs,
     includeAudit,
+    extraSecrets,
   });
-  const redactedClientContext = body.clientContext ? redactSecretsDeep(body.clientContext) : null;
+  const redactedClientContext = body.clientContext ? redactSecretsDeep(body.clientContext, 0, extraSecrets) : null;
   const systemPrompt = buildAiDiagnosticsSystemPrompt(snapshot, {
     mode,
     targetMcpId,
@@ -5212,7 +6152,7 @@ async function handleAiDiagnose(req, res, corsHeaders) {
   if (Array.isArray(body.messages)) {
     for (const m of body.messages) {
       if (!m || typeof m !== 'object') continue;
-      const content = redactSecretsInText(String(m.content || '').trim());
+      const content = redactSecretsInText(String(m.content || '').trim(), extraSecrets);
       if (!content) continue;
       chatMessages.push({
         role: m.role === 'assistant' ? 'assistant' : 'user',
@@ -5220,7 +6160,7 @@ async function handleAiDiagnose(req, res, corsHeaders) {
       });
     }
   }
-  const cleanUserPrompt = redactSecretsInText(String(body.userPrompt || '').trim());
+  const cleanUserPrompt = redactSecretsInText(String(body.userPrompt || '').trim(), extraSecrets);
   if (cleanUserPrompt) {
     const last = chatMessages[chatMessages.length - 1];
     if (!last || last.role !== 'user' || last.content !== cleanUserPrompt) {
@@ -5288,7 +6228,7 @@ async function handleAiDiagnose(req, res, corsHeaders) {
       target: targetMcpId ? `mcp:${targetMcpId}` : `node:${config.nodeId}`,
       status: 'error',
       latencyMs: Math.max(1, Date.now() - startMs),
-      detail: redactSecretsInText(err.message || 'AI diagnosis failed'),
+      detail: redactSecretsInText(err.message || 'AI diagnosis failed', extraSecrets),
     });
     throw err;
   }
@@ -5309,7 +6249,13 @@ async function routeRequest(req, res) {
     return;
   }
 
-  const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+  let urlObj;
+  try {
+    urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+  } catch {
+    sendJson(res, 400, { ok: false, error: 'Malformed request URL' }, corsHeaders);
+    return;
+  }
   const pathname = urlObj.pathname.replace(/\/+$/, '') || '/';
 
   const isApi = pathname === '/api' || pathname.startsWith('/api/');
@@ -5358,10 +6304,9 @@ async function routeRequest(req, res) {
   }
 
   // Strict Bearer token (or signed session token) verification on every /api/* and /mcp/* route
-  const isSseGet =
-    req.method === 'GET' &&
-    (pathname.endsWith('/logs/stream') || pathname.endsWith('/sse'));
-  const providedToken = extractRequestToken(req, urlObj, isSseGet);
+  const allowQueryToken =
+    isMcp || (req.method === 'GET' && pathname.endsWith('/logs/stream'));
+  const providedToken = extractRequestToken(req, urlObj, allowQueryToken);
 
   if (!isAuthorizedToken(providedToken)) {
     recordAudit({
@@ -5576,12 +6521,25 @@ async function routeRequest(req, res) {
     const slug = decodeURIComponent(gwMatch[1]);
     const sub = gwMatch[2] || '';
 
-    if (!sub && (req.method === 'POST' || req.method === 'DELETE')) {
-      await handleGatewayStreamableHttp(req, res, slug, corsHeaders);
+    if (!sub) {
+      if (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE') {
+        await handleGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders);
+        return;
+      }
+      sendJson(
+        res,
+        405,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Method ${req.method} Not Allowed` },
+        },
+        { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+      );
       return;
     }
     if (sub === 'sse' && req.method === 'GET') {
-      await handleGatewaySse(req, res, slug, corsHeaders);
+      await handleGatewaySse(req, res, slug, urlObj, corsHeaders);
       return;
     }
     if (sub === 'messages' && req.method === 'POST') {
@@ -5658,23 +6616,16 @@ async function getLocalAgentFileHashes() {
 
 function validateUpdateSourceBase(raw) {
   const candidate = String(raw || DEFAULT_UPDATE_SOURCE_BASE).trim().replace(/\/+$/, '');
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    throw new HttpError(400, 'Invalid update source URL');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new HttpError(400, 'Update source URL must use http:// or https://');
-  }
+  assertNotCloudMetadataUrl(candidate);
   return candidate;
 }
 
 async function fetchTextWithTimeout(url, timeoutMs = 15_000) {
+  assertNotCloudMetadataUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await safeFetchChecked(url, {
       method: 'GET',
       headers: {
         'User-Agent': `mcp-relay-agent/${AGENT_VERSION}`,
@@ -5682,7 +6633,7 @@ async function fetchTextWithTimeout(url, timeoutMs = 15_000) {
       },
       signal: controller.signal,
     });
-    const text = await res.text();
+    const text = await readFetchTextBounded(res, 4 * 1024 * 1024);
     return { ok: res.ok, status: res.status, text };
   } finally {
     clearTimeout(timer);
@@ -5780,15 +6731,22 @@ async function restartSelf(supervisor) {
     activeLogStreams.delete(logRes);
   }
 
+  if (debouncedRegistrySaveTimer) {
+    clearTimeout(debouncedRegistrySaveTimer);
+    debouncedRegistrySaveTimer = null;
+  }
+
+  const serverClosed = new Promise((resolve) => server.close(() => resolve()));
   const stopProcs = [...instances.values()].map((rec) =>
     rec.proc ? rec.proc.stop(3000).catch(() => {}) : Promise.resolve()
   );
 
+  await Promise.allSettled(stopProcs);
+  await saveRegistry();
   await Promise.allSettled([
-    ...stopProcs,
     registrySaveQueue,
     cronSaveQueue,
-    new Promise((resolve) => server.close(() => resolve())),
+    serverClosed,
   ]);
 
   if (supervisor === 'standalone') {
@@ -5946,15 +6904,22 @@ async function shutdown(signal) {
     activeLogStreams.delete(logRes);
   }
 
+  if (debouncedRegistrySaveTimer) {
+    clearTimeout(debouncedRegistrySaveTimer);
+    debouncedRegistrySaveTimer = null;
+  }
+
+  const serverClosed = new Promise((resolve) => server.close(() => resolve()));
   const stopProcs = [...instances.values()].map((rec) =>
     rec.proc ? rec.proc.stop(3000).catch(() => {}) : Promise.resolve()
   );
 
+  await Promise.allSettled(stopProcs);
+  await saveRegistry();
   await Promise.allSettled([
-    ...stopProcs,
     registrySaveQueue,
     cronSaveQueue,
-    new Promise((resolve) => server.close(() => resolve())),
+    serverClosed,
   ]);
 
   console.log('[mcp-relay-agent] All MCP child processes stopped. Bye.');

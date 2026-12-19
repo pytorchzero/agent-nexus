@@ -1701,6 +1701,12 @@
                       <button type="button" class="btn" id="btnGenAdminPass">随机生成</button>
                     </div>
                   </div>
+                  <div class="col-12" style="margin-top:4px;">
+                    <label class="checkbox-row">
+                      <input type="checkbox" id="fResetAdminAuth" />
+                      <span>升级时重置管理员密码（默认不勾选：若服务器已存在 admin-auth.json 则保留原有密码；勾选后将强制重置为上方密码）</span>
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1833,6 +1839,7 @@
         authType: 'agent',
         proxyMode: 'direct',
         sshHostAlias: '',
+        proxyJump: '',
         localKeys: [],
         activePollTimer: null,
         lastDeployResult: null,
@@ -1840,6 +1847,14 @@
       };
 
       const $ = (id) => document.getElementById(id);
+
+      function apiFetch(url, options = {}) {
+        const headers = Object.assign({}, options.headers || {});
+        if (window.__MCPR_TOKEN__) {
+          headers['X-Deployer-Token'] = window.__MCPR_TOKEN__;
+        }
+        return fetch(url, Object.assign({}, options, { headers }));
+      }
 
       function showToast(msg) {
         const el = $('toastEl');
@@ -1947,13 +1962,42 @@
         btn.addEventListener('click', () => {
           const inp = $(btn.getAttribute('data-toggle-input'));
           if (!inp) return;
+          if (inp.value === MASKED_SECRET) {
+            inp.dataset.hadMasked = '1';
+            inp.dataset.edited = '0';
+            inp.value = '';
+          }
           inp.type = inp.type === 'password' ? 'text' : 'password';
+        });
+      });
+
+      // Clear MASKED_SECRET placeholder automatically on focus so users never edit literal __MCPR_SAVED__,
+      // while restoring MASKED_SECRET on blur if unfocused without any edit so tabbing never wipes saved secrets.
+      ['fSshPassword', 'fSshPrivateKey', 'fKeyPassphrase', 'fAgentPassphrase', 'fAdminPass'].forEach((fieldId) => {
+        const el = $(fieldId);
+        if (!el) return;
+        el.addEventListener('focus', () => {
+          if (el.value === MASKED_SECRET) {
+            el.dataset.hadMasked = '1';
+            el.dataset.edited = '0';
+            el.value = '';
+          }
+        });
+        el.addEventListener('input', () => {
+          el.dataset.edited = '1';
+        });
+        el.addEventListener('blur', () => {
+          if (el.dataset.hadMasked === '1' && el.dataset.edited !== '1' && el.value === '') {
+            el.value = MASKED_SECRET;
+          }
         });
       });
 
       $('btnGenAdminPass').addEventListener('click', () => {
         const pwd = generatePassword(14);
         const inp = $('fAdminPass');
+        inp.dataset.hadMasked = '0';
+        inp.dataset.edited = '1';
         inp.value = pwd;
         inp.type = 'text';
         $('savedAdminPassHint').textContent = '';
@@ -1966,6 +2010,8 @@
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         const content = await file.text();
+        $('fSshPrivateKey').dataset.hadMasked = '0';
+        $('fSshPrivateKey').dataset.edited = '1';
         $('fSshPrivateKey').value = content;
         $('pickedKeyFileName').textContent = `已载入: ${file.name}`;
         showToast(`已读取私钥文件 ${file.name}`);
@@ -2006,6 +2052,7 @@
           authType: state.authType,
           identityFilePath: $('fIdentityFile').value.trim(),
           sshHostAlias: state.sshHostAlias || '',
+          proxyJump: state.proxyJump || '',
           sshPassword: $('fSshPassword').value,
           sshPrivateKey: $('fSshPrivateKey').value,
           sshPassphrase: passphrase,
@@ -2014,6 +2061,7 @@
           killPortConflict: $('fKillPortConflict').checked,
           adminUser: $('fAdminUser').value.trim() || 'admin',
           adminPass: $('fAdminPass').value,
+          resetAdminAuth: Boolean($('fResetAdminAuth') && $('fResetAdminAuth').checked),
           domain: $('fDomain').value.trim(),
           proxyMode: state.proxyMode,
         };
@@ -2022,12 +2070,20 @@
       function populateForm(t) {
         state.activeTargetId = t.id || '';
         state.sshHostAlias = t.sshHostAlias || '';
+        state.proxyJump = t.proxyJump || '';
         $('fName').value = t.name || '';
         $('fHost').value = t.host || '';
         $('fSshPort').value = t.sshPort || 22;
         $('fSshUser').value = t.sshUser || 'root';
         setAuthType(t.authType || 'agent');
         $('fIdentityFile').value = t.identityFilePath || '';
+        ['fSshPassword', 'fSshPrivateKey', 'fKeyPassphrase', 'fAgentPassphrase', 'fAdminPass'].forEach((fid) => {
+          const el = $(fid);
+          if (el) {
+            el.dataset.hadMasked = '0';
+            el.dataset.edited = '0';
+          }
+        });
         $('fSshPassword').value = t.hasPassword ? MASKED_SECRET : '';
         $('savedPwdHint').textContent = t.hasPassword ? '已保存本机加密档案（不修改可直接连接）' : '';
         $('fSshPrivateKey').value = t.hasPrivateKey ? MASKED_SECRET : '';
@@ -2037,6 +2093,7 @@
         $('fWebPort').value = t.webPort || 8443;
         $('fDeployRoot').value = t.deployRoot || '/opt/mcp-relay';
         $('fKillPortConflict').checked = Boolean(t.killPortConflict);
+        if ($('fResetAdminAuth')) $('fResetAdminAuth').checked = false;
         $('fAdminUser').value = t.adminUser || 'admin';
         if (t.hasAdminPass) {
           $('fAdminPass').type = 'password';
@@ -2058,12 +2115,20 @@
       function resetFormNew() {
         state.activeTargetId = '';
         state.sshHostAlias = '';
+        state.proxyJump = '';
         $('fName').value = '';
         $('fHost').value = '';
         $('fSshPort').value = 22;
         $('fSshUser').value = 'root';
         setAuthType('agent');
         $('fIdentityFile').value = '';
+        ['fSshPassword', 'fSshPrivateKey', 'fKeyPassphrase', 'fAgentPassphrase', 'fAdminPass'].forEach((fid) => {
+          const el = $(fid);
+          if (el) {
+            el.dataset.hadMasked = '0';
+            el.dataset.edited = '0';
+          }
+        });
         $('fSshPassword').value = '';
         $('savedPwdHint').textContent = '';
         $('fSshPrivateKey').value = '';
@@ -2073,6 +2138,7 @@
         $('fWebPort').value = 8443;
         $('fDeployRoot').value = '/opt/mcp-relay';
         $('fKillPortConflict').checked = false;
+        if ($('fResetAdminAuth')) $('fResetAdminAuth').checked = false;
         $('fAdminUser').value = 'admin';
         $('fAdminPass').type = 'text';
         $('fAdminPass').value = generatePassword(14);
@@ -2132,7 +2198,7 @@
           btn.addEventListener('click', async (ev) => {
             ev.stopPropagation();
             const id = btn.getAttribute('data-del');
-            const res = await fetch(`/api/targets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            const res = await apiFetch(`/api/targets/${encodeURIComponent(id)}`, { method: 'DELETE' });
             const data = await res.json();
             if (data.ok) {
               state.targets = data.targets || [];
@@ -2160,7 +2226,7 @@
           $('fHost').focus();
           return;
         }
-        const res = await fetch('/api/targets', {
+        const res = await apiFetch('/api/targets', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -2183,7 +2249,7 @@
         list.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-muted);">正在解析本机 ~/.ssh/config...</div>';
 
         try {
-          const res = await fetch('/api/ssh-config/import');
+          const res = await apiFetch('/api/ssh-config/import');
           const data = await res.json();
           $('sshConfigPathLabel').textContent = data.configPath || '~/.ssh/config';
           if (Array.isArray(data.localKeys)) {
@@ -2204,8 +2270,9 @@
                   <div class="ssh-host-alias">
                     <span>${escapeHtml(h.alias)}</span>
                     ${h.identityFileExists ? '<span class="badge badge-emerald">密钥就绪</span>' : '<span class="badge">默认 Agent</span>'}
+                    ${h.proxyJump ? `<span class="badge badge-cyan">跳板: ${escapeHtml(h.proxyJump)}</span>` : ''}
                   </div>
-                  <div class="ssh-host-sub">${escapeHtml(h.user)}@${escapeHtml(h.host)}:${escapeHtml(h.port)}${h.identityFile ? ` · ${escapeHtml(h.identityFile)}` : ''}</div>
+                  <div class="ssh-host-sub">${escapeHtml(h.user || 'root')}@${escapeHtml(h.host)}:${escapeHtml(h.port || 22)}${h.identityFile ? ` · ${escapeHtml(h.identityFile)}` : ''}</div>
                 </div>
                 <button type="button" class="btn btn-primary btn-sm" data-import-idx="${idx}">一键导入</button>
               </div>
@@ -2217,17 +2284,18 @@
             btn.addEventListener('click', async () => {
               const h = data.hosts[Number(btn.getAttribute('data-import-idx'))];
               if (!h) return;
-              const saveRes = await fetch('/api/targets', {
+              const saveRes = await apiFetch('/api/targets', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   name: h.alias,
                   host: h.host,
-                  sshPort: h.port || 22,
+                  sshPort: Number(h.port) || 22,
                   sshUser: h.user || 'root',
                   authType: 'agent',
                   identityFilePath: h.identityFileExists ? h.identityFile : '',
                   sshHostAlias: h.alias,
+                  proxyJump: h.proxyJump || '',
                   webPort: 8443,
                   deployRoot: '/opt/mcp-relay',
                   adminUser: 'admin',
@@ -2277,7 +2345,7 @@
         grid.innerHTML = '<div style="padding:14px;color:var(--text-secondary);">正在执行 TCP 握手与远端系统环境探针...</div>';
 
         try {
-          const res = await fetch('/api/ssh/test', {
+          const res = await apiFetch('/api/ssh/test', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -2401,14 +2469,21 @@
         $('heroWebUrl').href = result.webUrl;
         $('heroAdminUser').textContent = result.adminUser || 'admin';
 
-        const displayPass =
-          result.adminPass ||
-          (state.lastSubmittedAdminPass && state.lastSubmittedAdminPass !== MASKED_SECRET
-            ? state.lastSubmittedAdminPass
-            : '您已保存的管理员密码');
+        let displayPass;
+        if (result.adminAuthPreserved) {
+          displayPass = '已保留服务器原有管理员密码';
+        } else {
+          displayPass =
+            result.adminPass ||
+            (state.lastSubmittedAdminPass && state.lastSubmittedAdminPass !== MASKED_SECRET
+              ? state.lastSubmittedAdminPass
+              : '您已保存的管理员密码');
+        }
         $('heroAdminPass').textContent = displayPass;
         $('btnCopyAdminPass').style.display =
-          displayPass === '您已保存的管理员密码' ? 'none' : 'inline-block';
+          displayPass === '您已保存的管理员密码' || displayPass === '已保留服务器原有管理员密码'
+            ? 'none'
+            : 'inline-block';
 
         $('heroGatewayToken').textContent = result.gatewayToken || '';
         $('heroMcpPrefix').textContent = result.mcpGatewayPrefix || '';
@@ -2466,8 +2541,18 @@
           $('fHost').focus();
           return;
         }
-        if (payload.adminPass !== MASKED_SECRET && payload.adminPass.trim().length < 6) {
-          showToast('请设置至少 6 位的网页端管理员登录密码');
+        if (payload.resetAdminAuth) {
+          if (payload.adminPass !== MASKED_SECRET && payload.adminPass.trim().length < 6) {
+            showToast('已勾选重置管理员密码，请设置至少 6 位的新密码');
+            $('fAdminPass').focus();
+            return;
+          }
+        } else if (
+          payload.adminPass !== MASKED_SECRET &&
+          payload.adminPass.trim().length > 0 &&
+          payload.adminPass.trim().length < 6
+        ) {
+          showToast('网页端管理员登录密码长度至少需要 6 位');
           $('fAdminPass').focus();
           return;
         }
@@ -2494,7 +2579,7 @@
         deployCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         try {
-          const res = await fetch('/api/deploy', {
+          const res = await apiFetch('/api/deploy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -2506,10 +2591,13 @@
 
           renderStages(startData.stages || []);
           const jobId = startData.jobId;
+          let pollInFlight = false;
 
           const pollStatus = async () => {
+            if (pollInFlight) return;
+            pollInFlight = true;
             try {
-              const sRes = await fetch(`/api/deploy/${encodeURIComponent(jobId)}/status`);
+              const sRes = await apiFetch(`/api/deploy/${encodeURIComponent(jobId)}/status`);
               const job = await sRes.json();
               if (!job.ok) return;
 
@@ -2549,6 +2637,8 @@
               }
             } catch {
               // Keep polling smoothly
+            } finally {
+              pollInFlight = false;
             }
           };
 
@@ -2567,7 +2657,7 @@
       /* ---- Bootstrap Initial Data ---- */
       async function loadSavedTargets(autoPopulateFirst = true) {
         try {
-          const res = await fetch('/api/targets');
+          const res = await apiFetch('/api/targets');
           const data = await res.json();
           if (data.ok) {
             state.targets = data.targets || [];
@@ -2586,7 +2676,7 @@
       async function initApp() {
         resetFormNew();
         try {
-          const res = await fetch('/api/info');
+          const res = await apiFetch('/api/info');
           const info = await res.json();
           if (info.ok) {
             $('verLabel').textContent = `v${info.version}`;

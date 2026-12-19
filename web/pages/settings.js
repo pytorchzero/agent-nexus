@@ -412,7 +412,7 @@
       '  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;',
       '}',
       '.st-cat-btn:hover {',
-      '  background: rgba(255, 255, 255, 0.03);',
+      '  background: var(--bg-elevated);',
       '  color: var(--text-primary);',
       '}',
       '.st-cat-btn.is-active {',
@@ -464,7 +464,7 @@
       '}',
       '.st-rail-toggle:hover {',
       '  color: var(--text-secondary);',
-      '  background: rgba(255, 255, 255, 0.03);',
+      '  background: var(--bg-elevated);',
       '}',
       '.st-rail-toggle .material-symbols-outlined {',
       '  font-size: 15px;',
@@ -674,7 +674,7 @@
       '  width: 28px;',
       '  height: 28px;',
       '  border-radius: 9999px;',
-      '  border: 1px solid rgba(255, 255, 255, 0.14);',
+      '  border: 1px solid var(--border-strong);',
       '  cursor: pointer;',
       '  display: inline-flex;',
       '  align-items: center;',
@@ -720,7 +720,7 @@
       '  height: 22px;',
       '  border-radius: 9999px;',
       '  overflow: hidden;',
-      '  border: 1px solid rgba(255, 255, 255, 0.2);',
+      '  border: 1px solid var(--border-strong);',
       '  flex-shrink: 0;',
       '}',
       '.st-color-picker {',
@@ -1053,7 +1053,7 @@
       '  border-bottom: none;',
       '}',
       '.st-reg-table tbody tr:hover {',
-      '  background: rgba(255, 255, 255, 0.02);',
+      '  background: var(--bg-elevated);',
       '}',
       '.st-page-cell {',
       '  display: flex;',
@@ -1622,10 +1622,9 @@
         var activeCat = 'all';
         var query = '';
 
-        function renderAudit() {
-          var st = pCtx.store.getState();
-          var settings = normalizeSettings(st.settings);
-          var events = getAuditEvents(st);
+        var isAuditComposing = false;
+
+        function renderAuditRowsHtml(events) {
           var filtered = events.filter(function (ev) {
             if (activeCat !== 'all' && ev.category !== activeCat) return false;
             if (query) {
@@ -1634,6 +1633,37 @@
             }
             return true;
           });
+
+          if (!filtered.length) {
+            return '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-muted);">没有匹配当前筛选条件的审计事件</td></tr>';
+          }
+
+          return filtered.map(function (ev) {
+            var lvlTone = ev.level === 'ERROR' ? 'rose' : (ev.level === 'WARN' ? 'amber' : 'emerald');
+            return (
+              '<tr>' +
+                '<td><span class="wb-mono" style="color:var(--text-muted);">' + safeEscape(pCtx, ev.ts) + '</span></td>' +
+                '<td><span class="wb-badge wb-badge-' + lvlTone + '">' + safeEscape(pCtx, ev.level) + '</span></td>' +
+                '<td><span class="wb-badge wb-badge-neutral">' + safeEscape(pCtx, ev.category) + '</span></td>' +
+                '<td><code class="wb-mono" style="color:var(--accent);">' + safeEscape(pCtx, ev.server) + '</code></td>' +
+                '<td><span class="wb-mono" style="color:var(--text-secondary);">' + safeEscape(pCtx, ev.source) + '</span></td>' +
+                '<td>' + safeEscape(pCtx, ev.message) + '</td>' +
+              '</tr>'
+            );
+          }).join('');
+        }
+
+        function patchAuditRows() {
+          var tbody = pContainer.querySelector('[data-audit-tbody]');
+          if (!tbody) return;
+          var st = pCtx.store.getState();
+          tbody.innerHTML = renderAuditRowsHtml(getAuditEvents(st));
+        }
+
+        function renderAudit() {
+          var st = pCtx.store.getState();
+          var settings = normalizeSettings(st.settings);
+          var events = getAuditEvents(st);
           var runningMcps = (st.mcps || []).filter(function (m) { return m.status === 'running'; }).length;
 
           pContainer.innerHTML =
@@ -1680,22 +1710,8 @@
                   '<div class="st-table-wrap">' +
                     '<table class="st-reg-table">' +
                       '<thead><tr><th>时间</th><th>级别</th><th>分类</th><th>节点</th><th>来源</th><th>审计详情</th></tr></thead>' +
-                      '<tbody>' +
-                        (filtered.length
-                          ? filtered.map(function (ev) {
-                              var lvlTone = ev.level === 'ERROR' ? 'rose' : (ev.level === 'WARN' ? 'amber' : 'emerald');
-                              return (
-                                '<tr>' +
-                                  '<td><span class="wb-mono" style="color:var(--text-muted);">' + safeEscape(pCtx, ev.ts) + '</span></td>' +
-                                  '<td><span class="wb-badge wb-badge-' + lvlTone + '">' + safeEscape(pCtx, ev.level) + '</span></td>' +
-                                  '<td><span class="wb-badge wb-badge-neutral">' + safeEscape(pCtx, ev.category) + '</span></td>' +
-                                  '<td><code class="wb-mono" style="color:var(--accent);">' + safeEscape(pCtx, ev.server) + '</code></td>' +
-                                  '<td><span class="wb-mono" style="color:var(--text-secondary);">' + safeEscape(pCtx, ev.source) + '</span></td>' +
-                                  '<td>' + safeEscape(pCtx, ev.message) + '</td>' +
-                                '</tr>'
-                              );
-                            }).join('')
-                          : '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-muted);">没有匹配当前筛选条件的审计事件</td></tr>') +
+                      '<tbody data-audit-tbody>' +
+                        renderAuditRowsHtml(events) +
                       '</tbody>' +
                     '</table>' +
                   '</div>' +
@@ -1708,7 +1724,11 @@
           var catBtn = ev.target.closest('[data-audit-cat]');
           if (catBtn) {
             activeCat = catBtn.getAttribute('data-audit-cat') || 'all';
-            renderAudit();
+            var catBtns = pContainer.querySelectorAll('[data-audit-cat]');
+            for (var i = 0; i < catBtns.length; i++) {
+              catBtns[i].classList.toggle('is-active', catBtns[i].getAttribute('data-audit-cat') === activeCat);
+            }
+            patchAuditRows();
             return;
           }
           var actBtn = ev.target.closest('[data-audit-action="unmount"]');
@@ -1723,30 +1743,44 @@
           }
         }
 
+        function onCompositionStart(ev) {
+          if (ev.target && ev.target.matches('[data-audit-search]')) {
+            isAuditComposing = true;
+          }
+        }
+
+        function onCompositionEnd(ev) {
+          if (ev.target && ev.target.matches('[data-audit-search]')) {
+            isAuditComposing = false;
+            query = ev.target.value || '';
+            patchAuditRows();
+          }
+        }
+
         function onInput(ev) {
           if (ev.target && ev.target.matches('[data-audit-search]')) {
             query = ev.target.value || '';
-            var caret = ev.target.selectionStart;
-            renderAudit();
-            var nextInput = pContainer.querySelector('[data-audit-search]');
-            if (nextInput) {
-              nextInput.focus();
-              if (typeof caret === 'number') {
-                nextInput.setSelectionRange(caret, caret);
-              }
+            if (!isAuditComposing) {
+              patchAuditRows();
             }
           }
         }
 
         renderAudit();
         pContainer.addEventListener('click', onClick);
+        pContainer.addEventListener('compositionstart', onCompositionStart);
+        pContainer.addEventListener('compositionend', onCompositionEnd);
         pContainer.addEventListener('input', onInput);
         pContainer._auditRender = renderAudit;
+        pContainer._auditPatchRows = patchAuditRows;
 
         return function () {
           pContainer.removeEventListener('click', onClick);
+          pContainer.removeEventListener('compositionstart', onCompositionStart);
+          pContainer.removeEventListener('compositionend', onCompositionEnd);
           pContainer.removeEventListener('input', onInput);
           delete pContainer._auditRender;
+          delete pContainer._auditPatchRows;
         };
       },
       onStateChange: function (pState, pContainer) {
@@ -1754,6 +1788,8 @@
           var activeEl = document.activeElement;
           if (!activeEl || !activeEl.matches('[data-audit-search]')) {
             pContainer._auditRender();
+          } else if (typeof pContainer._auditPatchRows === 'function') {
+            pContainer._auditPatchRows();
           }
         }
       }
@@ -1841,6 +1877,16 @@
         var cancelBtn = bodyEl.querySelector('[data-role="cancel-btn"]');
         var confirmBtn = bodyEl.querySelector('[data-role="confirm-btn"]');
 
+        function isPlainObj(val) {
+          return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+        }
+
+        function unwrapConfigRoot(parsed) {
+          if (isPlainObj(parsed.state)) return parsed.state;
+          if (isPlainObj(parsed.data)) return parsed.data;
+          return parsed;
+        }
+
         function validateText() {
           var raw = (textarea.value || '').trim();
           if (!raw) {
@@ -1851,20 +1897,61 @@
           }
           try {
             var parsed = JSON.parse(raw);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            if (!isPlainObj(parsed)) {
               throw new Error('根节点必须为 JSON 对象');
             }
-            var root = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-            var srvCount = Array.isArray(root.servers) ? root.servers.length : 0;
-            var mcpCount = Array.isArray(root.mcps) ? root.mcps.length : 0;
-            var hasSettings = Boolean(root.settings && typeof root.settings === 'object');
-            if (!srvCount && !mcpCount && !hasSettings) {
-              throw new Error('未检测到有效的 servers、mcps 或 settings 配置字段');
+            var root = unwrapConfigRoot(parsed);
+            if (!isPlainObj(root)) {
+              throw new Error('配置数据节点必须为 JSON 对象');
             }
+
+            var hasServers = Array.isArray(root.servers);
+            var hasMcps = Array.isArray(root.mcps);
+            var hasSkills = Array.isArray(root.skills);
+            var hasVaultSecrets = Array.isArray(root.vaultSecrets);
+            var hasAiConfig = isPlainObj(root.aiConfig);
+            var hasAiReports = Array.isArray(root.aiReports);
+            var hasAgentRules = Array.isArray(root.agentRules);
+            var hasAgentProfiles = Array.isArray(root.agentProfiles);
+            var hasCronJobs = Array.isArray(root.cronJobs);
+            var hasAlertWebhooks = Array.isArray(root.alertWebhooks);
+            var hasCatalogCustom = Array.isArray(root.catalogCustom);
+            var hasSettings = isPlainObj(root.settings);
+
+            var hasAnySlice =
+              hasServers ||
+              hasMcps ||
+              hasSkills ||
+              hasVaultSecrets ||
+              hasAiConfig ||
+              hasAiReports ||
+              hasAgentRules ||
+              hasAgentProfiles ||
+              hasCronJobs ||
+              hasAlertWebhooks ||
+              hasCatalogCustom ||
+              hasSettings;
+
+            if (!hasAnySlice) {
+              throw new Error('未检测到有效的配置数据字段（servers、mcps、skills、vaultSecrets、aiConfig、settings 等）');
+            }
+
+            var summaryParts = [];
+            if (hasServers) summaryParts.push(root.servers.length + ' 台服务器');
+            if (hasMcps) summaryParts.push(root.mcps.length + ' 个 MCP 实例');
+            if (hasSkills && (root.skills.length > 0 || summaryParts.length === 0)) summaryParts.push(root.skills.length + ' 个 Skill');
+            if (hasVaultSecrets && (root.vaultSecrets.length > 0 || summaryParts.length === 0)) summaryParts.push(root.vaultSecrets.length + ' 项密钥');
+            if (hasAgentRules && (root.agentRules.length > 0 || summaryParts.length === 0)) summaryParts.push(root.agentRules.length + ' 份 Agent 规范');
+            if (hasAgentProfiles && (root.agentProfiles.length > 0 || summaryParts.length === 0)) summaryParts.push(root.agentProfiles.length + ' 个 Profile');
+            if (hasCronJobs && (root.cronJobs.length > 0 || summaryParts.length === 0)) summaryParts.push(root.cronJobs.length + ' 个定时任务');
+            if (hasAlertWebhooks && (root.alertWebhooks.length > 0 || summaryParts.length === 0)) summaryParts.push(root.alertWebhooks.length + ' 个告警通道');
+            if (hasCatalogCustom && (root.catalogCustom.length > 0 || summaryParts.length === 0)) summaryParts.push(root.catalogCustom.length + ' 个私有模板');
+            if (hasAiConfig) summaryParts.push('AI 诊断配置');
+            if (hasAiReports && (root.aiReports.length > 0 || summaryParts.length === 0)) summaryParts.push(root.aiReports.length + ' 份 AI 报告');
+            if (hasSettings) summaryParts.push('工作台偏好设置');
+
             statusBox.className = 'st-import-status is-ok';
-            statusBox.textContent =
-              'JSON 校验通过：检测到 ' + srvCount + ' 台服务器 · ' + mcpCount + ' 个 MCP 实例' +
-              (hasSettings ? ' · 包含工作台偏好设置' : '');
+            statusBox.textContent = 'JSON 校验通过：检测到 ' + summaryParts.join(' · ');
             confirmBtn.disabled = false;
             return true;
           } catch (err) {
@@ -1918,11 +2005,41 @@
           if (!validateText()) return;
           var raw = textarea.value.trim();
           try {
-            var res = ctx.store.importConfig(raw);
+            var parsed = JSON.parse(raw);
+            var root = unwrapConfigRoot(parsed);
+            var res = null;
+            try {
+              res = ctx.store.importConfig(root);
+            } catch (importErr) {
+              var onlyAiSlices = (isPlainObj(root.aiConfig) || Array.isArray(root.aiReports)) &&
+                !Array.isArray(root.servers) &&
+                !Array.isArray(root.mcps) &&
+                !Array.isArray(root.skills) &&
+                !Array.isArray(root.vaultSecrets) &&
+                !Array.isArray(root.agentRules) &&
+                !Array.isArray(root.agentProfiles) &&
+                !Array.isArray(root.cronJobs) &&
+                !Array.isArray(root.alertWebhooks) &&
+                !Array.isArray(root.catalogCustom) &&
+                !isPlainObj(root.settings);
+              if (!onlyAiSlices) throw importErr;
+            }
             if (res && typeof res === 'object' && res.ok === false) {
               statusBox.className = 'st-import-status is-err';
               statusBox.textContent = '导入失败：' + (res.error || '配置格式不受支持');
               return;
+            }
+            if (isPlainObj(root.aiConfig) && typeof ctx.store.updateAiConfig === 'function') {
+              ctx.store.updateAiConfig(root.aiConfig);
+            }
+            if (Array.isArray(root.aiReports) && typeof ctx.store.clearAiReports === 'function' && typeof ctx.store.addAiReport === 'function') {
+              var curReports = ctx.store.getState().aiReports || [];
+              if (curReports.length !== root.aiReports.length || (root.aiReports[0] && (!curReports[0] || curReports[0].id !== root.aiReports[0].id))) {
+                ctx.store.clearAiReports();
+                for (var ri = root.aiReports.length - 1; ri >= 0; ri--) {
+                  if (root.aiReports[ri]) ctx.store.addAiReport(root.aiReports[ri]);
+                }
+              }
             }
             if (typeof ctx.store.appendConsoleLog === 'function') {
               ctx.store.appendConsoleLog({
@@ -2272,7 +2389,7 @@
                     '<div class="st-pw-grid">' +
                       '<div>' +
                         '<label class="st-field-label" for="st-srv-pw-user">管理员用户名</label>' +
-                        '<input id="st-srv-pw-user" name="newUsername" class="wb-input" type="text" required minlength="2" placeholder="默认 admin" style="width:100%;" />' +
+                        '<input id="st-srv-pw-user" name="newUsername" class="wb-input" type="text" placeholder="默认 admin（留空保持不变）" style="width:100%;" />' +
                       '</div>' +
                       '<div>' +
                         '<label class="st-field-label" for="st-srv-pw-cur">当前登录密码 *</label>' +
@@ -2720,6 +2837,15 @@
             (nextState.servers || []).length + ' 台服务器 · ' +
             (nextState.mcps || []).length + ' 个 MCP · ~' +
             estimateStorageKb(nextState) + ' KB';
+        }
+
+        // Undo backup restore button
+        var undoBtn = container.querySelector('[data-role="restore-undo-btn"]');
+        if (undoBtn) {
+          var undoSnap = (curCtx.store && typeof curCtx.store.getUndoBackup === 'function')
+            ? curCtx.store.getUndoBackup()
+            : null;
+          undoBtn.style.display = undoSnap ? '' : 'none';
         }
 
         // Page Registry & Default Page options
@@ -3321,11 +3447,28 @@
           if (!authApi || typeof authApi.changeServerPassword !== 'function') return;
 
           var fd = new FormData(pwForm);
-          var newUsername = String(fd.get('newUsername') || '').trim();
+          var rawUsername = String(fd.get('newUsername') || '');
+          var newUsername = rawUsername.trim();
           var currentPassword = String(fd.get('currentPassword') || '');
           var newPassword = String(fd.get('newPassword') || '');
           var confirmPassword = String(fd.get('confirmPassword') || '');
 
+          if ((rawUsername.length > 0 || newUsername.length > 0) && newUsername.length < 2) {
+            if (statusEl) {
+              statusEl.style.display = 'block';
+              statusEl.className = 'st-import-status is-err';
+              statusEl.textContent = '管理员用户名去除首尾空格后至少需要 2 个字符';
+            }
+            return;
+          }
+          if (!currentPassword) {
+            if (statusEl) {
+              statusEl.style.display = 'block';
+              statusEl.className = 'st-import-status is-err';
+              statusEl.textContent = '请输入当前登录密码';
+            }
+            return;
+          }
           if (newPassword.length < 6) {
             if (statusEl) {
               statusEl.style.display = 'block';

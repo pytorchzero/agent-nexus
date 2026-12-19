@@ -113,9 +113,9 @@
     {
       id: 'claude',
       label: 'Claude Code',
-      defaultDir: '~/.claude',
-      defaultFile: '.mcp.json',
-      pathHint: '~/.claude.json 或项目根目录 .mcp.json',
+      defaultDir: '~',
+      defaultFile: '.claude.json',
+      pathHint: '全局 ~/.claude.json（或项目根目录 ./.mcp.json）',
       formatEntry: function (endpointUrl, isSse, headers) {
         return {
           type: isSse ? 'sse' : 'http',
@@ -409,18 +409,26 @@
     return tag;
   }
 
+  function escapeBashDoubleQuoted(str) {
+    return String(str == null ? '' : str).replace(/(["\\$`])/g, '\\$1');
+  }
+
+  function psSingleQuote(str) {
+    return "'" + String(str == null ? '' : str).replace(/'/g, "''") + "'";
+  }
+
   function normalizeBashPath(rawPath) {
     var p = String(rawPath || '').trim().replace(/\\/g, '/');
     if (p === '~') return '"$HOME"';
-    if (p.indexOf('~/') === 0) return '"$HOME/' + p.slice(2).replace(/"/g, '\\"') + '"';
-    return '"' + p.replace(/"/g, '\\"') + '"';
+    if (p.indexOf('~/') === 0) return '"$HOME/' + escapeBashDoubleQuoted(p.slice(2)) + '"';
+    return '"' + escapeBashDoubleQuoted(p) + '"';
   }
 
   function normalizePsPath(rawPath) {
     var p = String(rawPath || '').trim().replace(/\//g, '\\');
     if (p === '~') return '$HOME';
-    if (p.indexOf('~\\') === 0) return '(Join-Path $HOME "' + p.slice(2).replace(/"/g, '`"') + '")';
-    return '"' + p.replace(/"/g, '`"') + '"';
+    if (p.indexOf('~\\') === 0) return '(Join-Path $HOME ' + psSingleQuote(p.slice(2)) + ')';
+    return psSingleQuote(p);
   }
 
   function generateRuleInstallCommand(rule, shellType) {
@@ -467,7 +475,7 @@
       var extraPath = normalizeBashPath(paths[i]);
       shLines.push('mkdir -p "$(dirname ' + extraPath + ')" && cp ' + firstBashPath + ' ' + extraPath);
     }
-    shLines.push('echo "Done! Installed ' + (rule.targetFile || 'rule') + ' to ' + paths.length + ' path(s)."');
+    shLines.push('echo "Done! Installed ' + escapeBashDoubleQuoted(rule.targetFile || 'rule') + ' to ' + paths.length + ' path(s)."');
     return shLines.join('\n');
   }
 
@@ -516,7 +524,16 @@
       );
       var endpointUrl = isSse && !/\/sse$/i.test(baseUrl) ? (baseUrl + '/sse') : baseUrl;
 
-      var rawToken = (server && server.token) ? String(server.token) : 'YOUR_MCP_RELAY_TOKEN';
+      var isSelfHost = Boolean(
+        (server && (server.isSelfHost || server.id === 'srv-self-host')) ||
+        mcp.serverId === 'srv-self-host'
+      );
+      var gwToken = (isSelfHost && global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken)
+        ? String(global.MCPRelay.gatewayInfo.gatewayToken)
+        : '';
+      var rawToken = (server && server.token)
+        ? String(server.token)
+        : (gwToken || 'YOUR_MCP_RELAY_TOKEN');
       var displayToken = maskTokens && rawToken !== 'YOUR_MCP_RELAY_TOKEN'
         ? (rawToken.slice(0, 10) + '••••••••' + rawToken.slice(-4))
         : rawToken;
@@ -594,7 +611,7 @@
           (sk.files || []).forEach(function (f) {
             var b64 = f.encoding === 'base64' ? f.content : utf8ToBase64(f.content || '');
             var relWin = sanitizeRelFileName(f.path, 'SKILL.md').replace(/\//g, '\\');
-            ps.push('  Write-RelayB64 (Join-Path (Join-Path $SDir "' + sk.slug + '") "' + relWin + '") "' + b64 + '"');
+            ps.push('  Write-RelayB64 (Join-Path (Join-Path $SDir ' + psSingleQuote(sk.slug) + ') ' + psSingleQuote(relWin) + ') "' + b64 + '"');
           });
         });
         ps.push('}');
@@ -608,7 +625,7 @@
       }
 
       ps.push('');
-      ps.push('Write-Host "Done! Profile \'' + profile.name.replace(/'/g, '') + '\' synced successfully." -ForegroundColor Green');
+      ps.push('Write-Host ' + psSingleQuote("Done! Profile '" + profile.name + "' synced successfully.") + ' -ForegroundColor Green');
       return ps.join('\n');
     }
 
@@ -648,7 +665,7 @@
         (sk.files || []).forEach(function (f) {
           var b64 = f.encoding === 'base64' ? f.content : utf8ToBase64(f.content || '');
           var rel = sanitizeRelFileName(f.path, 'SKILL.md');
-          sh.push('  write_relay_b64 "$SDIR/' + sk.slug + '/' + rel + '" "' + b64 + '"');
+          sh.push('  write_relay_b64 "$SDIR/' + escapeBashDoubleQuoted(sk.slug + '/' + rel) + '" "' + b64 + '"');
         });
       });
       sh.push('done');
@@ -662,7 +679,7 @@
     }
 
     sh.push('');
-    sh.push('echo "Done! Synced profile: ' + profile.name.replace(/"/g, '\\"') + '"');
+    sh.push('echo "Done! Synced profile: ' + escapeBashDoubleQuoted(profile.name) + '"');
     return sh.join('\n');
   }
 
@@ -875,6 +892,7 @@
     mount: function (container, ctx) {
       injectStyles();
 
+      var isUnmounted = false;
       var route = ctx.routeParams || {};
       var uiState = {
         activeTab: route.tab === 'profiles' ? 'profiles' : 'rules',
@@ -945,12 +963,16 @@
           }
         });
 
-        // Unique remote nodes covered across all rules' syncMap
+        // Unique remote nodes covered across all rules' syncMap (intersected with existing state.servers)
+        var existingServerIds = {};
+        servers.forEach(function (s) {
+          if (s && s.id) existingServerIds[s.id] = true;
+        });
         var coveredServerSet = {};
         rules.forEach(function (r) {
           var sm = r && r.syncMap && typeof r.syncMap === 'object' ? r.syncMap : {};
           Object.keys(sm).forEach(function (sid) {
-            if (sm[sid]) coveredServerSet[sid] = true;
+            if (sm[sid] && existingServerIds[sid]) coveredServerSet[sid] = true;
           });
         });
         var coveredNodesCount = Object.keys(coveredServerSet).length;
@@ -1075,7 +1097,9 @@
                 : ['~/.claude/' + sanitizeRelFileName(rule.targetFile, 'CLAUDE.md')];
               var tags = Array.isArray(rule.tags) ? rule.tags : [];
               var syncMap = rule.syncMap && typeof rule.syncMap === 'object' ? rule.syncMap : {};
-              var syncedIds = Object.keys(syncMap).filter(function (sid) { return Boolean(syncMap[sid]); });
+              var syncedIds = Object.keys(syncMap).filter(function (sid) {
+                return Boolean(syncMap[sid]) && servers.some(function (s) { return s && s.id === sid; });
+              });
 
               var syncBadgesHtml = syncedIds.length > 0
                 ? syncedIds.map(function (sid) {
@@ -1472,6 +1496,7 @@
       /* ---------------- Full & Targeted Rendering ---------------- */
 
       function renderAll() {
+        if (isUnmounted) return;
         var state = getState();
         var rulesCount = (state.agentRules || []).length;
         var profilesCount = (state.agentProfiles || []).length;
@@ -1507,6 +1532,7 @@
       }
 
       function refreshRulesListOnly() {
+        if (isUnmounted) return;
         var slot = container.querySelector('#ac-rules-list-slot');
         if (slot) {
           slot.innerHTML = renderRulesGridHtml(getState());
@@ -1514,6 +1540,7 @@
       }
 
       function refreshProfileDerivedSlots() {
+        if (isUnmounted) return;
         var state = getState();
         var activeProfile = resolveActiveProfile(state);
         var metricsSlot = container.querySelector('#ac-metrics-slot');
@@ -1961,7 +1988,7 @@
                     '<div class="ac-field">' +
                       '<label for="ac-push-custom-dir">添加自定义远端目录</label>' +
                       '<div style="display:flex;gap:6px">' +
-                        '<input id="ac-push-custom-dir" class="wb-input wb-mono" placeholder="如 /opt/workspace" style="flex:1" />' +
+                        '<input id="ac-push-custom-dir" class="wb-input wb-mono" placeholder="如 ~/workspace 或 /opt/mcp-relay/configs" style="flex:1" />' +
                         '<button type="button" class="wb-btn wb-btn-sm" data-p-act="add-dir" style="height:39px">添加</button>' +
                       '</div>' +
                     '</div>' +
@@ -2095,6 +2122,7 @@
                   if (okCount > 0 && typeof opts.onSynced === 'function') {
                     opts.onSynced(syncPatch, okCount);
                   }
+                  if (isUnmounted) return;
                   if (okCount === results.length) {
                     ctx.ui.toast('推送成功：已写入 ' + okCount + ' 台远端服务器', 'success');
                   } else if (okCount > 0) {
@@ -2102,7 +2130,7 @@
                   } else {
                     ctx.ui.toast('推送失败，请检查服务器连通性与 Token', 'error');
                   }
-                  draw();
+                  if (document.body.contains(bodyEl)) draw();
                 });
               }
             });
@@ -2230,7 +2258,7 @@
               name: existing.name || '',
               description: existing.description || '',
               isDefault: Boolean(existing.isDefault),
-              clients: Array.isArray(existing.clients) ? existing.clients.slice() : ['claude', 'cursor', 'antigravity', 't3-code', 'codex']
+              clients: Array.isArray(existing.clients) && existing.clients.length ? existing.clients.slice() : ['claude', 'cursor', 'antigravity', 't3-code', 'codex']
             }
           : {
               name: '',
@@ -2301,7 +2329,7 @@
               form.querySelectorAll('input[name="clients"]:checked').forEach(function (el) {
                 clients.push(el.value);
               });
-              if (clients.length === 0) clients = ['claude', 'cursor', 'antigravity', 't3-code'];
+              if (clients.length === 0) clients = ['claude', 'cursor', 'antigravity', 't3-code', 'codex'];
 
               var saved;
               withInternalMutation(function () {
@@ -2445,7 +2473,7 @@
               confirmText: '确认删除',
               danger: true
             }).then(function (ok) {
-              if (!ok) return;
+              if (!ok || isUnmounted) return;
               withInternalMutation(function () {
                 ctx.store.deleteAgentRule(rule.id);
                 // Clean dangling references from profiles
@@ -2488,7 +2516,7 @@
               confirmText: '确认删除',
               danger: true
             }).then(function (ok) {
-              if (!ok) return;
+              if (!ok || isUnmounted) return;
               withInternalMutation(function () {
                 ctx.store.deleteAgentProfile(prof.id);
               });
@@ -2633,11 +2661,11 @@
       container.addEventListener('click', onContainerClick);
       container.addEventListener('keydown', onContainerKeydown);
 
-      activeApi = {
+      var pageApi = {
         openRuleDrawer: openRuleDrawer,
         openProfileModal: openProfileModal,
         refreshFromExternal: function () {
-          if (internalMutation) return;
+          if (isUnmounted || internalMutation) return;
           var activeEl = document.activeElement;
           if (activeEl && container.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
             // Preserve focus on active form control; only update non-focused metrics & tab counts
@@ -2653,15 +2681,19 @@
           renderAll();
         }
       };
+      activeApi = pageApi;
 
       renderAll();
 
       return function cleanup() {
+        isUnmounted = true;
         container.removeEventListener('input', onContainerInput);
         container.removeEventListener('change', onContainerChange);
         container.removeEventListener('click', onContainerClick);
         container.removeEventListener('keydown', onContainerKeydown);
-        activeApi = null;
+        if (activeApi === pageApi) {
+          activeApi = null;
+        }
       };
     },
 

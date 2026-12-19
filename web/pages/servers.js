@@ -819,7 +819,7 @@
       '  cursor: pointer;',
       '  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;',
       '}',
-      '.srv-env-pill:hover { color: var(--text-primary, #F1F5F9); background: rgba(255,255,255,0.03); }',
+      '.srv-env-pill:hover { color: var(--text-primary, #F1F5F9); background: var(--bg-elevated); }',
       '.srv-env-pill.is-active {',
       '  background: var(--accent-soft, rgba(34,211,238,0.12));',
       '  color: var(--accent, #22D3EE);',
@@ -863,7 +863,7 @@
       '  color: inherit;',
       '}',
       '.srv-item:hover {',
-      '  background: rgba(255,255,255,0.03);',
+      '  background: var(--bg-elevated);',
       '}',
       '.srv-item.is-selected {',
       '  background: var(--bg-elevated, #1D2130);',
@@ -928,11 +928,11 @@
       '  font-variant-numeric: tabular-nums;',
       '  flex-shrink: 0;',
       '}',
-      '.srv-lat-fast { color: rgba(16, 185, 129, 0.85); }',
-      '.srv-lat-mid { color: rgba(245, 158, 11, 0.88); }',
-      '.srv-lat-slow { color: rgba(244, 63, 94, 0.88); }',
+      '.srv-lat-fast { color: var(--emerald); }',
+      '.srv-lat-mid { color: var(--amber); }',
+      '.srv-lat-slow { color: var(--rose); }',
       '.srv-lat-muted { color: var(--text-muted, #64748B); }',
-      '.srv-lat-offline { color: rgba(244, 63, 94, 0.72); }',
+      '.srv-lat-offline { color: var(--rose); opacity: 0.82; }',
       '.srv-item-line2 {',
       '  padding-left: 16px;',
       '  display: flex;',
@@ -949,7 +949,7 @@
       '  overflow: hidden;',
       '  text-overflow: ellipsis;',
       '}',
-      '.srv-item-bare-label { color: rgba(245, 158, 11, 0.88); }',
+      '.srv-item-bare-label { color: var(--amber); }',
       '.srv-sep { opacity: 0.5; flex-shrink: 0; }',
       '/* Right Panel: Focused Single-Tab Detail Workspace (max 860px) */',
       '.srv-detail {',
@@ -1008,12 +1008,12 @@
       '  margin: 0 4px;',
       '}',
       '.srv-act-delete {',
-      '  color: rgba(244, 63, 94, 0.82) !important;',
+      '  color: var(--rose) !important;',
       '}',
       '.srv-act-delete:hover:not(:disabled) {',
       '  color: var(--rose, #F43F5E) !important;',
       '  background: var(--rose-soft, rgba(244,63,94,0.12)) !important;',
-      '  border-color: rgba(244,63,94,0.24) !important;',
+      '  border-color: var(--rose-border, rgba(244,63,94,0.24)) !important;',
       '}',
       '.srv-act-test {',
       '  background: var(--bg-card, #151822) !important;',
@@ -1030,7 +1030,7 @@
       '  color: var(--accent, #22D3EE) !important;',
       '}',
       '.srv-act-bootstrap:hover:not(:disabled) {',
-      '  background: rgba(34,211,238,0.18) !important;',
+      '  background: var(--accent-soft) !important;',
       '  border-color: var(--accent, #22D3EE) !important;',
       '}',
       '/* Sleek Horizontal Underline Sub-Tab Bar */',
@@ -1082,7 +1082,7 @@
       '  color: var(--text-muted, #64748B);',
       '  padding: 1px 6px;',
       '  border-radius: 9999px;',
-      '  background: rgba(255,255,255,0.04);',
+      '  background: var(--bg-elevated);',
       '}',
       '.srv-subtab.is-active .srv-tab-count {',
       '  color: var(--accent, #22D3EE);',
@@ -1222,6 +1222,10 @@
       '  color: var(--accent, #22D3EE);',
       '  border-color: var(--border-default, rgba(255,255,255,0.08));',
       '}',
+      'html[data-theme="light"] .srv-seg-btn.is-active {',
+      '  background: var(--bg-card);',
+      '  box-shadow: 0 1px 2px rgba(15,23,42,0.06);',
+      '}',
       '/* Secret / Key Input Group */',
       '.srv-input-group {',
       '  display: flex;',
@@ -1356,7 +1360,7 @@
       '  cursor: pointer;',
       '  transition: background 140ms ease, color 140ms ease;',
       '}',
-      '.srv-collapse-trigger:hover { background: rgba(255,255,255,0.025); color: var(--text-primary, #F1F5F9); }',
+      '.srv-collapse-trigger:hover { background: var(--bg-elevated); color: var(--text-primary, #F1F5F9); }',
       '.srv-collapse-body {',
       '  padding: 16px;',
       '  border-top: 1px solid var(--border-subtle, rgba(255,255,255,0.06));',
@@ -1395,7 +1399,7 @@
       '  padding: 12px 18px;',
       '  border-radius: 10px;',
       '  background: var(--bg-elevated, #1D2130);',
-      '  border: 1px solid rgba(245,158,11,0.34);',
+      '  border: 1px solid var(--amber-border, rgba(245,158,11,0.34));',
       '  font-size: 13px;',
       '  color: var(--text-primary, #F1F5F9);',
       '}',
@@ -1410,7 +1414,8 @@
       '  font-size: 10.5px;',
       '  padding: 1px 5px;',
       '  border-radius: 4px;',
-      '  background: rgba(0,0,0,0.22);',
+      '  background: var(--bg-inset);',
+      '  border: 1px solid var(--border-subtle);',
       '  margin-left: 4px;',
       '}',
       '/* Bootstrap Panel */',
@@ -1418,7 +1423,7 @@
       '  padding: 16px 18px;',
       '  border-radius: 10px;',
       '  background: var(--amber-soft, rgba(245,158,11,0.09));',
-      '  border: 1px solid rgba(245,158,11,0.3);',
+      '  border: 1px solid var(--amber-border, rgba(245,158,11,0.3));',
       '  display: flex;',
       '  align-items: flex-start;',
       '  gap: 12px;',
@@ -1448,12 +1453,12 @@
       '}',
       '.srv-rt-pill.is-ok {',
       '  color: var(--emerald, #10B981);',
-      '  border-color: rgba(16,185,129,0.28);',
+      '  border-color: var(--emerald-border, rgba(16,185,129,0.28));',
       '  background: var(--emerald-soft, rgba(16,185,129,0.09));',
       '}',
       '.srv-rt-pill.is-bridge {',
       '  color: var(--violet, #A78BFA);',
-      '  border-color: rgba(167,139,250,0.3);',
+      '  border-color: var(--violet-border, rgba(167,139,250,0.3));',
       '  background: var(--violet-soft, rgba(167,139,250,0.1));',
       '}',
       '.srv-method-tabs {',
@@ -1495,7 +1500,7 @@
       '  gap: 10px;',
       '  padding: 9px 14px;',
       '  border-bottom: 1px solid var(--border-subtle, rgba(255,255,255,0.06));',
-      '  background: rgba(255,255,255,0.015);',
+      '  background: var(--bg-elevated);',
       '}',
       '.srv-code-filename {',
       '  font-family: var(--font-mono, monospace);',
@@ -1620,8 +1625,8 @@
       '  flex-direction: column;',
       '  gap: 7px;',
       '}',
-      '.srv-diag-row.is-fail { border-color: rgba(244,63,94,0.3); }',
-      '.srv-diag-row.is-warn { border-color: rgba(245,158,11,0.28); }',
+      '.srv-diag-row.is-fail { border-color: var(--rose-border, rgba(244,63,94,0.3)); }',
+      '.srv-diag-row.is-warn { border-color: var(--amber-border, rgba(245,158,11,0.28)); }',
       '.srv-diag-main {',
       '  display: flex;',
       '  align-items: center;',
@@ -3776,7 +3781,7 @@
       if (u.checking || u.updating) return;
       u.checking = true;
       u.error = null;
-      if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+      if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
         renderBootstrapTab(srv);
       }
       adapter.checkAgentUpdate(getEffectiveServer(srv), u.sourceBase).then(
@@ -3791,7 +3796,7 @@
               : (srv.name + ' 已是最新版本 (v' + res.currentVersion + ')'),
             res.hasUpdate ? 'info' : 'success'
           );
-          if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+          if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
             renderBootstrapTab(getServerById(serverId) || srv);
           }
         },
@@ -3800,7 +3805,7 @@
           u.checking = false;
           u.error = (err && err.message) || '检查更新失败';
           safeToast(ui, srv.name + ' 检查更新失败：' + u.error, 'error');
-          if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+          if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
             renderBootstrapTab(getServerById(serverId) || srv);
           }
         }
@@ -3815,7 +3820,7 @@
       u.updating = true;
       u.error = null;
       u.steps = [];
-      if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+      if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
         renderBootstrapTab(srv);
       }
       return adapter.selfUpdateAgent(getEffectiveServer(srv), { sourceBase: u.sourceBase, autoRestart: true }, function (step) {
@@ -3823,7 +3828,7 @@
         var idx = u.steps.findIndex(function (s) { return s.id === step.id; });
         if (idx >= 0) u.steps[idx] = step;
         else u.steps.push(step);
-        if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+        if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
           var card = els.tabPanel.querySelector('#srv-self-update-card');
           if (card) renderBootstrapTab(getServerById(serverId) || srv);
         }
@@ -3838,11 +3843,11 @@
             files: []
           };
           safeToast(ui, srv.name + ' Agent 已更新至 v' + (res.liveVersion || res.nextVersion || '1.3.0') + (res.recovered ? ' 并恢复在线' : ''), 'success');
-          if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+          if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
             renderBootstrapTab(getServerById(serverId) || srv);
           }
-          renderNodeHeader(getServerById(serverId) || srv);
-          renderServerList();
+          renderNodeHeader();
+          renderLeftList();
           return true;
         },
         function (err) {
@@ -3850,7 +3855,7 @@
           u.updating = false;
           u.error = (err && err.message) || '自更新失败';
           safeToast(ui, srv.name + ' 自更新失败：' + u.error, 'error');
-          if (uiState.selectedId === serverId && uiState.activeTab === 'bootstrap') {
+          if (uiState.selectedServerId === serverId && uiState.activeTab === 'bootstrap') {
             renderBootstrapTab(getServerById(serverId) || srv);
           }
           return false;
@@ -3879,9 +3884,14 @@
         });
       });
       chain.then(function () {
-        if (destroyed) return;
         uiState.batchUpdate.running = false;
-        safeToast(ui, '批量更新完成：' + okCount + '/' + readyList.length + ' 台节点成功更新并重启', okCount === readyList.length ? 'success' : 'warn');
+        if (destroyed) return;
+        safeToast(ui, '批量更新完成：' + okCount + '/' + readyList.length + ' 台节点成功更新并重启', okCount === readyList.length ? 'success' : 'warning');
+      }).catch(function (err) {
+        uiState.batchUpdate.running = false;
+        if (!destroyed) {
+          safeToast(ui, '批量更新异常中断：' + ((err && err.message) || '未知错误'), 'error');
+        }
       });
     }
 
@@ -4148,7 +4158,7 @@
 
       if (adapter && typeof adapter.checkSshBridgeHealth === 'function') {
         adapter.checkSshBridgeHealth(1500, server).then(function (br) {
-          if (destroyed || uiState.activeTab !== 'diagnostics' || uiState.selectedId !== server.id) return;
+          if (destroyed || uiState.activeTab !== 'diagnostics' || uiState.selectedServerId !== server.id) return;
           var iconEl = els.tabPanel.querySelector('#srv-ssh-bridge-icon');
           var textEl = els.tabPanel.querySelector('#srv-ssh-bridge-text');
           var copyEl = els.tabPanel.querySelector('#srv-copy-bridge-cmd');

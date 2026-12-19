@@ -205,53 +205,52 @@
     return keys;
   }
 
-  function getCloudSyncSummary() {
-    var cs = global.MCPRelay && global.MCPRelay.cloudSync;
-    if (!cs || typeof cs.getConfig !== 'function') {
-      return {
-        value: '仅本地存储',
-        sub: '点击前往云同步设置',
-        tone: 'muted',
-        icon: 'cloud_off'
-      };
-    }
-    var cfg = cs.getConfig() || {};
-    var status = typeof cs.getStatus === 'function' ? (cs.getStatus() || {}) : {};
-    var hasPassphrase = Boolean(String(cfg.passphrase || '').trim());
-    var configured = typeof cs.isConfigured === 'function' ? cs.isConfigured() : Boolean(cfg.gistToken || cfg.agentUrl);
+  function getServerPersistSummary(store, state) {
+    var isMock = Boolean(state && state.settings && state.settings.connectionMode === 'mock');
+    var syncSt = (store && typeof store.getServerSyncStatus === 'function')
+      ? (store.getServerSyncStatus() || {})
+      : ((global.MCPRelay && global.MCPRelay.cloudSync && typeof global.MCPRelay.cloudSync.getStatus === 'function')
+          ? (global.MCPRelay.cloudSync.getStatus() || {})
+          : {});
+    var stName = syncSt.state || 'offline';
 
-    if (cfg.enabled && configured && hasPassphrase) {
-      var providerLabel = cfg.provider === 'agent' ? '自建主控' : 'GitHub Gist';
+    if (isMock) {
       return {
-        value: 'AES-256-GCM',
-        sub: status.state === 'error'
-          ? ('同步异常 · 点击排查')
-          : (providerLabel + ' 端到端加密已开启'),
-        tone: status.state === 'error' ? 'rose' : 'emerald',
-        icon: status.state === 'error' ? 'warning' : 'cloud_done'
+        value: '本地沙箱模式',
+        sub: 'Mock 演示数据 · 切换 Live 启用同源主控实时落盘',
+        tone: 'muted',
+        icon: 'science'
       };
     }
-    if (cfg.enabled && configured) {
+    if (stName === 'error') {
       return {
-        value: '云同步(未加密)',
-        sub: '建议配置口令开启 AES-256-GCM',
-        tone: 'amber',
-        icon: 'cloud_sync'
+        value: '落盘同步异常',
+        sub: syncSt.error ? ('异常: ' + syncSt.error) : '同源主控落盘失败 · 点击排查',
+        tone: 'rose',
+        icon: 'warning'
       };
     }
-    if (cfg.enabled) {
+    if (stName === 'saving' || stName === 'syncing') {
       return {
-        value: '待完善凭据',
-        sub: '云同步已开启但缺少令牌 · 点击配置',
+        value: '服务端 0600 持久化',
+        sub: '正在实时写入同源主控…',
         tone: 'amber',
-        icon: 'cloud_sync'
+        icon: 'sync'
+      };
+    }
+    if (stName === 'synced') {
+      return {
+        value: '服务端 0600 持久化',
+        sub: '同源主控实时落盘 · 权限 0600 受控保护',
+        tone: 'emerald',
+        icon: 'verified_user'
       };
     }
     return {
-      value: '仅本地存储',
-      sub: '点击开启 AES-256-GCM 加密云同步',
+      value: '仅本地缓存',
+      sub: '离线预览模式 · 连接同源主控启用服务端 0600 持久化',
       tone: 'muted',
-      icon: 'cloud_off'
+      icon: 'hard_drive'
     };
   }
 
@@ -260,6 +259,7 @@
     var servers = Array.isArray(state && state.servers) ? state.servers : [];
     var mcps = Array.isArray(state && state.mcps) ? state.mcps : [];
     var webhooks = Array.isArray(state && state.alertWebhooks) ? state.alertWebhooks : [];
+    var aiProviders = (state && state.aiConfig && Array.isArray(state.aiConfig.providers)) ? state.aiConfig.providers : [];
 
     var serverById = {};
     servers.forEach(function (srv) {
@@ -277,6 +277,7 @@
         byKey[k] = {
           mcpRefs: [],
           webhookRefs: [],
+          aiProviderRefs: [],
           totalCount: 0
         };
       }
@@ -286,10 +287,12 @@
     var totalRefCount = 0;
     var totalMcpRefCount = 0;
     var totalWebhookRefCount = 0;
+    var totalAiProviderRefCount = 0;
     var unresolvedList = [];
     var unresolvedByKey = {};
     var mcpNodes = [];
     var webhookNodes = [];
+    var aiProviderNodes = [];
 
     mcps.forEach(function (mcp) {
       var srv = serverById[mcp.serverId] || null;
@@ -408,6 +411,51 @@
       });
     });
 
+    aiProviders.forEach(function (prov) {
+      if (!prov) return;
+      var rawVal = String(prov.apiKey == null ? '' : prov.apiKey);
+      var matchedKeys = extractVaultKeys(rawVal);
+      var refs = [];
+      matchedKeys.forEach(function (vk) {
+        var sec = secretByKey[vk] || null;
+        var resolved = Boolean(sec);
+        refs.push({
+          field: 'apiKey',
+          vaultKey: vk,
+          rawValue: rawVal,
+          resolved: resolved,
+          secret: sec,
+          expiryMeta: sec ? getExpiryMeta(sec.expiresAt) : null
+        });
+        totalRefCount++;
+        totalAiProviderRefCount++;
+
+        var bucket = ensureKeyBucket(vk);
+        bucket.aiProviderRefs.push({
+          provider: prov,
+          field: 'apiKey'
+        });
+        bucket.totalCount += 1;
+
+        if (!resolved) {
+          var uItem = {
+            vaultKey: vk,
+            sourceType: 'ai-provider',
+            provider: prov,
+            field: 'apiKey'
+          };
+          unresolvedList.push(uItem);
+          if (!unresolvedByKey[vk]) unresolvedByKey[vk] = [];
+          unresolvedByKey[vk].push(uItem);
+        }
+      });
+
+      aiProviderNodes.push({
+        provider: prov,
+        refs: refs
+      });
+    });
+
     return {
       secretByKey: secretByKey,
       serverById: serverById,
@@ -415,10 +463,12 @@
       totalRefCount: totalRefCount,
       totalMcpRefCount: totalMcpRefCount,
       totalWebhookRefCount: totalWebhookRefCount,
+      totalAiProviderRefCount: totalAiProviderRefCount,
       unresolvedList: unresolvedList,
       unresolvedByKey: unresolvedByKey,
       mcpNodes: mcpNodes,
-      webhookNodes: webhookNodes
+      webhookNodes: webhookNodes,
+      aiProviderNodes: aiProviderNodes
     };
   }
 
@@ -552,6 +602,9 @@
       '.vt-dep-pill-sub { color: var(--text-muted); font-size: 11px; }',
       '.vt-dep-pill.is-webhook { border-color: var(--amber-border); background: var(--amber-soft); color: var(--amber); }',
       '.vt-dep-pill.is-webhook:hover { filter: brightness(1.06); }',
+      '.vt-dep-pill.is-ai { border-color: var(--violet-border); background: var(--violet-soft); color: var(--violet); }',
+      '.vt-dep-pill.is-ai:hover { filter: brightness(1.06); }',
+      'html[data-theme="light"] .vt-alert-chip:hover, html[data-theme="light"] .vt-dep-pill.is-webhook:hover, html[data-theme="light"] .vt-dep-pill.is-ai:hover { filter: brightness(0.96); }',
       '.vt-dep-none { font-size: 12px; color: var(--text-muted); line-height: 30px; }',
 
       /* Dependency View */
@@ -688,6 +741,7 @@
     mount: function (container, ctx) {
       injectStyles();
 
+      var isUnmounted = false;
       var routeParams = (ctx && ctx.routeParams) || {};
       var uiState = {
         activeView: routeParams.tab === 'deps' ? 'deps' : 'secrets', // 'secrets' | 'deps'
@@ -733,7 +787,7 @@
                   '</button>'
                 : '<span style="display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);font-size:12px">' +
                     '<span class="wb-dot wb-dot-emerald"></span>' +
-                    '<span>全量引用解析健康 · 已扫描 ' + depGraph.mcpNodes.length + ' 个 MCP 与 ' + depGraph.webhookNodes.length + ' 个 Webhook</span>' +
+                    '<span>全量引用解析健康 · 已扫描 ' + depGraph.mcpNodes.length + ' 个 MCP、' + depGraph.webhookNodes.length + ' 个 Webhook 与 ' + depGraph.aiProviderNodes.length + ' 个 AI 渠道</span>' +
                   '</span>') +
             '</div>' +
           '</div>'
@@ -759,12 +813,12 @@
              (expiredCount > 0 && expiringCount > 0 ? ' · ' : '') +
              (expiringCount > 0 ? (expiringCount + ' 项 30 天内到期') : ''));
 
-        var cloudMeta = getCloudSyncSummary();
-        var cloudValCls = cloudMeta.tone === 'emerald'
+        var persistMeta = getServerPersistSummary(ctx.store, state);
+        var persistValCls = persistMeta.tone === 'emerald'
           ? ' is-emerald'
-          : (cloudMeta.tone === 'amber' ? ' is-amber' : (cloudMeta.tone === 'rose' ? ' is-rose' : ' is-muted'));
+          : (persistMeta.tone === 'amber' ? ' is-amber' : (persistMeta.tone === 'rose' ? ' is-rose' : ' is-muted'));
 
-        var refSub = depGraph.totalMcpRefCount + ' 处 MCP 环境 · ' + depGraph.totalWebhookRefCount + ' 处告警通道';
+        var refSub = depGraph.totalMcpRefCount + ' 处 MCP · ' + depGraph.totalWebhookRefCount + ' 处告警 · ' + depGraph.totalAiProviderRefCount + ' 处 AI 渠道';
         if (depGraph.unresolvedList.length > 0) {
           refSub += ' · 含 ' + depGraph.unresolvedList.length + ' 项未解析';
         }
@@ -786,13 +840,13 @@
               '<div class="vt-metric-val' + needRotateTone + '">' + needRotateCount + '</div>' +
               '<div class="vt-metric-sub">' + esc(needRotateSub) + '</div>' +
             '</div>' +
-            '<div class="vt-metric-item is-clickable" data-action="goto-cloud-settings" role="button" tabindex="0" title="点击前往云同步与端到端加密设置">' +
+            '<div class="vt-metric-item is-clickable" data-action="goto-cloud-settings" role="button" tabindex="0" title="点击前往服务端持久化与访问安全设置">' +
               '<div class="vt-metric-label">' +
-                '<span>加密云同步状态</span>' +
+                '<span>持久化存储状态</span>' +
                 '<span class="material-symbols-outlined" style="font-size:14px;color:var(--text-muted)">chevron_right</span>' +
               '</div>' +
-              '<div class="vt-metric-val' + cloudValCls + '">' + esc(cloudMeta.value) + '</div>' +
-              '<div class="vt-metric-sub">' + esc(cloudMeta.sub) + '</div>' +
+              '<div class="vt-metric-val' + persistValCls + '">' + esc(persistMeta.value) + '</div>' +
+              '<div class="vt-metric-sub">' + esc(persistMeta.sub) + '</div>' +
             '</div>' +
           '</div>'
         );
@@ -820,16 +874,8 @@
 
       /* ---------------- Render: View 1 — Secrets List ---------------- */
 
-      function renderSecretsView(state, depGraph) {
+      function renderSecretsListBody(state, depGraph) {
         var secrets = state.vaultSecrets || [];
-
-        // Count per category
-        var catCounts = { all: secrets.length };
-        secrets.forEach(function (sec) {
-          var c = sec.category || 'other';
-          catCounts[c] = (catCounts[c] || 0) + 1;
-        });
-
         var q = uiState.search.trim().toLowerCase();
         var filtered = secrets.filter(function (sec) {
           if (uiState.category !== 'all' && (sec.category || 'other') !== uiState.category) {
@@ -849,6 +895,60 @@
             if (uiState.filterMode === 'unused' && refCount > 0) return false;
           }
           return true;
+        });
+
+        if (secrets.length === 0) {
+          return (
+            '<div class="vt-empty">' +
+              '<div class="vt-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">shield_lock</span></div>' +
+              '<div class="vt-empty-title">密钥保险库尚无纳管凭证</div>' +
+              '<div class="vt-empty-desc">将 GitHub Token、数据库只读串、SSH 令牌与 Webhook 签名密钥统一录入保险库，在 MCP 环境变量中使用 <code class="vt-code-inline">${VAULT.KEY}</code> 即可实现跨节点依赖追踪与一键热轮换。</div>' +
+              '<div class="vt-empty-actions">' +
+                '<button type="button" class="wb-btn wb-btn-primary" data-action="add-secret">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px">add</span>' +
+                  '<span>新增首个密钥</span>' +
+                '</button>' +
+                '<button type="button" class="wb-btn wb-btn-ghost" data-action="load-sample-secrets">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px">science</span>' +
+                  '<span>载入 3 项示例密钥</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }
+        if (filtered.length === 0) {
+          return (
+            '<div class="vt-empty" style="padding:38px 20px">' +
+              '<div class="vt-empty-title">没有匹配的密钥记录</div>' +
+              '<div class="vt-empty-desc">尝试更改搜索关键词或重置分类与状态筛选。</div>' +
+              '<div class="vt-empty-actions">' +
+                '<button type="button" class="wb-btn" data-action="reset-filters">重置筛选条件</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }
+        return '<div class="vt-secret-list">' + filtered.map(function (sec) {
+          return renderSecretCard(sec, depGraph);
+        }).join('') + '</div>';
+      }
+
+      function refreshSecretsListSlot() {
+        if (isUnmounted) return;
+        var slot = container.querySelector('[data-vt-secrets-list-slot]');
+        if (!slot) return;
+        var st = getState();
+        var dg = analyzeDependencies(st);
+        slot.innerHTML = renderSecretsListBody(st, dg);
+      }
+
+      function renderSecretsView(state, depGraph) {
+        var secrets = state.vaultSecrets || [];
+
+        // Count per category
+        var catCounts = { all: secrets.length };
+        secrets.forEach(function (sec) {
+          var c = sec.category || 'other';
+          catCounts[c] = (catCounts[c] || 0) + 1;
         });
 
         var toolbarHtml =
@@ -885,40 +985,7 @@
             '</div>' +
           '</div>';
 
-        var bodyHtml;
-        if (secrets.length === 0) {
-          bodyHtml =
-            '<div class="vt-empty">' +
-              '<div class="vt-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">shield_lock</span></div>' +
-              '<div class="vt-empty-title">密钥保险库尚无纳管凭证</div>' +
-              '<div class="vt-empty-desc">将 GitHub Token、数据库只读串、SSH 令牌与 Webhook 签名密钥统一录入保险库，在 MCP 环境变量中使用 <code class="vt-code-inline">${VAULT.KEY}</code> 即可实现跨节点依赖追踪与一键热轮换。</div>' +
-              '<div class="vt-empty-actions">' +
-                '<button type="button" class="wb-btn wb-btn-primary" data-action="add-secret">' +
-                  '<span class="material-symbols-outlined" style="font-size:16px">add</span>' +
-                  '<span>新增首个密钥</span>' +
-                '</button>' +
-                '<button type="button" class="wb-btn wb-btn-ghost" data-action="load-sample-secrets">' +
-                  '<span class="material-symbols-outlined" style="font-size:16px">science</span>' +
-                  '<span>载入 3 项示例密钥</span>' +
-                '</button>' +
-              '</div>' +
-            '</div>';
-        } else if (filtered.length === 0) {
-          bodyHtml =
-            '<div class="vt-empty" style="padding:38px 20px">' +
-              '<div class="vt-empty-title">没有匹配的密钥记录</div>' +
-              '<div class="vt-empty-desc">尝试更改搜索关键词或重置分类与状态筛选。</div>' +
-              '<div class="vt-empty-actions">' +
-                '<button type="button" class="wb-btn" data-action="reset-filters">重置筛选条件</button>' +
-              '</div>' +
-            '</div>';
-        } else {
-          bodyHtml = '<div class="vt-secret-list">' + filtered.map(function (sec) {
-            return renderSecretCard(sec, depGraph);
-          }).join('') + '</div>';
-        }
-
-        return toolbarHtml + bodyHtml;
+        return toolbarHtml + '<div data-vt-secrets-list-slot>' + renderSecretsListBody(state, depGraph) + '</div>';
       }
 
       function renderSecretCard(sec, depGraph) {
@@ -926,7 +993,7 @@
         var expMeta = getExpiryMeta(sec.expiresAt);
         var revealed = Boolean(uiState.revealedIds[sec.id]);
         var refToken = '${VAULT.' + sec.key + '}';
-        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], totalCount: 0 };
+        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], aiProviderRefs: [], totalCount: 0 };
         var isUrgentRotate = expMeta.status === 'expired' || expMeta.status === 'expiring';
 
         var cardCls = 'vt-secret-card';
@@ -954,6 +1021,15 @@
               '<span class="material-symbols-outlined" style="font-size:13px">webhook</span>' +
               '<span>' + esc(wr.webhook.name) + '</span>' +
               '<span style="opacity:0.75;font-size:10.5px">· ' + esc(wr.fields.join('/')) + '</span>' +
+            '</button>';
+        });
+        (bucket.aiProviderRefs || []).forEach(function (ar) {
+          var aiTip = 'AI 诊断模型渠道: ' + (ar.provider.name || ar.provider.id) + ' (点击跳转 AI 模型与 API Key 配置)';
+          depPillsHtml +=
+            '<button type="button" class="vt-dep-pill is-ai" data-goto-ai-provider="' + esc(ar.provider.id || '') + '" title="' + esc(aiTip) + '">' +
+              '<span class="material-symbols-outlined" style="font-size:13px">psychology</span>' +
+              '<span>' + esc(ar.provider.name || 'AI 渠道') + '</span>' +
+              (ar.provider.model ? '<span style="opacity:0.78;font-size:10.5px">· ' + esc(ar.provider.model) + '</span>' : '') +
             '</button>';
         });
         if (!depPillsHtml) {
@@ -1040,6 +1116,7 @@
         var unresolvedKeys = Object.keys(depGraph.unresolvedByKey);
         var mcpWithVaultCount = depGraph.mcpNodes.filter(function (n) { return n.refs.length > 0; }).length;
         var webhookWithVaultCount = depGraph.webhookNodes.filter(function (n) { return n.refs.length > 0; }).length;
+        var aiWithVaultCount = depGraph.aiProviderNodes.filter(function (n) { return n.refs.length > 0; }).length;
         var plaintextCount = depGraph.mcpNodes.reduce(function (acc, n) { return acc + n.plaintextHints.length; }, 0);
 
         var summaryHtml =
@@ -1048,6 +1125,8 @@
               '<span><strong>' + mcpWithVaultCount + '</strong> / ' + depGraph.mcpNodes.length + ' 个 MCP 使用 Vault 占位引用</span>' +
               '<span>·</span>' +
               '<span><strong>' + webhookWithVaultCount + '</strong> / ' + depGraph.webhookNodes.length + ' 个告警通道使用 Vault</span>' +
+              '<span>·</span>' +
+              '<span><strong>' + aiWithVaultCount + '</strong> / ' + depGraph.aiProviderNodes.length + ' 个 AI 渠道使用 Vault</span>' +
               '<span>·</span>' +
               (unresolvedKeys.length > 0
                 ? '<span style="color:var(--rose);font-weight:600">' + depGraph.unresolvedList.length + ' 处未解析引用</span>'
@@ -1086,6 +1165,9 @@
                   var places = occurrences.map(function (o) {
                     if (o.sourceType === 'mcp') {
                       return (o.mcp.name + (o.server ? '@' + o.server.name : '') + ' (' + o.envKey + ')');
+                    }
+                    if (o.sourceType === 'ai-provider') {
+                      return ('AI 渠道:' + (o.provider.name || o.provider.id) + ' (' + o.field + ')');
                     }
                     return ('Webhook:' + o.webhook.name + ' (' + o.field + ')');
                   }).join('、');
@@ -1302,6 +1384,90 @@
                         '<div class="vt-dep-svc-sub">' + (wh.enabled ? '已启用通知' : '已暂停') + '</div>' +
                       '</div>' +
                       '<div class="vt-dep-refs-wrap">' + whLinesHtml + '</div>' +
+                    '</div>'
+                  );
+                }).join('') +
+              '</div>' +
+            '</section>';
+        }
+
+        // AI Diagnostics Providers dependency group
+        var visibleAiProviders = depGraph.aiProviderNodes.filter(function (an) {
+          return !uiState.depsOnlyVaultOrIssue || an.refs.length > 0;
+        });
+        if (visibleAiProviders.length > 0) {
+          var aiMissing = visibleAiProviders.reduce(function (a, an) {
+            return a + an.refs.filter(function (r) { return !r.resolved; }).length;
+          }, 0);
+          groupsHtml +=
+            '<section class="vt-dep-group">' +
+              '<div class="vt-dep-group-head">' +
+                '<div class="vt-dep-group-title">' +
+                  '<span class="material-symbols-outlined" style="font-size:17px;color:var(--violet)">psychology</span>' +
+                  '<span>AI 诊断模型渠道 (AI Providers)</span>' +
+                  (aiMissing > 0 ? '<span class="wb-badge wb-badge-rose">' + aiMissing + ' 项缺失</span>' : '') +
+                '</div>' +
+                '<div class="vt-dep-group-meta">' + visibleAiProviders.length + ' 个渠道 · ' + depGraph.totalAiProviderRefCount + ' 处 Vault 引用</div>' +
+              '</div>' +
+              '<div class="vt-dep-svc-list">' +
+                visibleAiProviders.map(function (an) {
+                  var prov = an.provider;
+                  var hasMissing = an.refs.some(function (r) { return !r.resolved; });
+                  var aiLinesHtml = '';
+                  an.refs.forEach(function (r) {
+                    if (r.resolved) {
+                      var expTone = r.expiryMeta && (r.expiryMeta.status === 'expired' || r.expiryMeta.status === 'expiring')
+                        ? r.expiryMeta.tone
+                        : 'emerald';
+                      var expText = r.expiryMeta && (r.expiryMeta.status === 'expired' || r.expiryMeta.status === 'expiring')
+                        ? r.expiryMeta.label
+                        : '已解析';
+                      aiLinesHtml +=
+                        '<div class="vt-dep-ref-line">' +
+                          '<div class="vt-dep-ref-pair">' +
+                            '<span class="vt-dep-env-key">' + esc(r.field) + '</span>' +
+                            '<span class="vt-dep-arrow">→</span>' +
+                            '<span class="vt-dep-vault-token">${VAULT.' + esc(r.vaultKey) + '}</span>' +
+                            '<span class="wb-badge wb-badge-' + expTone + '">' + esc(expText) + '</span>' +
+                          '</div>' +
+                          '<button type="button" class="wb-btn wb-btn-sm vt-btn-rotate" data-sec-act="rotate" data-sec-id="' + esc(r.secret.id) + '">' +
+                            '<span class="material-symbols-outlined" style="font-size:14px">sync</span>' +
+                            '<span>轮换</span>' +
+                          '</button>' +
+                        '</div>';
+                    } else {
+                      aiLinesHtml +=
+                        '<div class="vt-dep-ref-line is-missing">' +
+                          '<div class="vt-dep-ref-pair">' +
+                            '<span class="material-symbols-outlined" style="font-size:15px;color:var(--rose)">error</span>' +
+                            '<span class="vt-dep-env-key">' + esc(r.field) + '</span>' +
+                            '<span class="vt-dep-arrow">→</span>' +
+                            '<span class="vt-dep-vault-token">${VAULT.' + esc(r.vaultKey) + '}</span>' +
+                            '<span class="wb-badge wb-badge-rose">未解析 · 密钥缺失</span>' +
+                          '</div>' +
+                          '<button type="button" class="wb-btn wb-btn-sm wb-btn-danger" data-create-missing-key="' + esc(r.vaultKey) + '">' +
+                            '<span class="material-symbols-outlined" style="font-size:14px">add</span>' +
+                            '<span>快速补建</span>' +
+                          '</button>' +
+                        '</div>';
+                    }
+                  });
+                  if (!aiLinesHtml) {
+                    aiLinesHtml = '<div style="font-size:12px;color:var(--text-muted);padding:4px 0">此 AI 渠道未使用 Vault 引用</div>';
+                  }
+                  return (
+                    '<div class="vt-dep-svc-row' + (hasMissing ? ' has-missing' : '') + '">' +
+                      '<div class="vt-dep-svc-info">' +
+                        '<div class="vt-dep-svc-name">' +
+                          '<button type="button" class="vt-dep-pill is-ai" data-goto-ai-provider="' + esc(prov.id || '') + '" title="点击前往 AI 模型与 API Key 配置">' +
+                            '<span class="material-symbols-outlined" style="font-size:13px">psychology</span>' +
+                            '<span>' + esc(prov.name || 'AI 渠道') + '</span>' +
+                          '</button>' +
+                          (prov.model ? '<span class="wb-badge wb-badge-neutral">' + esc(prov.model) + '</span>' : '') +
+                        '</div>' +
+                        '<div class="vt-dep-svc-sub">' + esc(prov.protocol || 'openai') + ' · ' + (prov.enabled === false ? '已停用' : '已启用') + '</div>' +
+                      '</div>' +
+                      '<div class="vt-dep-refs-wrap">' + aiLinesHtml + '</div>' +
                     '</div>'
                   );
                 }).join('') +
@@ -1561,9 +1727,10 @@
         }
 
         var depGraph = analyzeDependencies(state);
-        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], totalCount: 0 };
+        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], aiProviderRefs: [], totalCount: 0 };
         var mcpRefs = bucket.mcpRefs.slice();
         var webhookRefs = bucket.webhookRefs.slice();
+        var aiProviderRefs = (bucket.aiProviderRefs || []).slice();
         var catMeta = getCategoryMeta(sec.category);
 
         var rowStates = mcpRefs.map(function (mr) {
@@ -1644,6 +1811,12 @@
                     ? '<div style="margin-top:8px;font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">' +
                         '<span class="material-symbols-outlined" style="font-size:15px;color:var(--amber)">webhook</span>' +
                         '<span>同时关联 ' + webhookRefs.length + ' 个告警 Webhook（' + esc(webhookRefs.map(function (w) { return w.webhook.name; }).join('、')) + '），将在下次告警派发时自动解析新密钥，无需重启。</span>' +
+                      '</div>'
+                    : '') +
+                  (aiProviderRefs.length > 0
+                    ? '<div style="margin-top:6px;font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">' +
+                        '<span class="material-symbols-outlined" style="font-size:15px;color:var(--violet)">psychology</span>' +
+                        '<span>同时关联 ' + aiProviderRefs.length + ' 个 AI 诊断渠道（' + esc(aiProviderRefs.map(function (a) { return a.provider.name || a.provider.id; }).join('、')) + '），将在下次诊断调用时自动解析新密钥，无需重启。</span>' +
                       '</div>'
                     : '') +
                 '</div>' +
@@ -1945,7 +2118,7 @@
         if (!sec) return;
 
         var depGraph = analyzeDependencies(state);
-        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], totalCount: 0 };
+        var bucket = depGraph.byKey[sec.key] || { mcpRefs: [], webhookRefs: [], aiProviderRefs: [], totalCount: 0 };
         var refParts = [];
         bucket.mcpRefs.forEach(function (mr) {
           refParts.push(mr.mcp.name + (mr.server ? ' @ ' + mr.server.name : ''));
@@ -1953,19 +2126,22 @@
         bucket.webhookRefs.forEach(function (wr) {
           refParts.push('Webhook: ' + wr.webhook.name);
         });
+        (bucket.aiProviderRefs || []).forEach(function (ar) {
+          refParts.push('AI 渠道: ' + (ar.provider.name || ar.provider.id));
+        });
 
         var hasRefs = bucket.totalCount > 0;
         ctx.ui.confirm({
           title: hasRefs ? '警告：密钥仍存在活跃引用，确认删除？' : ('删除密钥 ' + sec.key + '？'),
           subtitle: '${VAULT.' + sec.key + '}',
           message: hasRefs
-            ? ('检测到当前仍有 ' + bucket.totalCount + ' 处引用依赖此密钥（' + refParts.join('、') + '）。强制删除后，上述引用将变为未解析状态，并可能导致下次 MCP 部署、轮换或告警推送失败。确定仍要删除吗？')
+            ? ('检测到当前仍有 ' + bucket.totalCount + ' 处引用依赖此密钥（' + refParts.join('、') + '）。强制删除后，上述引用将变为未解析状态，并可能导致下次 MCP 部署、轮换、AI 诊断或告警推送失败。确定仍要删除吗？')
             : ('确认从密钥保险库永久删除「' + sec.key + '」（' + (sec.label || sec.key) + '）吗？此操作无法撤销。'),
           confirmText: hasRefs ? '仍要强制删除' : '确认删除',
           cancelText: '取消',
           danger: true
         }).then(function (confirmed) {
-          if (!confirmed) return;
+          if (!confirmed || isUnmounted) return;
           ctx.store.deleteVaultSecret(sec.id);
           delete uiState.revealedIds[sec.id];
           ctx.store.appendConsoleLog({
@@ -1989,15 +2165,14 @@
       function bindDynamicControls() {
         var searchInp = container.querySelector('[data-vt-search]');
         if (searchInp) {
-          searchInp.addEventListener('input', function () {
+          searchInp.addEventListener('input', function (ev) {
             uiState.search = searchInp.value;
-            var pos = searchInp.selectionStart;
-            renderAll();
-            var again = container.querySelector('[data-vt-search]');
-            if (again) {
-              again.focus();
-              try { again.setSelectionRange(pos, pos); } catch (_) {}
-            }
+            if (ev && ev.isComposing) return;
+            refreshSecretsListSlot();
+          });
+          searchInp.addEventListener('compositionend', function () {
+            uiState.search = searchInp.value;
+            refreshSecretsListSlot();
           });
         }
 
@@ -2019,6 +2194,7 @@
       }
 
       function renderAll() {
+        if (isUnmounted) return;
         var state = getState();
         var depGraph = analyzeDependencies(state);
 
@@ -2121,7 +2297,13 @@
           var mcpId = gotoMcpBtn.getAttribute('data-goto-mcp');
           var srvId = gotoMcpBtn.getAttribute('data-srv-id');
           if (srvId) ctx.store.setActiveServer(srvId);
-          ctx.navigate('mcp-hub', { serverId: srvId || undefined, mcpId: mcpId });
+          ctx.navigate('mcp-hub', { serverId: srvId || undefined, inspectMcpId: mcpId, mcpId: mcpId });
+          return;
+        }
+
+        var gotoAiBtn = target.closest('[data-goto-ai-provider]');
+        if (gotoAiBtn) {
+          ctx.navigate('ai-doctor', { tab: 'providers' });
           return;
         }
 
@@ -2172,6 +2354,7 @@
       var unsubscribeCloud = null;
       if (global.MCPRelay.cloudSync && typeof global.MCPRelay.cloudSync.subscribe === 'function') {
         unsubscribeCloud = global.MCPRelay.cloudSync.subscribe(function () {
+          if (isUnmounted) return;
           var activeEl = document.activeElement;
           if (activeEl && container.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
             return;
@@ -2180,7 +2363,7 @@
         });
       }
 
-      activeApi = {
+      var pageApi = {
         render: renderAll,
         toggleDepsView: function () {
           uiState.activeView = uiState.activeView === 'deps' ? 'secrets' : 'deps';
@@ -2189,6 +2372,7 @@
         openSecretModal: openSecretModal,
         openRotateModal: openRotateModal
       };
+      activeApi = pageApi;
 
       renderAll();
 
@@ -2200,13 +2384,16 @@
       }
 
       return function cleanup() {
+        isUnmounted = true;
         container.removeEventListener('click', onContainerClick);
         container.removeEventListener('keydown', onContainerKeydown);
         if (typeof unsubscribeCloud === 'function') {
           try { unsubscribeCloud(); } catch (_) {}
         }
         uiState.revealedIds = {};
-        activeApi = null;
+        if (activeApi === pageApi) {
+          activeApi = null;
+        }
       };
     },
 

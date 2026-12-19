@@ -167,7 +167,7 @@
 
     var hoverHex = isLight ? darkenHex(effectiveRgb, 0.14) : lightenHex(effectiveRgb, 0.14);
     var lum = relativeLuminance(effectiveRgb);
-    var fgHex = lum > 0.34 ? '#061318' : '#FFFFFF';
+    var fgHex = lum > 0.185 ? '#061318' : '#FFFFFF';
     var soft = 'rgba(' + effectiveRgb.r + ', ' + effectiveRgb.g + ', ' + effectiveRgb.b + ', ' + (isLight ? '0.10' : '0.13') + ')';
     var border = 'rgba(' + effectiveRgb.r + ', ' + effectiveRgb.g + ', ' + effectiveRgb.b + ', ' + (isLight ? '0.32' : '0.36') + ')';
     var ring = 'rgba(' + effectiveRgb.r + ', ' + effectiveRgb.g + ', ' + effectiveRgb.b + ', ' + (isLight ? '0.22' : '0.25') + ')';
@@ -298,12 +298,12 @@
     for (var i = 0; i < rawFiles.length; i++) {
       var f = rawFiles[i];
       if (!f) continue;
-      var normPath = String(f.path || 'SKILL.md').replace(/\\/g, '/').replace(/^\/+/, '');
+      var normPath = String(f.path || 'SKILL.md').trim().replace(/\\/g, '/').replace(/^\/+/, '');
       if (!normPath) continue;
       var segs = normPath.split('/');
       var skip = false;
       for (var s = 0; s < segs.length; s++) {
-        if (SKILL_IGNORE_SEGMENTS[segs[s]]) {
+        if (!segs[s] || segs[s] === '.' || segs[s] === '..' || SKILL_IGNORE_SEGMENTS[segs[s]]) {
           skip = true;
           break;
         }
@@ -492,25 +492,84 @@
     return createCleanState();
   }
 
+  var LOCAL_SKILLS_SLIM_THRESHOLD = Math.floor(1.5 * 1024 * 1024);
+
+  function estimateSkillsBytes(skills) {
+    if (!Array.isArray(skills) || !skills.length) return 0;
+    var total = 0;
+    for (var i = 0; i < skills.length; i++) {
+      var sk = skills[i];
+      if (!sk) continue;
+      if (typeof sk.totalBytes === 'number' && sk.totalBytes > 0) {
+        total += sk.totalBytes;
+      } else if (Array.isArray(sk.files)) {
+        for (var j = 0; j < sk.files.length; j++) {
+          var f = sk.files[j];
+          if (f && f.content) total += String(f.content).length;
+        }
+      }
+      if (total > LOCAL_SKILLS_SLIM_THRESHOLD) return total;
+    }
+    return total;
+  }
+
+  function buildSlimLocalState(targetState) {
+    if (!targetState || typeof targetState !== 'object') return targetState;
+    return Object.assign({}, targetState, {
+      mcps: (targetState.mcps || []).map(stripTransientMcpPayloads),
+      skills: (targetState.skills || []).map(function (sk) {
+        if (!sk || typeof sk !== 'object') return sk;
+        var mdOnly = (sk.files || []).filter(function (f) {
+          return String((f && f.path) || '').toLowerCase() === 'skill.md';
+        });
+        return Object.assign({}, sk, { files: mdOnly });
+      })
+    });
+  }
+
   function saveState(nextState) {
-    if (!global.localStorage) return;
+    if (!global.localStorage || !nextState) return;
+    if (estimateSkillsBytes(nextState.skills) > LOCAL_SKILLS_SLIM_THRESHOLD) {
+      try {
+        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(buildSlimLocalState(nextState)));
+      } catch (_) {}
+      return;
+    }
     try {
       global.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch (err) {
       // If state exceeds browser's ~5MB localStorage quota (e.g. large Skill library),
       // cache a lightweight metadata snapshot locally while full state persists on server.
       try {
-        var slim = Object.assign({}, nextState, {
-          mcps: (nextState.mcps || []).map(stripTransientMcpPayloads),
-          skills: (nextState.skills || []).map(function (sk) {
-            var mdOnly = (sk.files || []).filter(function (f) {
-              return String(f.path || '').toLowerCase() === 'skill.md';
-            });
-            return Object.assign({}, sk, { files: mdOnly });
-          })
-        });
-        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(buildSlimLocalState(nextState)));
       } catch (_) {}
+    }
+  }
+
+  function saveUndoBackup(reason, snapshotState) {
+    if (!global.localStorage || !snapshotState) return;
+    var buildEnvelope = function (stObj) {
+      return {
+        savedAt: new Date().toISOString(),
+        reason: reason,
+        serversCount: (snapshotState.servers || []).length,
+        mcpsCount: (snapshotState.mcps || []).length,
+        skillsCount: (snapshotState.skills || []).length,
+        state: stObj
+      };
+    };
+    if (estimateSkillsBytes(snapshotState.skills) > LOCAL_SKILLS_SLIM_THRESHOLD) {
+      try {
+        global.localStorage.setItem(UNDO_BACKUP_KEY, JSON.stringify(buildEnvelope(buildSlimLocalState(snapshotState))));
+      } catch (_) {}
+      return;
+    }
+    try {
+      global.localStorage.setItem(UNDO_BACKUP_KEY, JSON.stringify(buildEnvelope(snapshotState)));
+    } catch (_) {
+      try {
+        global.localStorage.setItem(UNDO_BACKUP_KEY, JSON.stringify(buildEnvelope(buildSlimLocalState(snapshotState))));
+      } catch (_e) {}
     }
   }
 
@@ -673,8 +732,11 @@
     }, 800);
   }
 
-  function notify() {
-    saveState(state);
+  function notify(opts) {
+    var skipPersist = Boolean((opts && opts.silentPersist) || global.__mcpRelaySkipNextCloudAutoPush);
+    if (!skipPersist) {
+      saveState(state);
+    }
     var snapshot = state;
     var copy = listeners.slice();
     for (var i = 0; i < copy.length; i++) {
@@ -686,7 +748,9 @@
         }
       }
     }
-    scheduleServerAutoSave();
+    if (!skipPersist) {
+      scheduleServerAutoSave();
+    }
   }
 
   function buildSelfHostServerRecord(gatewayInfo, existing) {
@@ -827,6 +891,8 @@
 
     return {
       id: p.id || randomId('mcp'),
+      remoteId: p.remoteId || '',
+      deployDir: p.deployDir || '',
       slug: slug,
       name: name,
       version: p.version || '1.0.0',
@@ -855,6 +921,11 @@
       memoryMb: p.memoryMb !== undefined ? p.memoryMb : 38,
       uptimeSec: p.uptimeSec !== undefined ? p.uptimeSec : 12,
       requests24h: p.requests24h !== undefined ? p.requests24h : 1,
+      totalToolCalls: Number(p.totalToolCalls) || 0,
+      lastCallAt: p.lastCallAt || null,
+      lastToolName: String(p.lastToolName || ''),
+      lastCallLatencyMs: Number(p.lastCallLatencyMs) || 0,
+      lastCallStatus: String(p.lastCallStatus || 'ok'),
       p95LatencyMs: p.p95LatencyMs !== undefined ? p.p95LatencyMs : 24,
       sparkline: Array.isArray(p.sparkline) && p.sparkline.length ? p.sparkline : [22, 24, 21, 25, 23, 26, 24, 22, 25, 24, 23, 24],
       deployedAt: p.deployedAt || new Date().toISOString(),
@@ -1035,6 +1106,141 @@
       return true;
     },
 
+    syncServerMcpsBatch: function (serverId, normalizedList, opts) {
+      if (!serverId) return { changed: false, structuralChange: false, instances: [] };
+      var silent = Boolean(opts && opts.silent);
+      var incoming = Array.isArray(normalizedList) ? normalizedList : [];
+      var diffFields = [
+        'status',
+        'pid',
+        'toolsCount',
+        'resourcesCount',
+        'promptsCount',
+        'requests24h',
+        'totalToolCalls',
+        'lastCallAt',
+        'lastToolName',
+        'lastCallLatencyMs',
+        'p95LatencyMs',
+        'cpuPct',
+        'memoryMb',
+        'uptimeSec',
+        'endpointUrl',
+        'lastError'
+      ];
+
+      var serverExisting = state.mcps.filter(function (m) { return m && m.serverId === serverId; });
+      var matchedExistingIds = {};
+      var updatesById = {};
+      var addedList = [];
+      var resultInstances = [];
+      var anyChanged = false;
+      var structuralChange = false;
+
+      for (var i = 0; i < incoming.length; i++) {
+        var raw = incoming[i];
+        if (!raw || typeof raw !== 'object') continue;
+        var normSlug = sanitizeSlug(raw.slug || raw.name || raw.id);
+        var remoteKey = raw.remoteId || raw.id || normSlug;
+        var expectedLocalId = 'live-' + serverId + '-' + sanitizeSlug(remoteKey);
+
+        var existing = serverExisting.find(function (m) {
+          if (matchedExistingIds[m.id]) return false;
+          return (
+            m.id === expectedLocalId ||
+            (raw.id && m.remoteId === raw.id) ||
+            (raw.remoteId && m.remoteId === raw.remoteId) ||
+            m.slug === normSlug ||
+            (raw.slug && m.slug === raw.slug) ||
+            (raw.id && m.id === raw.id)
+          );
+        });
+
+        if (existing) {
+          matchedExistingIds[existing.id] = true;
+          var updated = Object.assign({}, existing, raw, {
+            id: existing.id,
+            serverId: serverId
+          });
+          if (Array.isArray(raw.tools) && raw.toolsCount === undefined) {
+            updated.toolsCount = raw.tools.length;
+          }
+          if (Array.isArray(raw.resources) && raw.resourcesCount === undefined) {
+            updated.resourcesCount = raw.resources.length;
+          }
+          if (Array.isArray(raw.prompts) && raw.promptsCount === undefined) {
+            updated.promptsCount = raw.prompts.length;
+          }
+          delete updated.files;
+          delete updated.archiveBase64;
+          delete updated.archiveBuffer;
+
+          var itemChanged = false;
+          for (var d = 0; d < diffFields.length; d++) {
+            var fk = diffFields[d];
+            var prevVal = existing[fk] === undefined ? null : existing[fk];
+            var nextVal = updated[fk] === undefined ? null : updated[fk];
+            if (prevVal !== nextVal) {
+              itemChanged = true;
+              break;
+            }
+          }
+          if (!itemChanged && (
+            (existing.remoteId || '') !== (updated.remoteId || '') ||
+            (existing.deployDir || '') !== (updated.deployDir || '') ||
+            (existing.lastCallStatus || 'ok') !== (updated.lastCallStatus || 'ok')
+          )) {
+            itemChanged = true;
+          }
+
+          if (itemChanged) {
+            anyChanged = true;
+            updatesById[existing.id] = updated;
+            resultInstances.push(updated);
+          } else {
+            resultInstances.push(existing);
+          }
+        } else {
+          structuralChange = true;
+          anyChanged = true;
+          var created = createMcpObject(Object.assign({}, raw, { serverId: serverId }));
+          delete created.files;
+          delete created.archiveBase64;
+          delete created.archiveBuffer;
+          addedList.push(created);
+          resultInstances.push(created);
+        }
+      }
+
+      var matchedCount = Object.keys(matchedExistingIds).length;
+      if (matchedCount < serverExisting.length) {
+        structuralChange = true;
+        anyChanged = true;
+      }
+
+      if (!anyChanged && !structuralChange) {
+        return { changed: false, structuralChange: false, instances: resultInstances };
+      }
+
+      var nextMcps = [];
+      for (var a = 0; a < addedList.length; a++) {
+        nextMcps.push(addedList[a]);
+      }
+      for (var k = 0; k < state.mcps.length; k++) {
+        var cur = state.mcps[k];
+        if (!cur) continue;
+        if (cur.serverId !== serverId) {
+          nextMcps.push(cur);
+        } else if (matchedExistingIds[cur.id]) {
+          nextMcps.push(updatesById[cur.id] || cur);
+        }
+      }
+      state.mcps = nextMcps;
+
+      notify({ silentPersist: Boolean(silent && !structuralChange) });
+      return { changed: true, structuralChange: structuralChange, instances: resultInstances };
+    },
+
     appendMcpLog: function (mcpId, entry) {
       var mcp = store.getMcpById(mcpId);
       if (!mcp || !entry) return null;
@@ -1139,7 +1345,7 @@
         masked: maskSecrets,
         activeServerId: state.activeServerId,
         servers: deepClone(state.servers),
-        mcps: deepClone(state.mcps),
+        mcps: (state.mcps || []).map(stripTransientMcpPayloads),
         skills: deepClone(state.skills || []),
         agentRules: deepClone(state.agentRules || []),
         agentProfiles: deepClone(state.agentProfiles || []),
@@ -1147,6 +1353,15 @@
         cronJobs: deepClone(state.cronJobs || []),
         alertWebhooks: deepClone(state.alertWebhooks || []),
         catalogCustom: deepClone(state.catalogCustom || []),
+        aiConfig: deepClone(state.aiConfig || {
+          activeProviderId: '',
+          providers: [],
+          autoRedactSecrets: true,
+          defaultIncludeOps: true,
+          defaultIncludeLogs: true,
+          defaultIncludeAudit: true
+        }),
+        aiReports: deepClone(state.aiReports || []),
         settings: deepClone(state.settings)
       };
 
@@ -1179,26 +1394,39 @@
             wh.url = String(wh.url).replace(/([?&](?:access_token|key|token)=)[^&]+/gi, '$1***MASKED***');
           }
         });
+        if (payload.aiConfig && Array.isArray(payload.aiConfig.providers)) {
+          payload.aiConfig.providers.forEach(function (prov) {
+            if (prov && prov.apiKey && !/^\$\{VAULT\.[A-Z0-9_]+\}$/.test(String(prov.apiKey).trim())) {
+              prov.apiKey = '***MASKED_AI_API_KEY***';
+            }
+          });
+        }
       }
 
       return JSON.stringify(payload, null, 2);
     },
 
     importConfig: function (jsonInput) {
-      var parsed;
+      var rawParsed;
       if (typeof jsonInput === 'string') {
         try {
-          parsed = JSON.parse(jsonInput);
+          rawParsed = JSON.parse(jsonInput);
         } catch (err) {
           throw new Error('JSON 解析失败：' + err.message);
         }
       } else if (jsonInput && typeof jsonInput === 'object') {
-        parsed = jsonInput;
+        rawParsed = jsonInput;
       } else {
         throw new Error('无效的配置导入格式');
       }
 
-      if (!parsed || typeof parsed !== 'object') {
+      var parsed = (rawParsed && rawParsed.state && typeof rawParsed.state === 'object' && !Array.isArray(rawParsed.state))
+        ? rawParsed.state
+        : ((rawParsed && rawParsed.data && typeof rawParsed.data === 'object' && !Array.isArray(rawParsed.data))
+            ? rawParsed.data
+            : rawParsed);
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('配置根对象不能为空');
       }
       var hasRecognizedSlice =
@@ -1211,27 +1439,135 @@
         Array.isArray(parsed.cronJobs) ||
         Array.isArray(parsed.alertWebhooks) ||
         Array.isArray(parsed.catalogCustom) ||
+        Array.isArray(parsed.aiReports) ||
+        (parsed.aiConfig && typeof parsed.aiConfig === 'object') ||
         (parsed.settings && typeof parsed.settings === 'object');
       if (!hasRecognizedSlice) {
         throw new Error('配置中缺少可识别的配置数据字段');
       }
 
+      function isMaskedVal(v) {
+        return typeof v === 'string' && v.indexOf('***MASKED') === 0;
+      }
+
+      var importedServers = Array.isArray(parsed.servers)
+        ? parsed.servers.map(function (rawSrv) {
+            var s = Object.assign({}, rawSrv || {});
+            var prevSrv = (state.servers || []).find(function (ex) {
+              return (
+                (s.id && ex.id === s.id) ||
+                (isSelfHostServer(s) && isSelfHostServer(ex)) ||
+                (s.name && s.host && ex.name === s.name && ex.host === s.host)
+              );
+            });
+            ['token', 'sshPrivateKey', 'sshPassword', 'sshPassphrase'].forEach(function (field) {
+              if (isMaskedVal(s[field])) {
+                if (prevSrv && prevSrv[field] && !isMaskedVal(prevSrv[field])) {
+                  s[field] = prevSrv[field];
+                } else {
+                  s[field] = '';
+                }
+              }
+            });
+            return createServerObject(s);
+          })
+        : state.servers;
+
+      var importedMcps = Array.isArray(parsed.mcps)
+        ? parsed.mcps.map(function (rawMcp) {
+            var m = stripTransientMcpPayloads(rawMcp || {});
+            var prevMcp = (state.mcps || []).find(function (ex) {
+              return (m.id && ex.id === m.id) || (m.serverId && m.slug && ex.serverId === m.serverId && ex.slug === m.slug);
+            });
+            if (m.env && typeof m.env === 'object') {
+              var nextEnv = Object.assign({}, m.env);
+              Object.keys(nextEnv).forEach(function (ek) {
+                if (isMaskedVal(nextEnv[ek])) {
+                  if (prevMcp && prevMcp.env && prevMcp.env[ek] && !isMaskedVal(prevMcp.env[ek])) {
+                    nextEnv[ek] = prevMcp.env[ek];
+                  } else {
+                    nextEnv[ek] = '';
+                  }
+                }
+              });
+              m.env = nextEnv;
+            }
+            return createMcpObject(m);
+          })
+        : state.mcps;
+
+      var importedVault = Array.isArray(parsed.vaultSecrets)
+        ? parsed.vaultSecrets.map(function (rawSec) {
+            var sec = Object.assign({}, rawSec || {});
+            if (isMaskedVal(sec.value)) {
+              var prevSec = (state.vaultSecrets || []).find(function (ex) {
+                return (sec.id && ex.id === sec.id) || (sec.key && ex.key === sec.key);
+              });
+              sec.value = (prevSec && prevSec.value && !isMaskedVal(prevSec.value)) ? prevSec.value : '';
+            }
+            return sec;
+          })
+        : (state.vaultSecrets || []);
+
+      var importedWebhooks = Array.isArray(parsed.alertWebhooks)
+        ? parsed.alertWebhooks.map(function (rawWh) {
+            var wh = Object.assign({}, rawWh || {});
+            var prevWh = (state.alertWebhooks || []).find(function (ex) {
+              return (wh.id && ex.id === wh.id) || (wh.name && ex.name === wh.name);
+            });
+            if (isMaskedVal(wh.secret)) {
+              wh.secret = (prevWh && prevWh.secret && !isMaskedVal(prevWh.secret)) ? prevWh.secret : '';
+            }
+            if (typeof wh.url === 'string' && wh.url.indexOf('***MASKED') >= 0 && prevWh && prevWh.url && prevWh.url.indexOf('***MASKED') < 0) {
+              wh.url = prevWh.url;
+            }
+            return wh;
+          })
+        : (state.alertWebhooks || []);
+
+      var importedAiConfig = state.aiConfig;
+      if (parsed.aiConfig && typeof parsed.aiConfig === 'object' && !Array.isArray(parsed.aiConfig)) {
+        var nextAiCfg = deepClone(parsed.aiConfig);
+        if (Array.isArray(nextAiCfg.providers)) {
+          var prevProviders = (state.aiConfig && Array.isArray(state.aiConfig.providers)) ? state.aiConfig.providers : [];
+          nextAiCfg.providers = nextAiCfg.providers.map(function (rawProv) {
+            var prov = Object.assign({}, rawProv || {});
+            if (isMaskedVal(prov.apiKey)) {
+              var prevProv = prevProviders.find(function (ex) {
+                return (prov.id && ex.id === prov.id) || (prov.name && prov.protocol && ex.name === prov.name && ex.protocol === prov.protocol);
+              });
+              prov.apiKey = (prevProv && prevProv.apiKey && !isMaskedVal(prevProv.apiKey)) ? prevProv.apiKey : '';
+            }
+            return prov;
+          });
+        }
+        importedAiConfig = nextAiCfg;
+      }
+
+      var importedAiReports = Array.isArray(parsed.aiReports) ? parsed.aiReports : (state.aiReports || []);
+
       var next = normalizeState({
         activeServerId: parsed.activeServerId || state.activeServerId,
-        servers: Array.isArray(parsed.servers) ? parsed.servers.map(createServerObject) : state.servers,
-        mcps: Array.isArray(parsed.mcps) ? parsed.mcps : state.mcps,
+        servers: importedServers,
+        mcps: importedMcps,
         skills: Array.isArray(parsed.skills) ? parsed.skills.map(createSkillObject) : (state.skills || []),
         agentRules: Array.isArray(parsed.agentRules) ? parsed.agentRules : (state.agentRules || []),
         agentProfiles: Array.isArray(parsed.agentProfiles) ? parsed.agentProfiles : (state.agentProfiles || []),
-        vaultSecrets: Array.isArray(parsed.vaultSecrets) ? parsed.vaultSecrets : (state.vaultSecrets || []),
+        vaultSecrets: importedVault,
         cronJobs: Array.isArray(parsed.cronJobs) ? parsed.cronJobs : (state.cronJobs || []),
-        playgroundHistory: state.playgroundHistory || [],
-        auditEvents: state.auditEvents || [],
-        alertWebhooks: Array.isArray(parsed.alertWebhooks) ? parsed.alertWebhooks : (state.alertWebhooks || []),
+        playgroundHistory: Array.isArray(parsed.playgroundHistory) ? parsed.playgroundHistory : (state.playgroundHistory || []),
+        auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : (state.auditEvents || []),
+        alertWebhooks: importedWebhooks,
         catalogCustom: Array.isArray(parsed.catalogCustom) ? parsed.catalogCustom : (state.catalogCustom || []),
+        aiConfig: importedAiConfig,
+        aiReports: importedAiReports,
         console: state.console,
         settings: Object.assign({}, state.settings, parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {})
       });
+
+      if (isHttpOrigin()) {
+        ensureSelfHostInState(next, global.MCPRelay.gatewayInfo);
+      }
 
       state = next;
       applyAppearance(state.settings);
@@ -1268,6 +1604,9 @@
         var parsed = JSON.parse(raw);
         if (!parsed || !parsed.state) return { ok: false, error: '备份快照数据无效' };
         state = normalizeState(parsed.state);
+        if (isHttpOrigin() && (!state.settings || state.settings.connectionMode !== 'mock')) {
+          ensureSelfHostInState(state, global.MCPRelay.gatewayInfo);
+        }
         applyAppearance(state.settings);
         notify();
         return {
@@ -1301,34 +1640,90 @@
       var demoCatIds = toSet(demo.catalogCustom);
 
       var removed = 0;
-      function filterOut(arr, idMap) {
+      function countDemoIn(arr, idMap) {
+        (Array.isArray(arr) ? arr : []).forEach(function (item) {
+          if (item && idMap[item.id]) removed++;
+        });
+      }
+      function filterOut(arr, idMap, trackCount) {
         var src = Array.isArray(arr) ? arr : [];
-        var kept = src.filter(function (item) {
-          if (item && idMap[item.id]) { removed++; return false; }
+        return src.filter(function (item) {
+          if (item && idMap[item.id]) {
+            if (trackCount) removed++;
+            return false;
+          }
           return true;
         });
-        return kept;
       }
 
-      state.servers = filterOut(state.servers, demoSrvIds);
-      state.mcps = filterOut(state.mcps, demoMcpIds);
-      state.skills = filterOut(state.skills, demoSkillIds);
-      state.agentRules = filterOut(state.agentRules, demoRuleIds);
-      state.agentProfiles = filterOut(state.agentProfiles, demoProfIds);
-      state.vaultSecrets = filterOut(state.vaultSecrets, demoVaultIds);
-      state.cronJobs = filterOut(state.cronJobs, demoCronIds);
-      state.playgroundHistory = filterOut(state.playgroundHistory, demoPghIds);
-      state.auditEvents = filterOut(state.auditEvents, demoAudIds);
-      state.alertWebhooks = filterOut(state.alertWebhooks, demoWhIds);
-      state.catalogCustom = filterOut(state.catalogCustom, demoCatIds);
+      var restoredPreDemo = false;
+      var inMockMode = Boolean(state.settings && state.settings.connectionMode === 'mock');
+      if (inMockMode && global.localStorage) {
+        try {
+          var backupRaw = global.localStorage.getItem(UNDO_BACKUP_KEY);
+          if (backupRaw) {
+            var backupParsed = JSON.parse(backupRaw);
+            if (backupParsed && backupParsed.reason === 'loadDemoData' && backupParsed.state) {
+              countDemoIn(state.servers, demoSrvIds);
+              countDemoIn(state.mcps, demoMcpIds);
+              countDemoIn(state.skills, demoSkillIds);
+              countDemoIn(state.agentRules, demoRuleIds);
+              countDemoIn(state.agentProfiles, demoProfIds);
+              countDemoIn(state.vaultSecrets, demoVaultIds);
+              countDemoIn(state.cronJobs, demoCronIds);
+              countDemoIn(state.playgroundHistory, demoPghIds);
+              countDemoIn(state.auditEvents, demoAudIds);
+              countDemoIn(state.alertWebhooks, demoWhIds);
+              countDemoIn(state.catalogCustom, demoCatIds);
 
+              var curAppearance = state.settings || {};
+              var restored = normalizeState(backupParsed.state);
+              restored.servers = filterOut(restored.servers, demoSrvIds, false).map(createServerObject);
+              restored.mcps = filterOut(restored.mcps, demoMcpIds, false);
+              restored.skills = filterOut(restored.skills, demoSkillIds, false);
+              restored.agentRules = filterOut(restored.agentRules, demoRuleIds, false);
+              restored.agentProfiles = filterOut(restored.agentProfiles, demoProfIds, false);
+              restored.vaultSecrets = filterOut(restored.vaultSecrets, demoVaultIds, false);
+              restored.cronJobs = filterOut(restored.cronJobs, demoCronIds, false);
+              restored.playgroundHistory = filterOut(restored.playgroundHistory, demoPghIds, false);
+              restored.auditEvents = filterOut(restored.auditEvents, demoAudIds, false);
+              restored.alertWebhooks = filterOut(restored.alertWebhooks, demoWhIds, false);
+              restored.catalogCustom = filterOut(restored.catalogCustom, demoCatIds, false);
+              restored.settings.themeVariant = curAppearance.themeVariant || restored.settings.themeVariant;
+              restored.settings.accentColor = curAppearance.accentColor || restored.settings.accentColor;
+              restored.settings.density = curAppearance.density || restored.settings.density;
+              state = restored;
+              restoredPreDemo = true;
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (!restoredPreDemo) {
+        state.servers = filterOut(state.servers, demoSrvIds, true);
+        state.mcps = filterOut(state.mcps, demoMcpIds, true);
+        state.skills = filterOut(state.skills, demoSkillIds, true);
+        state.agentRules = filterOut(state.agentRules, demoRuleIds, true);
+        state.agentProfiles = filterOut(state.agentProfiles, demoProfIds, true);
+        state.vaultSecrets = filterOut(state.vaultSecrets, demoVaultIds, true);
+        state.cronJobs = filterOut(state.cronJobs, demoCronIds, true);
+        state.playgroundHistory = filterOut(state.playgroundHistory, demoPghIds, true);
+        state.auditEvents = filterOut(state.auditEvents, demoAudIds, true);
+        state.alertWebhooks = filterOut(state.alertWebhooks, demoWhIds, true);
+        state.catalogCustom = filterOut(state.catalogCustom, demoCatIds, true);
+      }
+
+      state.settings.connectionMode = 'live';
+      if (isHttpOrigin()) {
+        ensureSelfHostInState(state, global.MCPRelay.gatewayInfo);
+      }
       if (!state.servers.some(function (s) { return s.id === state.activeServerId; })) {
         var defSrv = state.servers.find(function (s) { return s.isDefault; }) || state.servers[0];
         state.activeServerId = defSrv ? defSrv.id : null;
       }
-      state.settings.connectionMode = 'live';
+      applyAppearance(state.settings);
       notify();
-      return { ok: true, removedCount: removed, remainingServers: state.servers.length };
+      return { ok: true, removedCount: removed, remainingServers: state.servers.length, restoredPreDemo: restoredPreDemo };
     },
 
     clearAllData: function () {
@@ -1341,14 +1736,7 @@
           (state.vaultSecrets && state.vaultSecrets.length) ||
           (state.agentRules && state.agentRules.length);
         if (hasAny && global.localStorage) {
-          global.localStorage.setItem(UNDO_BACKUP_KEY, JSON.stringify({
-            savedAt: new Date().toISOString(),
-            reason: 'clearAllData',
-            serversCount: (state.servers || []).length,
-            mcpsCount: (state.mcps || []).length,
-            skillsCount: (state.skills || []).length,
-            state: deepClone(state)
-          }));
+          saveUndoBackup('clearAllData', state);
         }
       } catch (_) {}
 
@@ -1364,13 +1752,14 @@
       clean.settings.showSparklines = prev.showSparklines !== undefined ? Boolean(prev.showSparklines) : true;
       clean.settings.reducedMotion = Boolean(prev.reducedMotion);
       clean.settings.connectionMode = 'live';
-      if (hasHydratedFromServer || (global.MCPRelay && global.MCPRelay.gatewayInfo)) {
+      if (isHttpOrigin() || hasHydratedFromServer || (global.MCPRelay && global.MCPRelay.gatewayInfo)) {
         ensureSelfHostInState(clean, global.MCPRelay.gatewayInfo);
       }
       state = clean;
       applyAppearance(state.settings);
+      saveState(state);
       global.__mcpRelaySkipNextCloudAutoPush = 'clear';
-      notify();
+      notify({ silentPersist: true });
       global.__mcpRelaySkipNextCloudAutoPush = null;
       return state;
     },
@@ -1384,14 +1773,7 @@
           (state.skills && state.skills.length) ||
           (state.vaultSecrets && state.vaultSecrets.length);
         if (hasReal && state.settings && state.settings.connectionMode !== 'mock' && global.localStorage) {
-          global.localStorage.setItem(UNDO_BACKUP_KEY, JSON.stringify({
-            savedAt: new Date().toISOString(),
-            reason: 'loadDemoData',
-            serversCount: (state.servers || []).length,
-            mcpsCount: (state.mcps || []).length,
-            skillsCount: (state.skills || []).length,
-            state: deepClone(state)
-          }));
+          saveUndoBackup('loadDemoData', state);
         }
       } catch (_) {}
 
@@ -1407,8 +1789,9 @@
       demo.settings.connectionMode = 'mock';
       state = demo;
       applyAppearance(state.settings);
+      saveState(state);
       global.__mcpRelaySkipNextCloudAutoPush = 'demo';
-      notify();
+      notify({ silentPersist: true });
       global.__mcpRelaySkipNextCloudAutoPush = null;
       return state;
     },

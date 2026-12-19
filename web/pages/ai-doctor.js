@@ -73,11 +73,11 @@
       id: 'openai',
       name: 'OpenAI',
       shortName: 'OpenAI',
-      badge: 'GPT-4.1 / o4-mini',
+      badge: 'GPT-4.1 / gpt-4.1-mini',
       tone: 'emerald',
       protocol: 'openai',
       baseUrl: 'https://api.openai.com/v1',
-      models: ['gpt-4.1', 'gpt-4o', 'o4-mini', 'gpt-4o-mini'],
+      models: ['gpt-4.1', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4o-mini'],
       defaultVaultKey: 'OPENAI_API_KEY',
       keyPlaceholder: 'sk-proj-... 或绑定 ${VAULT.OPENAI_API_KEY}',
       desc: '官方标准 OpenAI Chat Completions 接口，精准审查 MCP JSON Schema'
@@ -142,7 +142,7 @@
       tone: 'neutral',
       protocol: 'openai',
       baseUrl: 'https://openrouter.ai/api/v1',
-      models: ['anthropic/claude-sonnet-4', 'google/gemini-2.5-pro', 'deepseek/deepseek-chat-v3'],
+      models: ['anthropic/claude-sonnet-4', 'google/gemini-2.5-pro', 'deepseek/deepseek-chat'],
       defaultVaultKey: 'OPENROUTER_API_KEY',
       keyPlaceholder: 'sk-or-v1-... 或绑定 ${VAULT.OPENROUTER_API_KEY}',
       desc: '单一 API Key 统一路由调用 Claude / Gemini / DeepSeek 等数百款主流模型'
@@ -368,11 +368,26 @@
       .replace(/^_+|_+$/g, '') || 'AI_PROVIDER_API_KEY';
   }
 
+  function allocateUniqueVaultKey(baseRawKey, secretValue, state) {
+    var baseKey = normalizeVaultKey(baseRawKey);
+    var secrets = Array.isArray(state && state.vaultSecrets) ? state.vaultSecrets : [];
+    var candidate = baseKey;
+    var suffix = 2;
+    while (true) {
+      var existing = secrets.find(function (s) { return s && s.key === candidate; });
+      if (!existing || String(existing.value || '') === String(secretValue || '')) {
+        return candidate;
+      }
+      candidate = baseKey + '_' + suffix;
+      suffix++;
+    }
+  }
+
   function isLocalNoAuthProvider(provider) {
     if (!provider) return false;
     var url = String(provider.baseUrl || '').trim();
     if (provider.preset === 'ollama') return true;
-    return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(url) && url.indexOf('11434') >= 0;
+    return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(:\d+)?(\/|$)/i.test(url) && url.indexOf('11434') >= 0;
   }
 
   function isProviderReady(provider) {
@@ -434,7 +449,13 @@
   function resolveProviderForCall(provider, store) {
     var copy = Object.assign({}, provider || {});
     var rawKey = String(copy.apiKey || '').trim();
-    if (!rawKey) return { ok: isLocalNoAuthProvider(copy), provider: copy, missingVaultKey: null };
+    if (!rawKey) {
+      if (isLocalNoAuthProvider(copy)) {
+        copy.apiKey = 'ollama';
+        return { ok: true, provider: copy, missingVaultKey: null };
+      }
+      return { ok: false, provider: copy, missingVaultKey: null };
+    }
 
     var state = store ? store.getState() : {};
     var secrets = Array.isArray(state.vaultSecrets) ? state.vaultSecrets : [];
@@ -606,7 +627,7 @@
           envSummary[k] = '[EMPTY]';
         } else if (rawV.indexOf('${VAULT.') >= 0) {
           envSummary[k] = rawV;
-        } else if (autoRedact || SENSITIVE_ENV_RE.test(k)) {
+        } else if (autoRedact) {
           envSummary[k] = SENSITIVE_ENV_RE.test(k) ? '[PLAINTEXT_SECRET_SET]' : redact(rawV);
         } else {
           envSummary[k] = rawV;
@@ -763,16 +784,17 @@
 
     // Split out fenced code blocks ```lang ... ```
     var segments = [];
-    var fenceRe = /```([a-zA-Z0-9_+#.-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g;
+    var fenceRe = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
     var lastIdx = 0;
     var match;
     while ((match = fenceRe.exec(src)) !== null) {
       if (match.index > lastIdx) {
         segments.push({ type: 'text', content: src.slice(lastIdx, match.index) });
       }
+      var langToken = String(match[1] || '').trim().split(/\s+/)[0] || 'shell';
       segments.push({
         type: 'code',
-        lang: String(match[1] || 'shell').trim() || 'code',
+        lang: langToken,
         code: String(match[2] || '').replace(/\n$/, '')
       });
       lastIdx = fenceRe.lastIndex;
@@ -1082,6 +1104,7 @@
       '.aid-redact-pill { height: 28px; padding: 0 11px; border-radius: 9999px; font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--emerald-border); background: var(--emerald-soft); color: var(--emerald); transition: filter 130ms ease; }',
       '.aid-redact-pill.is-off { border-color: var(--amber-border); background: var(--amber-soft); color: var(--amber); }',
       '.aid-redact-pill:hover { filter: brightness(1.06); }',
+      'html[data-theme="light"] .aid-redact-pill:hover, html[data-theme="light"] .aid-scenario-card.is-active:hover, html[data-theme="light"] .aid-quick-preset-btn:hover, html[data-theme="light"] .aid-followup-chip:hover, html[data-theme="light"] .aid-model-chip:hover { filter: brightness(0.96); }',
 
       '.aid-prompt-box { display: flex; flex-direction: column; gap: 10px; }',
       '.aid-prompt-textarea.wb-textarea { min-height: 104px; font-size: 13px; line-height: 1.6; padding: 11px 13px; }',
@@ -1233,6 +1256,7 @@
   function mountAiDoctor(container, ctx) {
     injectStyles();
 
+    var isUnmounted = false;
     var initParams = (ctx && ctx.routeParams) || {};
     var initialState = ctx.store.getState();
     var initialAiCfg = initialState.aiConfig || {};
@@ -1255,6 +1279,8 @@
     var initMode = SCENARIO_MAP[initParams.mode]
       ? initParams.mode
       : (initMcpId ? 'mcp' : 'deploy');
+    var initPromptRaw = String(initParams.prompt || '');
+    var routeErr = String(initParams.errorMessage || '').trim();
 
     var uiState = {
       activeTab: initTab,
@@ -1264,7 +1290,8 @@
       includeOps: initialAiCfg.defaultIncludeOps !== false,
       includeLogs: initialAiCfg.defaultIncludeLogs !== false,
       includeAudit: initialAiCfg.defaultIncludeAudit !== false,
-      promptText: String(initParams.prompt || ''),
+      promptText: initPromptRaw,
+      promptDirty: Boolean(initPromptRaw.trim()) || Boolean(routeErr),
       followUpText: '',
       isDiagnosing: false,
       diagnoseStartedAt: 0,
@@ -1338,6 +1365,10 @@
     if (!uiState.promptText) {
       uiState.promptText = buildDefaultPromptForMode(uiState.mode, initialState);
     }
+    if (routeErr) {
+      uiState.promptText = uiState.promptText + '\n\n【捕获到的部署报错详情】：\n' + routeErr;
+      uiState.promptDirty = true;
+    }
 
     function stopElapsedTimer() {
       if (uiState.elapsedTimer) {
@@ -1350,6 +1381,10 @@
       stopElapsedTimer();
       uiState.diagnoseStartedAt = Date.now();
       uiState.elapsedTimer = global.setInterval(function () {
+        if (isUnmounted) {
+          stopElapsedTimer();
+          return;
+        }
         var el = container.querySelector('[data-aid-elapsed]');
         if (!el) return;
         var sec = ((Date.now() - uiState.diagnoseStartedAt) / 1000).toFixed(1);
@@ -1675,7 +1710,7 @@
               '</div>' +
               '<div class="aid-prompt-actions">' +
                 '<button type="button" class="wb-btn wb-btn-primary" data-aid-start-diagnosis ' + (uiState.isDiagnosing ? 'disabled' : '') + '>' +
-                  '<span class="material-symbols-outlined">' + (uiState.isDiagnosing ? 'progress_activity' : 'auto_awesome') + '</span>' +
+                  '<span class="material-symbols-outlined' + (uiState.isDiagnosing ? ' aid-spin' : '') + '">' + (uiState.isDiagnosing ? 'progress_activity' : 'auto_awesome') + '</span>' +
                   '<span>' + (uiState.isDiagnosing ? '正在深度推理诊断中...' : '开始 AI 深度诊断') + '</span>' +
                 '</button>' +
               '</div>' +
@@ -1688,6 +1723,7 @@
     function renderLoadingBanner(state) {
       if (!uiState.isDiagnosing) return '';
       var activeProv = getActiveProvider(state);
+      var autoRedact = !(state && state.aiConfig && state.aiConfig.autoRedactSecrets === false);
       var elapsedSec = uiState.diagnoseStartedAt
         ? ((Date.now() - uiState.diagnoseStartedAt) / 1000).toFixed(1)
         : '0.0';
@@ -1710,7 +1746,8 @@
                   : '') +
               '</div>' +
               '<div class="aid-loading-sub">' +
-                '已附带：' + esc(ctxParts.length ? ctxParts.join(' + ') : '纯对话上下文') + ' · 敏感密钥脱敏保护已生效' +
+                '已附带：' + esc(ctxParts.length ? ctxParts.join(' + ') : '纯对话上下文') +
+                (autoRedact ? ' · 敏感密钥脱敏保护已生效' : ' · 自动脱敏已关闭（发送原始上下文）') +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -2076,7 +2113,7 @@
 
     /* ---------------- Render: Tab 3 (Historical Reports Archive) ---------------- */
 
-    function renderHistoryPane(state) {
+    function renderHistoryListHtml(state) {
       var allReports = Array.isArray(state.aiReports) ? state.aiReports : [];
       var q = String(uiState.historySearch || '').trim().toLowerCase();
       var modeFilter = uiState.historyModeFilter || 'all';
@@ -2097,16 +2134,8 @@
         return hay.indexOf(q) >= 0;
       });
 
-      var modeOptsHtml =
-        '<option value="all"' + (modeFilter === 'all' ? ' selected' : '') + '>全部诊断场景 (' + allReports.length + ')</option>' +
-        '<option value="full_check"' + (modeFilter === 'full_check' ? ' selected' : '') + '>🩺 一键全栈健康体检</option>' +
-        SCENARIOS.map(function (sc) {
-          return '<option value="' + esc(sc.id) + '"' + (modeFilter === sc.id ? ' selected' : '') + '>' + esc(sc.emoji + ' ' + sc.title) + '</option>';
-        }).join('');
-
-      var listHtml;
       if (!allReports.length) {
-        listHtml =
+        return (
           '<div class="aid-empty">' +
             '<div class="aid-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">history</span></div>' +
             '<div class="aid-empty-title">暂无历史诊断归档记录</div>' +
@@ -2115,71 +2144,94 @@
               '<span class="material-symbols-outlined">psychology</span>' +
               '<span>前往智能诊断工作台</span>' +
             '</button>' +
-          '</div>';
-      } else if (!filtered.length) {
-        listHtml =
+          '</div>'
+        );
+      }
+      if (!filtered.length) {
+        return (
           '<div class="aid-empty">' +
             '<div class="aid-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">search</span></div>' +
             '<div class="aid-empty-title">未找到匹配的诊断报告</div>' +
             '<div class="aid-empty-desc">请尝试更换搜索关键词或切换场景筛选条件。</div>' +
             '<button type="button" class="wb-btn wb-btn-sm" data-aid-reset-hist-filter>重置筛选条件</button>' +
-          '</div>';
-      } else {
-        listHtml = '<div class="aid-hist-list">' + filtered.map(function (r) {
-          var sc = getScenarioMeta(r.mode);
-          var turnCount = Array.isArray(r.messages) && r.messages.length
-            ? Math.max(1, Math.ceil(r.messages.filter(function (m) { return m && m.role === 'assistant'; }).length))
-            : 1;
-          var preview = stripMarkdownPreview(r.reply || r.prompt || '', 240);
-
-          return (
-            '<div class="aid-hist-card">' +
-              '<div class="aid-hist-head">' +
-                '<div class="aid-hist-title-row">' +
-                  '<span class="wb-badge wb-badge-' + esc(sc.tone || 'cyan') + '">' +
-                    '<span class="material-symbols-outlined" style="font-size:13px">' + esc(sc.icon) + '</span>' +
-                    '<span>' + esc(sc.shortLabel) + '</span>' +
-                  '</span>' +
-                  '<span class="aid-hist-title">' + esc(r.title || (sc.title + '报告')) + '</span>' +
-                '</div>' +
-                '<span class="aid-hist-ts" title="' + esc(formatTimestamp(r.ts)) + '">' +
-                  esc(formatTimestamp(r.ts) + ' (' + formatRelative(r.ts) + ')') +
-                '</span>' +
-              '</div>' +
-
-              '<div class="aid-hist-preview">' + esc(preview || '（无摘要预览）') + '</div>' +
-
-              '<div class="aid-hist-foot">' +
-                '<div class="aid-hist-tags">' +
-                  '<span class="wb-badge wb-badge-neutral"><span class="material-symbols-outlined" style="font-size:12px">dns</span>' + esc(r.serverName || '主控节点') + '</span>' +
-                  (r.targetMcpName
-                    ? '<span class="wb-badge wb-badge-cyan"><span class="material-symbols-outlined" style="font-size:12px">deployed_code</span>' + esc(r.targetMcpName) + '</span>'
-                    : '<span class="wb-badge wb-badge-neutral">全局节点</span>') +
-                  (r.model
-                    ? '<span class="wb-badge wb-badge-violet">' + esc((r.providerName ? r.providerName + ' · ' : '') + r.model) + '</span>'
-                    : '') +
-                  (r.latencyMs ? '<span class="wb-badge wb-badge-emerald">' + Number(r.latencyMs) + 'ms</span>' : '') +
-                  '<span>' + turnCount + ' 轮对话</span>' +
-                '</div>' +
-                '<div class="aid-prov-actions">' +
-                  '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-aid-hist-act="open" data-rep-id="' + esc(r.id) + '">' +
-                    '<span class="material-symbols-outlined">chat</span>' +
-                    '<span>查看完整对话 / 继续追问</span>' +
-                  '</button>' +
-                  '<button type="button" class="wb-btn wb-btn-sm" data-aid-hist-act="copy" data-rep-id="' + esc(r.id) + '">' +
-                    '<span class="material-symbols-outlined">content_copy</span>' +
-                    '<span>复制 Markdown</span>' +
-                  '</button>' +
-                  '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" style="color:var(--rose)" data-aid-hist-act="delete" data-rep-id="' + esc(r.id) + '">' +
-                    '<span class="material-symbols-outlined">delete</span>' +
-                    '<span>删除</span>' +
-                  '</button>' +
-                '</div>' +
-              '</div>' +
-            '</div>'
-          );
-        }).join('') + '</div>';
+          '</div>'
+        );
       }
+
+      return '<div class="aid-hist-list">' + filtered.map(function (r) {
+        var sc = getScenarioMeta(r.mode);
+        var turnCount = Array.isArray(r.messages) && r.messages.length
+          ? Math.max(1, Math.ceil(r.messages.filter(function (m) { return m && m.role === 'assistant'; }).length))
+          : 1;
+        var preview = stripMarkdownPreview(r.reply || r.prompt || '', 240);
+
+        return (
+          '<div class="aid-hist-card">' +
+            '<div class="aid-hist-head">' +
+              '<div class="aid-hist-title-row">' +
+                '<span class="wb-badge wb-badge-' + esc(sc.tone || 'cyan') + '">' +
+                  '<span class="material-symbols-outlined" style="font-size:13px">' + esc(sc.icon) + '</span>' +
+                  '<span>' + esc(sc.shortLabel) + '</span>' +
+                '</span>' +
+                '<span class="aid-hist-title">' + esc(r.title || (sc.title + '报告')) + '</span>' +
+              '</div>' +
+              '<span class="aid-hist-ts" title="' + esc(formatTimestamp(r.ts)) + '">' +
+                esc(formatTimestamp(r.ts) + ' (' + formatRelative(r.ts) + ')') +
+              '</span>' +
+            '</div>' +
+
+            '<div class="aid-hist-preview">' + esc(preview || '（无摘要预览）') + '</div>' +
+
+            '<div class="aid-hist-foot">' +
+              '<div class="aid-hist-tags">' +
+                '<span class="wb-badge wb-badge-neutral"><span class="material-symbols-outlined" style="font-size:12px">dns</span>' + esc(r.serverName || '主控节点') + '</span>' +
+                (r.targetMcpName
+                  ? '<span class="wb-badge wb-badge-cyan"><span class="material-symbols-outlined" style="font-size:12px">deployed_code</span>' + esc(r.targetMcpName) + '</span>'
+                  : '<span class="wb-badge wb-badge-neutral">全局节点</span>') +
+                (r.model
+                  ? '<span class="wb-badge wb-badge-violet">' + esc((r.providerName ? r.providerName + ' · ' : '') + r.model) + '</span>'
+                  : '') +
+                (r.latencyMs ? '<span class="wb-badge wb-badge-emerald">' + Number(r.latencyMs) + 'ms</span>' : '') +
+                '<span>' + turnCount + ' 轮对话</span>' +
+              '</div>' +
+              '<div class="aid-prov-actions">' +
+                '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-aid-hist-act="open" data-rep-id="' + esc(r.id) + '">' +
+                  '<span class="material-symbols-outlined">chat</span>' +
+                  '<span>查看完整对话 / 继续追问</span>' +
+                '</button>' +
+                '<button type="button" class="wb-btn wb-btn-sm" data-aid-hist-act="copy" data-rep-id="' + esc(r.id) + '">' +
+                  '<span class="material-symbols-outlined">content_copy</span>' +
+                  '<span>复制 Markdown</span>' +
+                '</button>' +
+                '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" style="color:var(--rose)" data-aid-hist-act="delete" data-rep-id="' + esc(r.id) + '">' +
+                  '<span class="material-symbols-outlined">delete</span>' +
+                  '<span>删除</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('') + '</div>';
+    }
+
+    function refreshHistoryListSlot() {
+      if (isUnmounted) return;
+      var slot = container.querySelector('[data-aid-history-list-slot]');
+      if (!slot) return;
+      slot.innerHTML = renderHistoryListHtml(getState());
+      hydrateIcons(slot);
+    }
+
+    function renderHistoryPane(state) {
+      var allReports = Array.isArray(state.aiReports) ? state.aiReports : [];
+      var modeFilter = uiState.historyModeFilter || 'all';
+
+      var modeOptsHtml =
+        '<option value="all"' + (modeFilter === 'all' ? ' selected' : '') + '>全部诊断场景 (' + allReports.length + ')</option>' +
+        '<option value="full_check"' + (modeFilter === 'full_check' ? ' selected' : '') + '>🩺 一键全栈健康体检</option>' +
+        SCENARIOS.map(function (sc) {
+          return '<option value="' + esc(sc.id) + '"' + (modeFilter === sc.id ? ' selected' : '') + '>' + esc(sc.emoji + ' ' + sc.title) + '</option>';
+        }).join('');
 
       return (
         '<div style="display:flex;flex-direction:column;gap:18px">' +
@@ -2198,7 +2250,7 @@
                 '</button>'
               : '') +
           '</div>' +
-          listHtml +
+          '<div data-aid-history-list-slot>' + renderHistoryListHtml(state) + '</div>' +
         '</div>'
       );
     }
@@ -2215,13 +2267,13 @@
         var missingMsg = resolvedInfo.missingVaultKey
           ? ('密钥保险库中未找到 ${VAULT.' + resolvedInfo.missingVaultKey + '}，请先存入该密钥')
           : '请先填写有效的 API Key';
-        if (!silentToast) ctx.ui.toast(missingMsg, 'warning', 3600);
+        if (!silentToast && !isUnmounted) ctx.ui.toast(missingMsg, 'warning', 3600);
         return Promise.resolve({ ok: false, error: missingMsg });
       }
 
       if (!ctx.adapter || typeof ctx.adapter.testAiProvider !== 'function') {
         var noAdpMsg = '当前工作台 Adapter 尚未挂载 testAiProvider 接口';
-        if (!silentToast) ctx.ui.toast(noAdpMsg, 'error', 3400);
+        if (!silentToast && !isUnmounted) ctx.ui.toast(noAdpMsg, 'error', 3400);
         return Promise.resolve({ ok: false, error: noAdpMsg });
       }
 
@@ -2249,6 +2301,9 @@
               lastTestedAt: nowIso
             });
           }
+          if (isUnmounted) {
+            return { ok: true, latencyMs: latency, model: res.model || providerRecord.model, replyPreview: res.replyPreview || '' };
+          }
           if (!silentToast) {
             var preview = res.replyPreview ? (' · 响应: ' + String(res.replyPreview).slice(0, 40)) : '';
             ctx.ui.toast('连通性验证通过 (' + (res.model || providerRecord.model) + ' · ' + latency + 'ms)' + preview, 'success', 3600);
@@ -2265,6 +2320,9 @@
               lastTestOk: false,
               lastTestedAt: new Date().toISOString()
             });
+          }
+          if (isUnmounted) {
+            return { ok: false, error: errMsg };
           }
           if (!silentToast) {
             ctx.ui.toast('连通测试失败：' + errMsg, 'error', 4200);
@@ -2284,11 +2342,7 @@
         return;
       }
       var preset = PRESET_MAP[prov.preset] || PROVIDER_PRESETS[0];
-      var baseVaultKey = normalizeVaultKey(preset.defaultVaultKey || (prov.name + '_API_KEY'));
-      var existing = (state.vaultSecrets || []).find(function (s) { return s && s.key === baseVaultKey; });
-      var finalKey = existing && existing.value && existing.value !== rawKey
-        ? normalizeVaultKey(baseVaultKey + '_' + prov.id.slice(-4))
-        : baseVaultKey;
+      var finalKey = allocateUniqueVaultKey(preset.defaultVaultKey || (prov.name + '_API_KEY'), rawKey, state);
 
       ctx.store.addVaultSecret({
         key: finalKey,
@@ -2583,7 +2637,7 @@
                   return;
                 }
                 var pr = PRESET_MAP[draft.preset] || initPreset;
-                var vKey = normalizeVaultKey(pr.defaultVaultKey || (draft.name + '_API_KEY'));
+                var vKey = allocateUniqueVaultKey(pr.defaultVaultKey || (draft.name + '_API_KEY'), raw, getState());
                 ctx.store.addVaultSecret({
                   key: vKey,
                   label: (draft.name || pr.name) + ' API Key',
@@ -2642,22 +2696,23 @@
 
                 runProviderConnectivityTest(saved, true).then(function (res) {
                   isBusy = false;
+                  if (isUnmounted) return;
                   if (res && res.ok) {
                     var msg = '连接测试通过！模型 ' + (res.model || saved.model) + ' 耗时 ' + res.latencyMs + 'ms' +
                       (res.replyPreview ? (' · 响应预览：' + res.replyPreview) : '');
                     testFeedback = { ok: true, text: msg };
-                    renderModalBody();
+                    if (document.body.contains(bodyEl)) renderModalBody();
                     ctx.ui.toast(msg, 'success', 3400);
                     global.setTimeout(function () {
                       close();
-                      renderAll();
+                      if (!isUnmounted) renderAll();
                     }, 520);
                   } else {
                     testFeedback = {
                       ok: false,
                       text: '已保存配置，但连通性测试失败：' + ((res && res.error) || '请检查 Base URL、API Key 或模型名称')
                     };
-                    renderModalBody();
+                    if (document.body.contains(bodyEl)) renderModalBody();
                   }
                 });
               });
@@ -2786,6 +2841,7 @@
       var sanitizedUserPrompt = redactFn(promptToSend);
 
       var nextMessages = isFollowUp ? deepClone(uiState.messages) : [];
+      var pendingFollowUpDraft = isFollowUp ? promptToSend : '';
       if (!isFollowUp) {
         uiState.currentReportId = '';
         uiState.currentTitle = opts.customTitle || buildReportTitle(uiState.mode, server, mcp, promptToSend);
@@ -2837,6 +2893,7 @@
           if (!res || res.ok === false) {
             throw new Error((res && (res.error || res.message)) || 'AI 诊断请求未返回有效结果');
           }
+          if (isUnmounted) return;
 
           var replyText = String(res.reply || '').trim() || '（模型返回了空内容，请检查模型配额或调整提示词重试）';
           var modelUsed = res.model || activeProv.model || 'AI';
@@ -2880,6 +2937,9 @@
         .catch(function (err) {
           stopElapsedTimer();
           uiState.isDiagnosing = false;
+          if (isFollowUp && pendingFollowUpDraft && !uiState.followUpText) {
+            uiState.followUpText = pendingFollowUpDraft;
+          }
           var errMsg = (err && err.message) || '调用大模型诊断接口失败';
           ctx.store.appendConsoleLog({
             level: 'ERROR',
@@ -2888,6 +2948,7 @@
             category: 'logs',
             message: 'AI 诊断失败: ' + errMsg
           });
+          if (isUnmounted) return;
           ctx.ui.toast('AI 诊断失败：' + errMsg, 'error', 4500);
           renderAll();
         });
@@ -2914,6 +2975,7 @@
         '4. **按优先级输出可执行修复清单**：按 P0（立即阻断故障）/ P1（稳定性与 Swap 加固）/ P2（安全与性能优化）分级给出可直接复制执行的命令。';
 
       uiState.promptText = fullPrompt;
+      uiState.promptDirty = false;
       renderAll();
       executeAiDiagnosis({
         customPrompt: fullPrompt,
@@ -2929,6 +2991,9 @@
         srvSel.addEventListener('change', function () {
           uiState.selectedServerId = srvSel.value;
           uiState.selectedMcpId = '';
+          if (!uiState.promptDirty && SCENARIO_MAP[uiState.mode]) {
+            uiState.promptText = buildDefaultPromptForMode(uiState.mode, getState());
+          }
           renderAll();
         });
       }
@@ -2937,7 +3002,7 @@
       if (mcpSel) {
         mcpSel.addEventListener('change', function () {
           uiState.selectedMcpId = mcpSel.value;
-          if (uiState.selectedMcpId && (uiState.mode === 'mcp' || uiState.mode === 'deploy' || uiState.mode === 'schema')) {
+          if (!uiState.promptDirty && SCENARIO_MAP[uiState.mode]) {
             uiState.promptText = buildDefaultPromptForMode(uiState.mode, getState());
           }
           renderAll();
@@ -2971,6 +3036,7 @@
       if (promptTa) {
         promptTa.addEventListener('input', function () {
           uiState.promptText = promptTa.value;
+          uiState.promptDirty = true;
         });
         promptTa.addEventListener('keydown', function (ev) {
           if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
@@ -3021,15 +3087,14 @@
 
       var histSearch = container.querySelector('[data-aid-history-search]');
       if (histSearch) {
-        histSearch.addEventListener('input', function () {
+        histSearch.addEventListener('input', function (ev) {
           uiState.historySearch = histSearch.value;
-          var pos = histSearch.selectionStart;
-          renderAll();
-          var again = container.querySelector('[data-aid-history-search]');
-          if (again) {
-            again.focus();
-            try { again.setSelectionRange(pos, pos); } catch (_) {}
-          }
+          if (ev && ev.isComposing) return;
+          refreshHistoryListSlot();
+        });
+        histSearch.addEventListener('compositionend', function () {
+          uiState.historySearch = histSearch.value;
+          refreshHistoryListSlot();
         });
       }
 
@@ -3037,12 +3102,13 @@
       if (histMode) {
         histMode.addEventListener('change', function () {
           uiState.historyModeFilter = histMode.value || 'all';
-          renderAll();
+          refreshHistoryListSlot();
         });
       }
     }
 
     function renderAll() {
+      if (isUnmounted) return;
       var state = getState();
       var anomalies = analyzeAnomalies(state);
 
@@ -3108,6 +3174,7 @@
           uiState.mode = 'security';
         }
         uiState.promptText = buildDefaultPromptForMode(uiState.mode, st);
+        uiState.promptDirty = false;
         renderAll();
         return;
       }
@@ -3134,6 +3201,7 @@
         if (runMode && SCENARIO_MAP[runMode]) {
           uiState.mode = runMode;
           uiState.promptText = buildDefaultPromptForMode(runMode, getState());
+          uiState.promptDirty = false;
           renderAll();
           executeAiDiagnosis({ isFollowUp: false });
         }
@@ -3147,6 +3215,7 @@
         if (nextMode && SCENARIO_MAP[nextMode]) {
           uiState.mode = nextMode;
           uiState.promptText = buildDefaultPromptForMode(nextMode, getState());
+          uiState.promptDirty = false;
           renderAll();
           var pBox = container.querySelector('[data-aid-prompt-input]');
           if (pBox && nextMode === 'copilot') {
@@ -3171,6 +3240,7 @@
         var effMode = SCENARIO_MAP[uiState.mode] ? uiState.mode : 'deploy';
         uiState.mode = effMode;
         uiState.promptText = buildDefaultPromptForMode(effMode, getState());
+        uiState.promptDirty = false;
         renderAll();
         ctx.ui.toast('已重置为场景推荐提示词', 'info', 1600);
         return;
@@ -3261,7 +3331,7 @@
             cancelText: '取消',
             danger: true
           }).then(function (ok) {
-            if (!ok) return;
+            if (!ok || isUnmounted) return;
             ctx.store.deleteAiProvider(prov.id);
             ctx.ui.toast('已删除模型渠道：' + prov.name, 'info', 2200);
             renderAll();
@@ -3293,7 +3363,7 @@
           cancelText: '取消',
           danger: true
         }).then(function (ok) {
-          if (!ok) return;
+          if (!ok || isUnmounted) return;
           ctx.store.clearAiReports();
           if (uiState.currentReportId) uiState.currentReportId = '';
           ctx.ui.toast('已清空全部历史诊断归档', 'info', 2200);
@@ -3318,6 +3388,7 @@
           }
           uiState.selectedMcpId = (rep.targetMcpId && ctx.store.getMcpById(rep.targetMcpId)) ? rep.targetMcpId : '';
           uiState.promptText = rep.prompt || buildDefaultPromptForMode(uiState.mode, getState());
+          uiState.promptDirty = Boolean(rep.prompt);
           uiState.messages = Array.isArray(rep.messages) && rep.messages.length
             ? deepClone(rep.messages)
             : [
@@ -3346,7 +3417,7 @@
             cancelText: '取消',
             danger: true
           }).then(function (ok) {
-            if (!ok) return;
+            if (!ok || isUnmounted) return;
             ctx.store.deleteAiReport(rep.id);
             if (uiState.currentReportId === rep.id) uiState.currentReportId = '';
             ctx.ui.toast('已删除诊断报告', 'info', 2000);
@@ -3372,7 +3443,7 @@
     container.addEventListener('click', onContainerClick);
     container.addEventListener('keydown', onContainerKeydown);
 
-    activeApi = {
+    var pageApi = {
       render: renderAll,
       isBusy: function () {
         return uiState.isDiagnosing;
@@ -3392,6 +3463,7 @@
       triggerFullHealthCheck: triggerFullHealthCheck,
       openProviderModal: openProviderModal
     };
+    activeApi = pageApi;
 
     renderAll();
 
@@ -3403,10 +3475,13 @@
     }
 
     return function cleanup() {
+      isUnmounted = true;
       stopElapsedTimer();
       container.removeEventListener('click', onContainerClick);
       container.removeEventListener('keydown', onContainerKeydown);
-      activeApi = null;
+      if (activeApi === pageApi) {
+        activeApi = null;
+      }
     };
   }
 

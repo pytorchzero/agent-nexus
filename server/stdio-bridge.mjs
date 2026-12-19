@@ -6,13 +6,18 @@ import path from 'node:path';
 
 export const AGENT_CLIENT_INFO = Object.freeze({
   name: 'mcp-relay-agent',
-  version: '1.2.0',
+  version: '2.0.0',
 });
 
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
+  '2025-06-18',
   '2025-03-26',
   '2024-11-05',
 ]);
+
+const MAX_STDERR_BUF_CHARS = 64 * 1024; // 64 KB
+const MAX_STDOUT_BUF_CHARS = 16 * 1024 * 1024; // 16 MB
+const MAX_PROXY_TEE_BYTES = 1024 * 1024; // 1 MB
 
 const WINDOWS_SHELL_COMMANDS = new Set([
   'npm',
@@ -142,6 +147,8 @@ class ManagedProcessBase {
     this.maxConsecutiveRestarts = 10;
     this.onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
     this.onNotification = typeof options.onNotification === 'function' ? options.onNotification : null;
+    this.onMetricsRecorded = typeof options.onMetricsRecorded === 'function' ? options.onMetricsRecorded : null;
+    this.onToolCallAudit = typeof options.onToolCallAudit === 'function' ? options.onToolCallAudit : null;
 
     this.child = null;
     this.pid = null;
@@ -176,6 +183,10 @@ class ManagedProcessBase {
     this.lastToolName = '';
     this.lastCallLatencyMs = 0;
     this.lastCallStatus = 'ok';
+
+    if (options.persistedMetrics && typeof options.persistedMetrics === 'object') {
+      this.hydratePersistedMetrics(options.persistedMetrics);
+    }
   }
 
   _emitStateChange() {
@@ -259,6 +270,67 @@ class ManagedProcessBase {
       'rpc',
       `tools/call ${this.lastToolName} -> ${this.lastCallStatus.toUpperCase()} (${this.lastCallLatencyMs}ms)${suffix}`
     );
+    if (this.onMetricsRecorded) {
+      try {
+        this.onMetricsRecorded(this);
+      } catch {
+        // Ignore observer errors
+      }
+    }
+  }
+
+  exportPersistedMetrics() {
+    const now = Date.now();
+    this._pruneToolCallTimestamps(now);
+    this._pruneRequestTimestamps(now);
+    return {
+      totalToolCalls: Number(this.totalToolCalls) || 0,
+      lastCallAt: this.lastCallAt || null,
+      lastToolName: this.lastToolName || '',
+      lastCallLatencyMs: Number(this.lastCallLatencyMs) || 0,
+      lastCallStatus: this.lastCallStatus || 'ok',
+      toolCallTimestamps: [...this._toolCallTimestamps],
+      latencySamples: this._latencySamples.slice(-this._maxLatencySamples),
+    };
+  }
+
+  hydratePersistedMetrics(data) {
+    if (!data || typeof data !== 'object') return;
+    const now = Date.now();
+    const cutoff = now - 86_400_000;
+    if (Number.isFinite(Number(data.totalToolCalls)) && Number(data.totalToolCalls) >= 0) {
+      this.totalToolCalls = Math.floor(Number(data.totalToolCalls));
+    }
+    if (typeof data.lastCallAt === 'string' && data.lastCallAt) {
+      this.lastCallAt = data.lastCallAt;
+    }
+    if (typeof data.lastToolName === 'string') {
+      this.lastToolName = data.lastToolName;
+    }
+    if (Number.isFinite(Number(data.lastCallLatencyMs)) && Number(data.lastCallLatencyMs) >= 0) {
+      this.lastCallLatencyMs = Math.round(Number(data.lastCallLatencyMs));
+    }
+    if (typeof data.lastCallStatus === 'string' && data.lastCallStatus) {
+      this.lastCallStatus = data.lastCallStatus;
+    }
+    const rawTimestamps = Array.isArray(data.toolCallTimestamps)
+      ? data.toolCallTimestamps
+      : (Array.isArray(data._toolCallTimestamps) ? data._toolCallTimestamps : null);
+    if (rawTimestamps) {
+      this._toolCallTimestamps = rawTimestamps
+        .map((t) => Number(t))
+        .filter((t) => Number.isFinite(t) && t >= cutoff && t <= now + 60_000)
+        .sort((a, b) => a - b);
+    }
+    const rawSamples = Array.isArray(data.latencySamples)
+      ? data.latencySamples
+      : (Array.isArray(data._latencySamples) ? data._latencySamples : null);
+    if (rawSamples) {
+      this._latencySamples = rawSamples
+        .map((v) => Math.round(Number(v)))
+        .filter((v) => Number.isFinite(v) && v >= 0)
+        .slice(-this._maxLatencySamples);
+    }
   }
 
   _pruneToolCallTimestamps(now = Date.now()) {
@@ -564,6 +636,14 @@ export class StdioMcpProcess extends ManagedProcessBase {
   }
 
   _handleStdoutChunk(chunk) {
+    if (!chunk.includes('\n') && this._stdoutBuf.length + chunk.length > MAX_STDOUT_BUF_CHARS) {
+      const droppedLen = this._stdoutBuf.length + chunk.length;
+      this._stdoutBuf = '';
+      this.lastError = `Stdout buffer exceeded ${MAX_STDOUT_BUF_CHARS} bytes without newline; dropped buffer`;
+      this.pushLog('ERROR', 'bridge', `${this.lastError} (${droppedLen} chars)`);
+      return;
+    }
+
     this._stdoutBuf += chunk;
     let newlineIdx;
     while ((newlineIdx = this._stdoutBuf.indexOf('\n')) !== -1) {
@@ -572,6 +652,13 @@ export class StdioMcpProcess extends ManagedProcessBase {
       if (line.trim().length > 0) {
         this._processStdoutLine(line);
       }
+    }
+
+    if (this._stdoutBuf.length > MAX_STDOUT_BUF_CHARS) {
+      const droppedLen = this._stdoutBuf.length;
+      this._stdoutBuf = '';
+      this.lastError = `Stdout buffer exceeded ${MAX_STDOUT_BUF_CHARS} bytes without newline; dropped buffer`;
+      this.pushLog('ERROR', 'bridge', `${this.lastError} (${droppedLen} chars)`);
     }
   }
 
@@ -583,6 +670,14 @@ export class StdioMcpProcess extends ManagedProcessBase {
       this._stderrBuf = this._stderrBuf.slice(newlineIdx + 1);
       if (line.trim().length > 0) {
         this.pushLog(inferStderrLevel(line), 'stderr', line);
+      }
+    }
+
+    if (this._stderrBuf.length >= MAX_STDERR_BUF_CHARS) {
+      const flushed = this._stderrBuf;
+      this._stderrBuf = '';
+      if (flushed.trim().length > 0) {
+        this.pushLog(inferStderrLevel(flushed), 'stderr', flushed);
       }
     }
   }
@@ -785,8 +880,12 @@ export class StdioMcpProcess extends ManagedProcessBase {
       throw new Error('Invalid JSON-RPC 2.0 payload');
     }
 
-    const hasId = Object.prototype.hasOwnProperty.call(payload, 'id') && payload.id !== undefined;
     const method = typeof payload.method === 'string' ? payload.method : '';
+    const hasId =
+      Object.prototype.hasOwnProperty.call(payload, 'id') &&
+      payload.id !== undefined &&
+      payload.id !== null &&
+      !method.startsWith('notifications/');
 
     if (!this.child || this.child.exitCode !== null) {
       if (!hasId) return null;
@@ -1172,6 +1271,15 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
       this.pid = null;
       this.initialized = false;
 
+      if (this._stdoutBuf.trim()) {
+        this.pushLog('INFO', 'stdout', this._stdoutBuf.trim());
+        this._stdoutBuf = '';
+      }
+      if (this._stderrBuf.trim()) {
+        this.pushLog(inferStderrLevel(this._stderrBuf), 'stderr', this._stderrBuf.trim());
+        this._stderrBuf = '';
+      }
+
       if (this.stoppedIntentionally) {
         this.pushLog('INFO', 'bridge', `HTTP/SSE process stopped (code=${code ?? 'null'})`);
         this._setStatus('stopped');
@@ -1209,6 +1317,13 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
   }
 
   _drainLines(bufProp, chunk, source, fixedLevel) {
+    if (bufProp === '_stdoutBuf' && !chunk.includes('\n') && this._stdoutBuf.length + chunk.length > MAX_STDOUT_BUF_CHARS) {
+      const droppedLen = this._stdoutBuf.length + chunk.length;
+      this._stdoutBuf = '';
+      this.pushLog('ERROR', 'bridge', `HTTP MCP stdout buffer exceeded ${MAX_STDOUT_BUF_CHARS} bytes without newline; dropped (${droppedLen} chars)`);
+      return;
+    }
+
     this[bufProp] += chunk;
     let idx;
     while ((idx = this[bufProp].indexOf('\n')) !== -1) {
@@ -1217,6 +1332,18 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
       if (line.trim()) {
         this.pushLog(fixedLevel || inferStderrLevel(line), source, line);
       }
+    }
+
+    if (bufProp === '_stderrBuf' && this._stderrBuf.length >= MAX_STDERR_BUF_CHARS) {
+      const flushed = this._stderrBuf;
+      this._stderrBuf = '';
+      if (flushed.trim()) {
+        this.pushLog(fixedLevel || inferStderrLevel(flushed), source, flushed);
+      }
+    } else if (bufProp === '_stdoutBuf' && this._stdoutBuf.length > MAX_STDOUT_BUF_CHARS) {
+      const droppedLen = this._stdoutBuf.length;
+      this._stdoutBuf = '';
+      this.pushLog('ERROR', 'bridge', `HTTP MCP stdout buffer exceeded ${MAX_STDOUT_BUF_CHARS} bytes without newline; dropped (${droppedLen} chars)`);
     }
   }
 
@@ -1377,17 +1504,37 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
   async initialize(timeoutMs = 15000) {
     if (!this.upstreamPort) {
       this.initialized = true;
-      return { protocolVersion: '2024-11-05', serverInfo: { name: this.slug, version: '1.0.0' }, capabilities: {} };
+      return { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS[0], serverInfo: { name: this.slug, version: '1.0.0' }, capabilities: {} };
     }
-    const result = await this.sendRequest(
-      'initialize',
-      {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { ...AGENT_CLIENT_INFO },
-      },
-      timeoutMs
-    );
+    let result = null;
+    let lastErr = null;
+    for (const version of SUPPORTED_PROTOCOL_VERSIONS) {
+      try {
+        result = await this.sendRequest(
+          'initialize',
+          {
+            protocolVersion: version,
+            capabilities: {},
+            clientInfo: { ...AGENT_CLIENT_INFO },
+          },
+          timeoutMs
+        );
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err.message || '').toLowerCase();
+        const shouldRetry =
+          err.code === -32602 ||
+          msg.includes('protocol') ||
+          msg.includes('version');
+        if (!shouldRetry) {
+          throw err;
+        }
+      }
+    }
+    if (!result && lastErr) {
+      throw lastErr;
+    }
     this._initializeResult = result || {};
     this.protocolVersion = result?.protocolVersion || '2024-11-05';
     this.serverInfo = result?.serverInfo || null;
@@ -1441,6 +1588,7 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
 
   /**
    * Reverse-proxy an incoming HTTP/SSE request directly to http://127.0.0.1:<upstreamPort><targetPath>.
+   * Tees POST JSON bodies (up to 1 MB) to detect `tools/call` (single or batch) and record tool metrics + audit.
    */
   proxyHttpRequest(req, res, targetPath, corsHeaders = {}) {
     if (!this.upstreamPort) {
@@ -1450,6 +1598,120 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
     }
 
     const startMs = Date.now();
+    const isPost = (req.method || '').toUpperCase() === 'POST';
+    const reqCt = String(req.headers['content-type'] || '').toLowerCase();
+    const shouldInspectJson = isPost && (!reqCt || reqCt.includes('json'));
+
+    const reqTeeChunks = [];
+    let reqTeeBytes = 0;
+    let reqTeeOverflow = false;
+    let detectedToolCalls = [];
+    let metricsFinalized = false;
+
+    const extractToolCallsFromJson = (rawBuf) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        return [];
+      }
+      const calls = [];
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of items) {
+        if (item && typeof item === 'object' && !Array.isArray(item) && item.method === 'tools/call') {
+          calls.push({
+            id: item.id !== undefined ? item.id : null,
+            toolName: String(item.params?.name || 'unknown'),
+          });
+        }
+      }
+      return calls;
+    };
+
+    const resolveRpcObjectsFromResponse = (resCt, resChunks, resOverflow) => {
+      if (resOverflow || resChunks.length === 0) return [];
+      const raw = Buffer.concat(resChunks).toString('utf8').trim();
+      if (!raw) return [];
+      if (resCt.includes('text/event-stream')) {
+        const objs = [];
+        for (const line of raw.split(/\r?\n/)) {
+          if (line.startsWith('data:')) {
+            const candidate = line.slice(5).trim();
+            if (candidate.startsWith('{') || candidate.startsWith('[')) {
+              try {
+                const p = JSON.parse(candidate);
+                if (Array.isArray(p)) objs.push(...p);
+                else if (p && typeof p === 'object') objs.push(p);
+              } catch {
+                // Ignore non-JSON SSE data frames
+              }
+            }
+          }
+        }
+        return objs;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+        return parsed && typeof parsed === 'object' ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const finalizeToolCallMetrics = (latencyMs, httpStatus, resCt, resChunks, resOverflow, transportErrMsg = '') => {
+      if (metricsFinalized) return;
+      metricsFinalized = true;
+      if (detectedToolCalls.length === 0) return;
+
+      const rpcObjects = transportErrMsg
+        ? []
+        : resolveRpcObjectsFromResponse(resCt, resChunks, resOverflow);
+
+      for (const tc of detectedToolCalls) {
+        let status = 'ok';
+        let detail = '';
+
+        if (transportErrMsg) {
+          status = 'error';
+          detail = transportErrMsg;
+        } else if (httpStatus >= 400) {
+          status = 'error';
+          detail = `HTTP ${httpStatus}`;
+        } else if (rpcObjects.length > 0) {
+          const matched =
+            (tc.id !== null
+              ? rpcObjects.find((o) => o && typeof o === 'object' && o.id === tc.id)
+              : null) ||
+            (detectedToolCalls.length === 1 && rpcObjects.length === 1 ? rpcObjects[0] : null);
+          if (matched && typeof matched === 'object') {
+            if (matched.error) {
+              status = 'error';
+              detail = String(matched.error.message || 'JSON-RPC error');
+            } else if (matched.result && matched.result.isError) {
+              status = 'warn';
+            }
+          }
+        }
+
+        this.recordToolCall(tc.toolName, latencyMs, status, detail);
+        if (this.onToolCallAudit) {
+          try {
+            this.onToolCallAudit({
+              slug: this.slug,
+              toolName: tc.toolName,
+              latencyMs,
+              status,
+              detail,
+              req,
+            });
+          } catch {
+            // Ignore audit observer errors
+          }
+        }
+      }
+    };
+
     const forwardHeaders = { ...req.headers };
     delete forwardHeaders.host;
     delete forwardHeaders.authorization;
@@ -1466,6 +1728,12 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
         headers: forwardHeaders,
       },
       (upstreamRes) => {
+        const httpStatus = upstreamRes.statusCode || 200;
+        const resCt = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+        const resTeeChunks = [];
+        let resTeeBytes = 0;
+        let resTeeOverflow = false;
+
         const resHeaders = { ...upstreamRes.headers };
         for (const h of Object.keys(resHeaders)) {
           if (h.toLowerCase().startsWith('access-control-')) {
@@ -1474,16 +1742,35 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
         }
         Object.assign(resHeaders, corsHeaders);
 
-        res.writeHead(upstreamRes.statusCode || 200, resHeaders);
+        res.writeHead(httpStatus, resHeaders);
         upstreamRes.pipe(res);
+
+        if (shouldInspectJson) {
+          upstreamRes.on('data', (chunk) => {
+            if (resTeeOverflow) return;
+            resTeeBytes += chunk.length;
+            if (resTeeBytes > MAX_PROXY_TEE_BYTES) {
+              resTeeOverflow = true;
+              resTeeChunks.length = 0;
+              return;
+            }
+            resTeeChunks.push(chunk);
+          });
+        }
+
         upstreamRes.on('end', () => {
-          this.recordRequestMetric(Date.now() - startMs);
+          const latencyMs = Math.max(1, Date.now() - startMs);
+          this.recordRequestMetric(latencyMs);
+          finalizeToolCallMetrics(latencyMs, httpStatus, resCt, resTeeChunks, resTeeOverflow, '');
+          resTeeChunks.length = 0;
         });
       }
     );
 
     upstreamReq.on('error', (err) => {
+      const latencyMs = Math.max(1, Date.now() - startMs);
       this.pushLog('ERROR', 'bridge', `Upstream proxy error: ${err.message}`);
+      finalizeToolCallMetrics(latencyMs, 502, '', [], false, err.message);
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders });
         res.end(JSON.stringify({ ok: false, error: `Upstream proxy error: ${err.message}` }));
@@ -1492,13 +1779,38 @@ export class ManagedHttpMcpProcess extends ManagedProcessBase {
       }
     });
 
-    req.on('close', () => {
+    req.on('aborted', () => {
       if (!upstreamReq.destroyed) {
         upstreamReq.destroy();
       }
     });
 
+    res.on('close', () => {
+      if (!res.writableFinished && !upstreamReq.destroyed) {
+        upstreamReq.destroy();
+      }
+    });
+
     req.pipe(upstreamReq);
+
+    if (shouldInspectJson) {
+      req.on('data', (chunk) => {
+        if (reqTeeOverflow) return;
+        reqTeeBytes += chunk.length;
+        if (reqTeeBytes > MAX_PROXY_TEE_BYTES) {
+          reqTeeOverflow = true;
+          reqTeeChunks.length = 0;
+          return;
+        }
+        reqTeeChunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (!reqTeeOverflow && reqTeeBytes > 0) {
+          detectedToolCalls = extractToolCallsFromJson(Buffer.concat(reqTeeChunks));
+        }
+        reqTeeChunks.length = 0;
+      });
+    }
   }
 
   async stop(gracefulMs = 3000) {

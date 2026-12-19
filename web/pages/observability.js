@@ -25,7 +25,10 @@
     { id: 'auth_fail', label: '鉴权拦截', code: 'auth_fail', tone: 'rose', color: 'var(--rose)' },
     { id: 'lifecycle', label: '生命周期', code: 'lifecycle', tone: 'violet', color: 'var(--violet)' },
     { id: 'skill_sync', label: 'Skill 同步', code: 'skill_sync', tone: 'cyan', color: 'var(--cyan)' },
-    { id: 'cron', label: '定时任务', code: 'cron', tone: 'amber', color: 'var(--amber)' }
+    { id: 'cron', label: '定时任务', code: 'cron', tone: 'amber', color: 'var(--amber)' },
+    { id: 'ai_diagnose', label: 'AI 诊断', code: 'ai_diagnose', tone: 'violet', color: 'var(--violet)' },
+    { id: 'magpie_sync', label: 'Magpie 同步', code: 'magpie_sync', tone: 'emerald', color: 'var(--emerald)' },
+    { id: 'migration', label: '整机迁移', code: 'migration', tone: 'cyan', color: 'var(--accent)' }
   ];
 
   var EVENT_TYPE_MAP = {};
@@ -185,15 +188,17 @@
       var parsed = new URL(str);
       var pathParts = parsed.pathname.split('/').map(function (part, idx, arr) {
         if (!part) return part;
-        if (part.indexOf('${VAULT.') >= 0) return part;
-        if (part.indexOf('bot') === 0 && part.indexOf(':') > 3) {
-          return 'bot' + maskSegment(part.slice(3));
+        var rawPart = part;
+        try { rawPart = decodeURIComponent(part); } catch (_) {}
+        if (rawPart.indexOf('${VAULT.') >= 0) return rawPart;
+        if (rawPart.indexOf('bot') === 0 && rawPart.indexOf(':') > 3) {
+          return 'bot' + maskSegment(rawPart.slice(3));
         }
-        if (idx === arr.length - 1 && part.length >= 10) {
-          return maskSegment(part);
+        if (idx === arr.length - 1 && rawPart.length >= 10) {
+          return maskSegment(rawPart);
         }
-        if (idx === arr.length - 2 && part.length >= 16) {
-          return maskSegment(part);
+        if (idx === arr.length - 2 && rawPart.length >= 16) {
+          return maskSegment(rawPart);
         }
         return part;
       });
@@ -204,8 +209,13 @@
           if (eq < 0) return kv;
           var k = kv.slice(0, eq);
           var v = kv.slice(eq + 1);
-          if (/(token|key|secret|sign|auth)/i.test(k) && v.indexOf('${VAULT.') === -1) {
-            return k + '=' + maskSegment(v);
+          var rawV = v;
+          try { rawV = decodeURIComponent(v); } catch (_) {}
+          if (rawV.indexOf('${VAULT.') >= 0) {
+            return k + '=' + rawV;
+          }
+          if (/(token|key|secret|sign|auth)/i.test(k)) {
+            return k + '=' + maskSegment(rawV);
           }
           return k + '=' + v;
         });
@@ -790,6 +800,16 @@
         testingHookIds: {} // hookId -> boolean
       };
 
+      var destroyed = false;
+      var lastRenderedAuditSig = '';
+
+      function computeAuditSig(state) {
+        var list = getFilteredEvents(state);
+        var first = list[0] ? (list[0].id + ':' + list[0].ts) : '';
+        var last = list.length > 1 ? (list[list.length - 1].id + ':' + list[list.length - 1].ts) : '';
+        return list.length + '|' + (state.auditEvents ? state.auditEvents.length : 0) + '|' + first + '|' + last;
+      }
+
       function getState() {
         return ctx.store.getState();
       }
@@ -1098,12 +1118,9 @@
 
               '<select class="wb-select" data-obs-type-filter aria-label="按事件类型筛选">' +
                 '<option value="all"' + (uiState.typeFilter === 'all' ? ' selected' : '') + '>全部类型</option>' +
-                '<option value="tool_call"' + (uiState.typeFilter === 'tool_call' ? ' selected' : '') + '>工具调用 tool_call</option>' +
-                '<option value="deploy"' + (uiState.typeFilter === 'deploy' ? ' selected' : '') + '>部署 deploy</option>' +
-                '<option value="auth_fail"' + (uiState.typeFilter === 'auth_fail' ? ' selected' : '') + '>鉴权拦截 auth_fail</option>' +
-                '<option value="lifecycle"' + (uiState.typeFilter === 'lifecycle' ? ' selected' : '') + '>生命周期 lifecycle</option>' +
-                '<option value="skill_sync"' + (uiState.typeFilter === 'skill_sync' ? ' selected' : '') + '>Skill 同步</option>' +
-                '<option value="cron"' + (uiState.typeFilter === 'cron' ? ' selected' : '') + '>定时任务 cron</option>' +
+                EVENT_TYPES.map(function (et) {
+                  return '<option value="' + esc(et.id) + '"' + (uiState.typeFilter === et.id ? ' selected' : '') + '>' + esc(et.label + ' ' + et.code) + '</option>';
+                }).join('') +
               '</select>' +
 
               '<div class="obs-status-pills" role="group" aria-label="按状态筛选">' +
@@ -1325,7 +1342,7 @@
                 '<button type="button" class="obs-tab' + (uiState.activeTab === 'audit' ? ' is-active' : '') + '" role="tab" aria-selected="' + (uiState.activeTab === 'audit' ? 'true' : 'false') + '" data-obs-tab="audit">' +
                   '<span>审计与趋势</span>' +
                   '<span class="obs-tab-en">Audit</span>' +
-                  '<span class="obs-tab-count">' + eventsCount + '</span>' +
+                  '<span class="obs-tab-count" data-obs-audit-count>' + eventsCount + '</span>' +
                 '</button>' +
                 '<button type="button" class="obs-tab' + (uiState.activeTab === 'alerts' ? ' is-active' : '') + '" role="tab" aria-selected="' + (uiState.activeTab === 'alerts' ? 'true' : 'false') + '" data-obs-tab="alerts">' +
                   '<span>Webhook 告警通道</span>' +
@@ -1335,7 +1352,7 @@
               '</div>' +
               '<div class="obs-tab-meta">' +
                 '<span class="wb-dot wb-dot-' + ((state.settings && state.settings.connectionMode === 'live') ? 'emerald' : 'violet') + '"></span>' +
-                '<span>' + esc(syncMetaText) + '</span>' +
+                '<span data-obs-sync-meta>' + esc(syncMetaText) + '</span>' +
               '</div>' +
             '</div>' +
 
@@ -1350,9 +1367,22 @@
         bindInputs();
       }
 
-      // Partial update while user is typing in search (preserves IME composition & cursor)
-      function refreshAuditDynamicSections() {
+      // Partial update while user is typing in search or during 5s silent auto-refresh (preserves IME composition, open dropdowns & scroll)
+      function refreshAuditDynamicSections(onlyIfChanged) {
+        if (destroyed) return;
         var state = getState();
+        var nextSig = computeAuditSig(state);
+        var countEl = container.querySelector('[data-obs-audit-count]');
+        if (countEl) countEl.textContent = String((state.auditEvents || []).length);
+        var metaEl = container.querySelector('[data-obs-sync-meta]');
+        if (metaEl && uiState.lastAuditSyncAt) {
+          var isLiveNow = state.settings && state.settings.connectionMode === 'live';
+          metaEl.textContent = (isLiveNow ? 'Live 远端实时通道' : 'Mock 演示沙箱') + ' · 上次同步 ' + formatRelative(uiState.lastAuditSyncAt);
+        }
+        if (onlyIfChanged && nextSig === lastRenderedAuditSig) {
+          return;
+        }
+        lastRenderedAuditSig = nextSig;
         var metricsEl = container.querySelector('[data-obs-metrics]');
         if (metricsEl) metricsEl.innerHTML = renderMetricStripHtml(state);
         var telEl = container.querySelector('[data-obs-telemetry]');
@@ -1741,8 +1771,12 @@
 
         var targets = [];
         if (uiState.serverFilter !== 'all') {
-          var picked = servers.find(function (s) { return s.id === uiState.serverFilter; });
-          if (picked) targets = [picked];
+          var picked = servers.find(function (s) { return s.id === uiState.serverFilter || s.name === uiState.serverFilter; });
+          if (picked) {
+            targets = [picked];
+          } else {
+            targets = servers.filter(function (s) { return s.agentState === 'ready'; });
+          }
         } else {
           targets = servers.filter(function (s) { return s.agentState === 'ready'; });
           if (targets.length === 0) {
@@ -1800,6 +1834,7 @@
 
         chain.then(function () {
           uiState.syncingAudit = false;
+          if (destroyed) return;
           uiState.lastAuditSyncAt = new Date().toISOString();
           if (!silent) {
             if (okNodes > 0 && failedNodes.length === 0) {
@@ -1811,7 +1846,7 @@
             }
             renderAll();
           } else if (uiState.activeTab === 'audit') {
-            refreshAuditDynamicSections();
+            refreshAuditDynamicSections(true);
           }
         });
       }
@@ -2059,11 +2094,13 @@
         openWebhookModal: openWebhookModal,
         syncRemoteAudit: syncRemoteAudit,
         refreshFromStore: function () {
+          if (destroyed) return;
+          if (uiState.activeTab === 'audit' && container.querySelector('[data-obs-table]')) {
+            refreshAuditDynamicSections(true);
+            return;
+          }
           var activeEl = document.activeElement;
           if (activeEl && container.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
-            if (uiState.activeTab === 'audit') {
-              refreshAuditDynamicSections();
-            }
             return;
           }
           renderAll();
@@ -2071,16 +2108,18 @@
       };
 
       renderAll();
+      lastRenderedAuditSig = computeAuditSig(getState());
       if (getState().settings && getState().settings.connectionMode === 'live') {
         syncRemoteAudit(true);
       }
       var autoAuditTimer = window.setInterval(function () {
-        if (!uiState.autoRefresh || uiState.activeTab !== 'audit') return;
+        if (destroyed || !uiState.autoRefresh || uiState.activeTab !== 'audit') return;
         if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') return;
         syncRemoteAudit(true);
       }, (uiState.autoRefreshSec || 5) * 1000);
 
       return function cleanup() {
+        destroyed = true;
         window.clearInterval(autoAuditTimer);
         container.removeEventListener('click', onContainerClick);
         document.removeEventListener('click', onDocumentClick);

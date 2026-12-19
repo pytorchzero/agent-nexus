@@ -884,6 +884,7 @@
       '@media (max-width: 860px) { .cat-metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; } }',
       '.cat-metric-item { padding: 4px 20px; border-left: 1px solid var(--border-subtle); }',
       '.cat-metric-item:first-child { padding-left: 0; border-left: none; }',
+      '@media (max-width: 860px) { .cat-metric-item:nth-child(odd) { padding-left: 0; border-left: none; } }',
       '.cat-metric-label { font-size: 12px; color: var(--text-muted); margin-bottom: 7px; }',
       '.cat-metric-val-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }',
       '.cat-metric-val { font-family: var(--font-display); font-size: 26px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; line-height: 1.15; }',
@@ -1068,10 +1069,12 @@
     mount: function (container, ctx) {
       injectStyles();
 
+      var rp = (ctx && ctx.routeParams) || {};
+      var rawKind = typeof rp.kind === 'string' ? rp.kind.trim().toLowerCase() : '';
       var uiState = {
-        search: '',
-        kindFilter: 'all', // 'all' | 'mcp' | 'skill' | 'custom'
-        categoryFilter: 'all'
+        search: typeof rp.search === 'string' ? rp.search : '',
+        kindFilter: ['all', 'mcp', 'skill', 'custom'].indexOf(rawKind) !== -1 ? rawKind : 'all',
+        categoryFilter: (typeof rp.category === 'string' && rp.category.trim()) ? rp.category.trim() : 'all'
       };
 
       function getState() {
@@ -1170,7 +1173,7 @@
         );
       }
 
-      function renderControls(allTemplates) {
+      function renderControls(allTemplates, filteredCount) {
         var catSet = {};
         allTemplates.forEach(function (t) {
           if (t.category) catSet[t.category] = (catSet[t.category] || 0) + 1;
@@ -1185,6 +1188,7 @@
         ];
 
         var cartCount = sessionSelectedIds.size;
+        var shownCount = typeof filteredCount === 'number' ? filteredCount : allTemplates.length;
 
         return (
           '<div class="cat-controls">' +
@@ -1224,6 +1228,7 @@
                   '</button>'
                 );
               }).join('') +
+              '<span class="wb-mono" style="font-size:11.5px;color:var(--text-muted);margin-left:auto" data-cat-result-count>显示 ' + shownCount + ' / ' + allTemplates.length + ' 项</span>' +
             '</div>' +
           '</div>'
         );
@@ -1325,9 +1330,9 @@
         );
       }
 
-      function renderGrid(state, allTemplates) {
+      function filterTemplates(allTemplates) {
         var q = uiState.search.trim().toLowerCase();
-        var filtered = allTemplates.filter(function (tpl) {
+        return allTemplates.filter(function (tpl) {
           if (uiState.kindFilter === 'mcp' && tpl.kind !== 'mcp') return false;
           if (uiState.kindFilter === 'skill' && tpl.kind !== 'skill') return false;
           if (uiState.kindFilter === 'custom' && !tpl.isCustom) return false;
@@ -1346,6 +1351,10 @@
           }
           return true;
         });
+      }
+
+      function renderGrid(state, allTemplates, preFiltered) {
+        var filtered = Array.isArray(preFiltered) ? preFiltered : filterTemplates(allTemplates);
 
         if (filtered.length === 0) {
           var isCustomEmpty = uiState.kindFilter === 'custom' && (state.catalogCustom || []).length === 0;
@@ -1370,29 +1379,51 @@
         return '<div class="cat-grid">' + filtered.map(function (t) { return renderTemplateCard(t, state); }).join('') + '</div>';
       }
 
+      function patchGridAndCounterSlot() {
+        var state = getState();
+        var allTemplates = getMergedCatalog(state);
+        var filtered = filterTemplates(allTemplates);
+        var gridSlot = container.querySelector('[data-cat-grid-slot]');
+        if (gridSlot) {
+          gridSlot.innerHTML = renderGrid(state, allTemplates, filtered);
+        }
+        var countSlot = container.querySelector('[data-cat-result-count]');
+        if (countSlot) {
+          countSlot.textContent = '显示 ' + filtered.length + ' / ' + allTemplates.length + ' 项';
+        }
+      }
+
       function renderAll() {
         var state = getState();
         pruneStaleCartSelections(state);
         var allTemplates = getMergedCatalog(state);
+        var filtered = filterTemplates(allTemplates);
 
         container.innerHTML =
           '<div class="cat-page">' +
             renderMetricStrip(state, allTemplates) +
             renderStarterPacksBar() +
-            renderControls(allTemplates) +
-            renderGrid(state, allTemplates) +
+            renderControls(allTemplates, filtered.length) +
+            '<div data-cat-grid-slot>' +
+              renderGrid(state, allTemplates, filtered) +
+            '</div>' +
           '</div>';
 
         var searchInp = container.querySelector('[data-cat-search]');
         if (searchInp) {
+          var isComposing = false;
+          searchInp.addEventListener('compositionstart', function () {
+            isComposing = true;
+          });
+          searchInp.addEventListener('compositionend', function () {
+            isComposing = false;
+            uiState.search = searchInp.value;
+            patchGridAndCounterSlot();
+          });
           searchInp.addEventListener('input', function () {
             uiState.search = searchInp.value;
-            var pos = searchInp.selectionStart;
-            renderAll();
-            var again = container.querySelector('[data-cat-search]');
-            if (again) {
-              again.focus();
-              try { again.setSelectionRange(pos, pos); } catch (_) {}
+            if (!isComposing) {
+              patchGridAndCounterSlot();
             }
           });
         }
@@ -1416,6 +1447,7 @@
           width: 580,
           render: function (bodyEl, close) {
             function draw() {
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               var curState = getState();
               var selected = sessionSelectedIds.has(tpl.id);
               var inst = getInstalledInfo(tpl, curState);
@@ -1591,6 +1623,8 @@
         var summary = null;
         var progressPct = 0;
         var progressLabel = '';
+        var lastDeployedMcpId = null;
+        var firstTargetServerId = null;
 
         ctx.ui.openModal({
           title: '一键装机向导',
@@ -1609,6 +1643,7 @@
 
             function appendLog(level, message) {
               wizardLogs.push({ ts: nowTimeLabel(), level: level, message: message });
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               var logEl = bodyEl.querySelector('#cat-wiz-log-box');
               if (logEl) {
                 var row = document.createElement('div');
@@ -1625,6 +1660,7 @@
             function updateProgressDom(pct, label) {
               progressPct = Math.max(0, Math.min(100, Math.round(pct)));
               progressLabel = label || '';
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               var bar = bodyEl.querySelector('#cat-wiz-pbar');
               var txt = bodyEl.querySelector('#cat-wiz-plabel');
               if (bar) bar.style.width = progressPct + '%';
@@ -1632,6 +1668,7 @@
             }
 
             function captureEnvInputs() {
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               bodyEl.querySelectorAll('[data-env-input]').forEach(function (inp) {
                 var k = inp.getAttribute('data-env-input');
                 sessionEnvValues[k] = inp.value;
@@ -1639,6 +1676,7 @@
             }
 
             function draw() {
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               var curState = getState();
               var templates = getSelectedTemplates();
               var mcpTpls = templates.filter(function (t) { return t.kind === 'mcp'; });
@@ -1993,7 +2031,17 @@
                     ctx.navigate('vault');
                   } else if (act === 'goto-mcp-hub') {
                     close();
-                    ctx.navigate('mcp-hub');
+                    var hubParams;
+                    if (summary && summary.mcpOk === 1 && lastDeployedMcpId) {
+                      hubParams = {
+                        serverId: firstTargetServerId,
+                        inspectMcpId: lastDeployedMcpId,
+                        drawerTab: 'overview'
+                      };
+                    } else if (firstTargetServerId) {
+                      hubParams = { serverId: firstTargetServerId };
+                    }
+                    ctx.navigate('mcp-hub', hubParams);
                   } else if (act === 'goto-skills') {
                     close();
                     ctx.navigate('skills');
@@ -2017,6 +2065,8 @@
               running = true;
               finished = false;
               wizardLogs = [];
+              lastDeployedMcpId = null;
+              firstTargetServerId = (targetServers[0] && targetServers[0].id) || null;
               summary = {
                 mcpTotal: mcpTpls.length * targetServers.length,
                 mcpOk: 0,
@@ -2044,6 +2094,17 @@
                   if (v) envPayload[ek] = v;
                 });
 
+                var deployArgs = Array.isArray(mt.args) ? mt.args.slice() : [];
+                if (mt.id === 'builtin:mcp:postgres' && envPayload.PG_DATABASE_URL) {
+                  if (deployArgs.indexOf(envPayload.PG_DATABASE_URL) === -1) {
+                    deployArgs.push(envPayload.PG_DATABASE_URL);
+                  }
+                }
+                var deployTransport = mt.transport || 'stdio';
+                var deployUpstreamPort = deployTransport !== 'stdio'
+                  ? (Number(mt.upstreamPort) > 0 ? Number(mt.upstreamPort) : 3001)
+                  : 0;
+
                 for (var si = 0; si < targetServers.length; si++) {
                   var srv = targetServers[si];
                   updateProgressDom(((completedSteps + 0.15) / totalSteps) * 100, '部署 MCP ' + mt.slug + ' -> ' + srv.name);
@@ -2057,10 +2118,11 @@
                     sourceType: (mt.files && mt.files.length > 0) ? 'files' : 'package',
                     sourceLabel: mt.packageName || mt.name,
                     files: Array.isArray(mt.files) ? mt.files : [],
-                    transport: mt.transport || 'stdio',
-                    bridgeMode: (mt.transport || 'stdio') === 'stdio' ? 'auto-http' : 'passthrough',
+                    transport: deployTransport,
+                    bridgeMode: deployTransport === 'stdio' ? 'auto-http' : 'passthrough',
+                    upstreamPort: deployUpstreamPort,
                     command: mt.command || 'npx',
-                    args: Array.isArray(mt.args) ? mt.args.slice() : [],
+                    args: deployArgs.slice(),
                     env: envPayload,
                     autoRestart: true
                   };
@@ -2075,6 +2137,18 @@
                       }
                     });
                     summary.mcpOk++;
+                    var deployedInst = (res && res.instance) || null;
+                    if (!deployedInst || !deployedInst.id) {
+                      deployedInst = (getState().mcps || []).find(function (m) {
+                        return m.serverId === srv.id && sanitizeSlug(m.slug) === sanitizeSlug(mt.slug);
+                      }) || null;
+                    }
+                    if (deployedInst && deployedInst.id) {
+                      lastDeployedMcpId = deployedInst.id;
+                    }
+                    if (summary.mcpOk === 1) {
+                      firstTargetServerId = srv.id;
+                    }
                     var ep = (res && res.instance && res.instance.endpointUrl) || ctx.adapter.getMcpExposedUrl(srv, mt.slug);
                     appendLog('ok', '[MCP] 部署成功：' + mt.slug + ' @ ' + srv.name + (ep ? (' -> ' + ep) : ''));
                   } catch (err) {
@@ -2168,6 +2242,7 @@
       /* ---------------- Create Custom Private Template Modal ---------------- */
 
       function openCreateModal() {
+        var confirmedCollisionKey = '';
         var formState = {
           kind: 'mcp',
           name: '',
@@ -2179,6 +2254,7 @@
           repoUrl: '',
           author: 'Private',
           transport: 'stdio',
+          upstreamPort: '3001',
           command: 'npx',
           args: '-y @my-org/custom-mcp',
           envKeys: '',
@@ -2205,14 +2281,61 @@
           width: 660,
           render: function (bodyEl, close) {
             function captureForm() {
-              var map = ['name', 'slug', 'version', 'category', 'tags', 'description', 'repoUrl', 'author', 'transport', 'command', 'args', 'envKeys', 'entryFileContent', 'skillMd'];
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
+              var map = ['name', 'slug', 'version', 'category', 'tags', 'description', 'repoUrl', 'author', 'transport', 'upstreamPort', 'command', 'args', 'envKeys', 'entryFileContent', 'skillMd'];
               map.forEach(function (field) {
                 var el = bodyEl.querySelector('[name="' + field + '"]');
                 if (el) formState[field] = el.value;
               });
             }
 
+            function findSlugCollision(kind, rawSlugOrName) {
+              var clean = String(rawSlugOrName || '').trim();
+              if (!clean) return null;
+              var candidateSlug = sanitizeSlug(clean);
+              var curCustom = (getState().catalogCustom || []).find(function (c) {
+                return (c.kind === 'skill' ? 'skill' : 'mcp') === kind && sanitizeSlug(c.slug) === candidateSlug;
+              });
+              if (curCustom) {
+                return { type: 'custom', slug: candidateSlug, item: curCustom };
+              }
+              var curBuiltin = BUILTIN_TEMPLATES.find(function (b) {
+                return b.kind === kind && sanitizeSlug(b.slug) === candidateSlug;
+              });
+              if (curBuiltin) {
+                return { type: 'builtin', slug: candidateSlug, item: curBuiltin };
+              }
+              return null;
+            }
+
+            function updateCollisionBanner() {
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
+              var warnEl = bodyEl.querySelector('[data-create-collision-warn]');
+              var submitSpan = bodyEl.querySelector('[data-create-submit-label]');
+              if (!warnEl) return;
+              var nameEl = bodyEl.querySelector('[name="name"]');
+              var slugEl = bodyEl.querySelector('[name="slug"]');
+              var rawCandidate = (slugEl && slugEl.value.trim()) || (nameEl && nameEl.value.trim()) || '';
+              var hit = findSlugCollision(formState.kind, rawCandidate);
+              if (!hit) {
+                warnEl.style.display = 'none';
+                warnEl.textContent = '';
+                if (submitSpan) submitSpan.textContent = '保存私有模板';
+                return;
+              }
+              warnEl.style.display = 'block';
+              if (hit.type === 'custom') {
+                warnEl.textContent = '提示：已存在相同类型与 Slug (' + formState.kind + '/' + hit.slug + ') 的私有模板「' + hit.item.name + '」，保存将覆盖原模板。';
+              } else {
+                warnEl.textContent = '提示：Slug (' + hit.slug + ') 与内置模板「' + hit.item.name + '」同名，建议修改 Slug 以避免混淆。';
+              }
+              if (submitSpan) {
+                submitSpan.textContent = confirmedCollisionKey === (formState.kind + ':' + hit.slug) ? '确认覆盖保存' : '保存私有模板';
+              }
+            }
+
             function draw() {
+              if (!bodyEl || !document.body.contains(bodyEl)) return;
               var isMcp = formState.kind === 'mcp';
 
               var kindSwitcher =
@@ -2241,6 +2364,7 @@
                     '<input type="text" class="wb-input wb-mono" name="slug" placeholder="' + (isMcp ? 'internal-docs' : 'deploy-runbook') + '" value="' + esc(formState.slug) + '" />' +
                   '</div>' +
                 '</div>' +
+                '<div data-create-collision-warn style="display:none;padding:9px 12px;border-radius:8px;background:var(--amber-soft);border:1px solid var(--amber-border);color:var(--amber);font-size:12px;line-height:1.5;"></div>' +
                 '<div class="cat-form-grid-2">' +
                   '<div class="wb-field">' +
                     '<label class="wb-label">分类</label>' +
@@ -2277,11 +2401,17 @@
                         '<option value="sse"' + (formState.transport === 'sse' ? ' selected' : '') + '>sse</option>' +
                       '</select>' +
                     '</div>' +
-                    '<div class="wb-field" style="flex:0 0 130px">' +
+                    (formState.transport !== 'stdio'
+                      ? '<div class="wb-field" style="flex:0 0 118px">' +
+                          '<label class="wb-label">上游端口 *</label>' +
+                          '<input type="number" class="wb-input wb-mono" name="upstreamPort" min="1" max="65535" required placeholder="3001" value="' + esc(formState.upstreamPort || '3001') + '" />' +
+                        '</div>'
+                      : '') +
+                    '<div class="wb-field" style="flex:0 0 120px">' +
                       '<label class="wb-label">启动命令 *</label>' +
                       '<input type="text" class="wb-input wb-mono" name="command" required placeholder="npx / uvx / node" value="' + esc(formState.command) + '" />' +
                     '</div>' +
-                    '<div class="wb-field" style="flex:1;min-width:180px">' +
+                    '<div class="wb-field" style="flex:1;min-width:170px">' +
                       '<label class="wb-label">启动参数 (args)</label>' +
                       '<input type="text" class="wb-input wb-mono" name="args" placeholder="-y @org/server-name --flag" value="' + esc(formState.args) + '" />' +
                     '</div>' +
@@ -2317,18 +2447,64 @@
                     '<span style="font-size:12px;color:var(--text-muted)">保存后立即可在「我的私有模板」中勾选装机</span>' +
                     '<div class="wb-row" style="gap:8px">' +
                       '<button type="button" class="wb-btn wb-btn-ghost" data-create-cancel>取消</button>' +
-                      '<button type="submit" class="wb-btn wb-btn-primary"><span class="material-symbols-outlined" style="font-size:15px">save</span><span>保存私有模板</span></button>' +
+                      '<button type="submit" class="wb-btn wb-btn-primary"><span class="material-symbols-outlined" style="font-size:15px">save</span><span data-create-submit-label>保存私有模板</span></button>' +
                     '</div>' +
                   '</div>' +
                 '</form>';
+
+              updateCollisionBanner();
 
               bodyEl.querySelectorAll('[data-create-kind]').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                   captureForm();
                   formState.kind = btn.getAttribute('data-create-kind');
+                  confirmedCollisionKey = '';
                   draw();
                 });
               });
+
+              var nameInput = bodyEl.querySelector('[name="name"]');
+              var slugInput = bodyEl.querySelector('[name="slug"]');
+              if (nameInput) {
+                nameInput.addEventListener('input', function () {
+                  confirmedCollisionKey = '';
+                  updateCollisionBanner();
+                });
+              }
+              if (slugInput) {
+                slugInput.addEventListener('input', function () {
+                  confirmedCollisionKey = '';
+                  updateCollisionBanner();
+                });
+              }
+
+              var transportSel = bodyEl.querySelector('[name="transport"]');
+              if (transportSel) {
+                transportSel.addEventListener('change', function () {
+                  captureForm();
+                  draw();
+                });
+              }
+
+              var entryTextarea = bodyEl.querySelector('[name="entryFileContent"]');
+              if (entryTextarea) {
+                entryTextarea.addEventListener('input', function () {
+                  if (!String(entryTextarea.value || '').trim()) return;
+                  var cmdEl = bodyEl.querySelector('[name="command"]');
+                  var argsEl = bodyEl.querySelector('[name="args"]');
+                  if (
+                    cmdEl &&
+                    argsEl &&
+                    String(cmdEl.value || '').trim() === 'npx' &&
+                    String(argsEl.value || '').trim() === '-y @my-org/custom-mcp'
+                  ) {
+                    cmdEl.value = 'node';
+                    argsEl.value = 'index.js';
+                    formState.command = 'node';
+                    formState.args = 'index.js';
+                  }
+                });
+              }
 
               var cancelBtn = bodyEl.querySelector('[data-create-cancel]');
               if (cancelBtn) cancelBtn.addEventListener('click', close);
@@ -2344,6 +2520,21 @@
                     return;
                   }
                   var slug = sanitizeSlug(formState.slug || cleanName);
+                  var collision = findSlugCollision(formState.kind, slug);
+                  var collisionKey = formState.kind + ':' + slug;
+                  if (collision && confirmedCollisionKey !== collisionKey) {
+                    confirmedCollisionKey = collisionKey;
+                    updateCollisionBanner();
+                    ctx.ui.toast(
+                      collision.type === 'custom'
+                        ? ('已存在相同类型与 Slug (' + formState.kind + '/' + slug + ') 的私有模板「' + collision.item.name + '」，请修改 Slug 或再次点击「确认覆盖保存」')
+                        : ('Slug (' + slug + ') 与内置模板「' + collision.item.name + '」冲突，建议修改 Slug，或再次点击确认保存'),
+                      'warning',
+                      4000
+                    );
+                    return;
+                  }
+
                   var tags = String(formState.tags || '').split(',').map(function (t) { return t.trim(); }).filter(Boolean);
                   var payload = {
                     kind: formState.kind,
@@ -2359,12 +2550,27 @@
 
                   if (formState.kind === 'mcp') {
                     payload.transport = formState.transport || 'stdio';
-                    payload.command = String(formState.command || 'npx').trim() || 'npx';
-                    payload.args = parseArgsInput(formState.args);
+                    if (payload.transport !== 'stdio') {
+                      var rawPort = String(formState.upstreamPort || '').trim();
+                      var portNum = rawPort === '' ? 3001 : parseInt(rawPort, 10);
+                      if (!isFinite(portNum) || portNum < 1 || portNum > 65535) {
+                        ctx.ui.toast('请填写有效的上游端口 (1–65535)', 'warning');
+                        return;
+                      }
+                      payload.upstreamPort = portNum;
+                    }
+                    var entryCode = String(formState.entryFileContent || '').trim();
+                    var cleanCmd = String(formState.command || 'npx').trim() || 'npx';
+                    var cleanArgsRaw = String(formState.args || '').trim();
+                    if (entryCode && cleanCmd === 'npx' && cleanArgsRaw === '-y @my-org/custom-mcp') {
+                      cleanCmd = 'node';
+                      cleanArgsRaw = 'index.js';
+                    }
+                    payload.command = cleanCmd;
+                    payload.args = parseArgsInput(cleanArgsRaw);
                     payload.envKeys = String(formState.envKeys || '').split(',').map(function (k) {
                       return k.trim().toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
                     }).filter(Boolean);
-                    var entryCode = String(formState.entryFileContent || '').trim();
                     payload.files = entryCode ? [{ path: 'index.js', content: entryCode, encoding: 'utf8' }] : [];
                   } else {
                     var md = String(formState.skillMd || '').trim();
@@ -2376,10 +2582,16 @@
                   }
 
                   var saved = ctx.store.addCatalogItem(payload);
+                  if (saved && payload.upstreamPort && saved.upstreamPort === undefined) {
+                    saved.upstreamPort = payload.upstreamPort;
+                  }
                   if (saved && saved.id) {
                     sessionSelectedIds.add(saved.id);
                   }
-                  ctx.ui.toast('已保存私有模板「' + cleanName + '」并加入装机清单', 'success');
+                  ctx.ui.toast(
+                    (collision && collision.type === 'custom' ? '已覆盖更新私有模板「' : '已保存私有模板「') + cleanName + '」并加入装机清单',
+                    'success'
+                  );
                   close();
                   renderAll();
                 });

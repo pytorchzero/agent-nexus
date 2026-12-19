@@ -52,6 +52,23 @@ const IS_WINDOWS = process.platform === 'win32';
 const CONFIG_DIR = path.join(os.homedir(), '.mcp-relay-deployer');
 const SERVERS_FILE = path.join(CONFIG_DIR, 'servers.json');
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const DEPLOYER_SESSION_TOKEN = crypto.randomBytes(24).toString('hex');
+const STRICT_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const ARCHIVE_EXT_REGEX = /\.(?:tar\.gz|tgz|zip|tar)$/i;
+const approvedPickedPaths = new Set();
+
+function normalizeApprovedPathKey(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  return IS_WINDOWS ? resolved.toLowerCase() : resolved;
+}
+
+function timingSafeTokenMatch(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  if (!provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
 
 function isSeaMode() {
   return Boolean(sea && typeof sea.isSea === 'function' && sea.isSea());
@@ -81,12 +98,20 @@ function readSeaAssetUtf8(assetName) {
   return Buffer.from(raw).toString('utf8');
 }
 
-function loadUiHtml() {
+function loadUiHtml(injectSessionToken = true) {
+  let rawHtml;
   if (isSeaMode()) {
-    return readSeaAssetUtf8('ui.html');
+    rawHtml = readSeaAssetUtf8('ui.html');
+  } else {
+    const uiPath = path.join(__dirname, 'ui.html');
+    rawHtml = fs.readFileSync(uiPath, 'utf8');
   }
-  const uiPath = path.join(__dirname, 'ui.html');
-  return fs.readFileSync(uiPath, 'utf8');
+  if (!injectSessionToken) return rawHtml;
+  const tokenScript = `<script>window.__MCPR_TOKEN__=${JSON.stringify(DEPLOYER_SESSION_TOKEN)};</script>`;
+  if (rawHtml.includes('</head>')) {
+    return rawHtml.replace('</head>', `  ${tokenScript}\n</head>`);
+  }
+  return `${tokenScript}\n${rawHtml}`;
 }
 
 function walkDirectorySync(rootDir, prefix, outFiles) {
@@ -278,6 +303,7 @@ function maskTargetForClient(t) {
     authType: ['agent', 'password', 'key'].includes(t.authType) ? t.authType : 'agent',
     identityFilePath: t.identityFilePath || '',
     sshHostAlias: t.sshHostAlias || '',
+    proxyJump: t.proxyJump || '',
     hasPassword: Boolean(t.sshPassword),
     hasPrivateKey: Boolean(t.sshPrivateKey),
     hasPassphrase: Boolean(t.sshPassphrase),
@@ -329,6 +355,21 @@ async function resolveTargetSecrets(body) {
   out.sshPrivateKey = resolveSecretValue(out.sshPrivateKey, match.sshPrivateKey);
   out.sshPassphrase = resolveSecretValue(out.sshPassphrase, match.sshPassphrase);
   out.adminPass = resolveSecretValue(out.adminPass, match.adminPass);
+  if (!out.sshPort && match.sshPort) {
+    out.sshPort = match.sshPort;
+  }
+  if (!out.sshUser && match.sshUser) {
+    out.sshUser = match.sshUser;
+  }
+  if (!out.identityFilePath && match.identityFilePath) {
+    out.identityFilePath = match.identityFilePath;
+  }
+  if (!out.sshHostAlias && match.sshHostAlias) {
+    out.sshHostAlias = match.sshHostAlias;
+  }
+  if (!out.proxyJump && match.proxyJump) {
+    out.proxyJump = match.proxyJump;
+  }
   if (!out.gatewayToken && match.gatewayToken) {
     out.gatewayToken = match.gatewayToken;
   }
@@ -341,24 +382,26 @@ async function upsertSavedTarget(body) {
   const idx = targets.findIndex((t) => t.id === id);
   const prev = idx >= 0 ? targets[idx] : {};
 
+  const cleanHost = String(body.host || prev.host || '').trim();
   const record = {
     id,
-    name: String(body.name || body.host || prev.name || '').trim(),
-    host: String(body.host || prev.host || '').trim(),
+    name: sanitizeNodeName(body.name || cleanHost || prev.name || '', cleanHost || 'mcp-relay-node'),
+    host: cleanHost,
     sshPort: Number(body.sshPort) || Number(prev.sshPort) || 22,
     sshUser: String(body.sshUser || prev.sshUser || 'root').trim() || 'root',
     authType: ['agent', 'password', 'key'].includes(body.authType) ? body.authType : (prev.authType || 'agent'),
     identityFilePath: String(body.identityFilePath ?? prev.identityFilePath ?? '').trim(),
     sshHostAlias: String(body.sshHostAlias ?? prev.sshHostAlias ?? '').trim(),
+    proxyJump: String(body.proxyJump ?? prev.proxyJump ?? '').trim(),
     sshPassword: resolveSecretValue(body.sshPassword, prev.sshPassword),
     sshPrivateKey: resolveSecretValue(body.sshPrivateKey, prev.sshPrivateKey),
     sshPassphrase: resolveSecretValue(body.sshPassphrase, prev.sshPassphrase),
     webPort: Number(body.webPort) || Number(prev.webPort) || 8443,
     deployRoot: String(body.deployRoot || prev.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
     killPortConflict: body.killPortConflict !== undefined ? Boolean(body.killPortConflict) : Boolean(prev.killPortConflict),
-    adminUser: String(body.adminUser || prev.adminUser || 'admin').trim() || 'admin',
+    adminUser: sanitizeNodeName(body.adminUser || prev.adminUser || 'admin', 'admin'),
     adminPass: resolveSecretValue(body.adminPass, prev.adminPass),
-    gatewayToken: String(body.gatewayToken ?? prev.gatewayToken ?? '').trim(),
+    gatewayToken: String(body.gatewayToken ?? prev.gatewayToken ?? '').replace(/[\r\n\0#]+/g, '').trim(),
     domain: cleanDomainInput(body.domain ?? prev.domain ?? ''),
     proxyMode: ['direct', 'nginx', 'caddy'].includes(body.proxyMode) ? body.proxyMode : (prev.proxyMode || 'direct'),
     lastTestStatus: String(body.lastTestStatus ?? prev.lastTestStatus ?? ''),
@@ -557,15 +600,34 @@ function sshShellQuote(val) {
   return `'${String(val == null ? '' : val).replace(/'/g, "'\\''")}'`;
 }
 
+function sanitizeNodeName(raw, fallback = 'mcp-relay-node') {
+  const cleaned = String(raw || '')
+    .replace(/[\r\n\0#`$"'\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+  if (cleaned) return cleaned;
+  const fb = String(fallback || 'mcp-relay-node')
+    .replace(/[\r\n\0#`$"'\\]+/g, '')
+    .trim()
+    .slice(0, 64);
+  return fb || 'mcp-relay-node';
+}
+
 function cleanDomainInput(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  return s
+  const cleaned = s
     .replace(/^https?:\/\//i, '')
     .replace(/\/.*$/, '')
     .replace(/:\d+$/, '')
     .trim()
     .toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned.length > 253 || !STRICT_DOMAIN_REGEX.test(cleaned)) {
+    throw new HttpError(400, `无效的绑定域名格式: "${raw}"（需为合法域名，如 mcp.yourdomain.com）`);
+  }
+  return cleaned;
 }
 
 function validateSshTarget(body) {
@@ -654,9 +716,35 @@ async function lockPrivateKeyPermissions(keyFile) {
 }
 
 async function prepareSshInvocation(body, forScp = false) {
-  const { host, sshUser, sshPort } = validateSshTarget(body);
-  const authType = ['agent', 'password', 'key'].includes(body.authType) ? body.authType : 'agent';
-  const timeoutSec = Math.max(4, Math.min(30, Math.round((Number(body.connectTimeoutMs) || 10_000) / 1000)));
+  const enrichedBody = { ...(body || {}) };
+  // Preserve ~/.ssh/config port / user / proxyJump / identityFile when matching alias or agent host
+  if (enrichedBody.sshHostAlias || enrichedBody.authType === 'agent' || !enrichedBody.authType) {
+    try {
+      const imported = importLocalSshConfig();
+      const aliasKey = String(enrichedBody.sshHostAlias || '').trim().toLowerCase();
+      const hostKey = String(enrichedBody.host || '').trim().toLowerCase();
+      const sshEntry = (imported.hosts || []).find((h) => {
+        const hAlias = String(h.alias || '').trim().toLowerCase();
+        const hHost = String(h.host || '').trim().toLowerCase();
+        if (aliasKey && hAlias === aliasKey) return true;
+        return !aliasKey && hostKey && hAlias === hostKey;
+      });
+      if (sshEntry) {
+        if (!enrichedBody.sshPort && sshEntry.port) enrichedBody.sshPort = sshEntry.port;
+        if (!enrichedBody.sshUser && sshEntry.user) enrichedBody.sshUser = sshEntry.user;
+        if (!enrichedBody.proxyJump && sshEntry.proxyJump) enrichedBody.proxyJump = sshEntry.proxyJump;
+        if (!enrichedBody.identityFilePath && sshEntry.identityFileExists && sshEntry.identityFile) {
+          enrichedBody.identityFilePath = sshEntry.identityFile;
+        }
+      }
+    } catch {
+      // Ignore ~/.ssh/config fallback errors
+    }
+  }
+
+  const { host, sshUser, sshPort } = validateSshTarget(enrichedBody);
+  const authType = ['agent', 'password', 'key'].includes(enrichedBody.authType) ? enrichedBody.authType : 'agent';
+  const timeoutSec = Math.max(4, Math.min(30, Math.round((Number(enrichedBody.connectTimeoutMs) || 10_000) / 1000)));
   const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mcpr-deployer-ssh-'));
 
   const cleanup = () => fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -673,8 +761,13 @@ async function prepareSshInvocation(body, forScp = false) {
       String(sshPort),
     ];
 
-    if (body.proxyJump && String(body.proxyJump).trim() && !/\s/.test(String(body.proxyJump).trim())) {
-      args.push('-J', String(body.proxyJump).trim());
+    const cleanProxyJump = String(enrichedBody.proxyJump || '').trim();
+    if (
+      cleanProxyJump &&
+      !cleanProxyJump.startsWith('-') &&
+      !/[\s'"`;$&|<>]/.test(cleanProxyJump)
+    ) {
+      args.push('-J', cleanProxyJump);
     }
 
     const setupAskPass = async (secretText) => {
@@ -701,7 +794,7 @@ async function prepareSshInvocation(body, forScp = false) {
     };
 
     if (authType === 'password') {
-      const pwd = String(body.sshPassword || '');
+      const pwd = String(enrichedBody.sshPassword || '');
       if (!pwd) {
         throw new HttpError(400, '已选择 SSH 密码认证，但未填写 SSH 密码');
       }
@@ -711,8 +804,8 @@ async function prepareSshInvocation(body, forScp = false) {
       );
       await setupAskPass(pwd);
     } else if (authType === 'key') {
-      let rawKey = String(body.sshPrivateKey || '').trim();
-      const keyPathInput = expandHome(body.identityFilePath || '');
+      let rawKey = String(enrichedBody.sshPrivateKey || '').trim();
+      const keyPathInput = expandHome(enrichedBody.identityFilePath || '');
       if (!rawKey && keyPathInput) {
         if (!fs.existsSync(keyPathInput)) {
           throw new HttpError(400, `指定的私钥文件不存在: ${keyPathInput}`);
@@ -729,14 +822,14 @@ async function prepareSshInvocation(body, forScp = false) {
       });
       await lockPrivateKeyPermissions(keyFile);
       args.push('-i', keyFile, '-o', 'IdentitiesOnly=yes');
-      if (String(body.sshPassphrase || '')) {
-        await setupAskPass(body.sshPassphrase);
+      if (String(enrichedBody.sshPassphrase || '')) {
+        await setupAskPass(enrichedBody.sshPassphrase);
       } else {
         args.push('-o', 'BatchMode=yes');
       }
     } else {
       // authType === 'agent': uses local ~/.ssh/config + ssh-agent + optional identityFilePath
-      const idFile = expandHome(body.identityFilePath || '');
+      const idFile = expandHome(enrichedBody.identityFilePath || '');
       if (idFile && fs.existsSync(idFile)) {
         // Copy to locked temp file on Windows in case original file has broad NTFS ACLs
         const tempKey = path.join(tempDir, 'id_agent_key');
@@ -748,16 +841,14 @@ async function prepareSshInvocation(body, forScp = false) {
           args.push('-i', idFile);
         }
       }
-      if (String(body.sshPassphrase || '')) {
-        await setupAskPass(body.sshPassphrase);
+      if (String(enrichedBody.sshPassphrase || '')) {
+        await setupAskPass(enrichedBody.sshPassphrase);
       } else {
         args.push('-o', 'BatchMode=yes');
       }
     }
 
-    const sshTargetHost = String(body.sshHostAlias || '').trim() && authType === 'agent' && !body.hostOverride
-      ? host
-      : host;
+    const sshTargetHost = host;
 
     return {
       host,
@@ -1180,6 +1271,29 @@ async function runSshPreflightTest(rawBody) {
  * ========================================================================== */
 
 const deployJobs = new Map();
+const JOB_RETENTION_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_RETAINED_FINISHED_JOBS = 40;
+
+function pruneFinishedJobs(jobMap) {
+  const now = Date.now();
+  const finishedEntries = [];
+  for (const [id, j] of jobMap.entries()) {
+    if (!j || j.status === 'running') continue;
+    const finMs = j.finishedAtMs || j.createdAtMs || 0;
+    if (finMs > 0 && now - finMs > JOB_RETENTION_MS) {
+      jobMap.delete(id);
+    } else {
+      finishedEntries.push([id, finMs]);
+    }
+  }
+  if (finishedEntries.length > MAX_RETAINED_FINISHED_JOBS) {
+    finishedEntries.sort((a, b) => a[1] - b[1]);
+    const toRemove = finishedEntries.length - MAX_RETAINED_FINISHED_JOBS;
+    for (let i = 0; i < toRemove; i++) {
+      jobMap.delete(finishedEntries[i][0]);
+    }
+  }
+}
 
 function createInitialStages() {
   return [
@@ -1193,11 +1307,15 @@ function createInitialStages() {
 }
 
 function createDeployJob() {
-  const jobId = `dep_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  pruneFinishedJobs(deployJobs);
+  const nowMs = Date.now();
+  const jobId = `dep_${nowMs.toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
   const job = {
     jobId,
     status: 'running',
-    startedAt: new Date().toISOString(),
+    createdAtMs: nowMs,
+    finishedAtMs: null,
+    startedAt: new Date(nowMs).toISOString(),
     finishedAt: null,
     currentStage: 'prepare',
     stages: createInitialStages(),
@@ -1423,9 +1541,16 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       throw new HttpError(400, `无效的网页与网关端口: ${webPort}（不可与 SSH 端口 ${sshPort} 相同）`);
     }
 
-    const deployRoot = String(body.deployRoot || '/opt/mcp-relay').trim().replace(/\/+$/, '') || '/opt/mcp-relay';
-    const nodeName = String(body.name || host).trim() || host;
-    const adminUser = String(body.adminUser || 'admin').trim() || 'admin';
+    const deployRoot = String(body.deployRoot || '/opt/mcp-relay')
+      .replace(/[\r\n\0'"`;$&|<>#]+/g, '')
+      .trim()
+      .replace(/\/+$/, '') || '/opt/mcp-relay';
+    if (!deployRoot.startsWith('/')) {
+      throw new HttpError(400, '服务端安装目录必须为以 / 开头的 Linux 绝对路径');
+    }
+    const nodeName = sanitizeNodeName(body.name || host, host);
+    const adminUser = sanitizeNodeName(body.adminUser || 'admin', 'admin');
+    const resetAdminAuth = body.resetAdminAuth === true;
     let adminPass = String(body.adminPass || '').trim();
     let adminPassGenerated = false;
     if (!adminPass) {
@@ -1441,7 +1566,7 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       ? (['direct', 'nginx', 'caddy'].includes(body.proxyMode) ? body.proxyMode : 'direct')
       : 'direct';
     const killPortConflict = Boolean(body.killPortConflict);
-    const customToken = String(body.customToken || '').trim();
+    const customToken = String(body.customToken || '').replace(/[\r\n\0#'" ]+/g, '').trim();
 
     // Resolve real IP/hostname if `host` is an alias in ~/.ssh/config
     let publicHost = host;
@@ -1505,14 +1630,48 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       '  rm -f "$TMP_TAR"',
       '  AUTO_INSTALLED="true"',
       'fi',
-      'EXISTING_TOKEN=""',
-      'if [ -f /etc/mcp-relay/server.env ]; then',
-      '  EXISTING_TOKEN=$(grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/server.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
-      'elif [ -n "$SUDO" ] && $SUDO test -f /etc/mcp-relay/server.env 2>/dev/null; then',
-      '  EXISTING_TOKEN=$($SUDO grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/server.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      'read_env_token() {',
+      '  _f="$1"',
+      '  _v=""',
+      '  if [ -r "$_f" ]; then',
+      '    _v=$(grep -E "^MCP_RELAY_TOKEN=" "$_f" 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      '  elif [ -n "$SUDO" ] && $SUDO test -f "$_f" 2>/dev/null; then',
+      '    _v=$($SUDO grep -E "^MCP_RELAY_TOKEN=" "$_f" 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      '  fi',
+      '  printf "%s" "$_v" | tr -d \'\\r\\n"\\047 \'',
+      '}',
+      `EXISTING_TOKEN="$(read_env_token ${sshShellQuote(`${deployRoot}/server.env`)})"`,
+      'if [ -z "$EXISTING_TOKEN" ]; then',
+      '  EXISTING_TOKEN="$(read_env_token /etc/mcp-relay/server.env)"',
       'fi',
-      'if [ -z "$EXISTING_TOKEN" ] && [ -f /etc/mcp-relay/agent.env ]; then',
-      '  EXISTING_TOKEN=$(grep -E "^MCP_RELAY_TOKEN=" /etc/mcp-relay/agent.env 2>/dev/null | head -n 1 | cut -d= -f2- || true)',
+      'if [ -z "$EXISTING_TOKEN" ]; then',
+      '  EXISTING_TOKEN="$(read_env_token /etc/mcp-relay/agent.env)"',
+      'fi',
+      'if [ -z "$EXISTING_TOKEN" ]; then',
+      `  EXISTING_TOKEN="$(read_env_token ${sshShellQuote(`${deployRoot}/agent.env`)})"`,
+      'fi',
+      'if [ -z "$EXISTING_TOKEN" ]; then',
+      `  _ACFG=${sshShellQuote(`${deployRoot}/agent-config.json`)}`,
+      '  if [ -r "$_ACFG" ]; then',
+      '    EXISTING_TOKEN=$("$NODE_BIN" -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(c&&c.token)process.stdout.write(String(c.token).trim())}catch{}\' "$_ACFG" 2>/dev/null || true)',
+      '  elif [ -n "$SUDO" ] && $SUDO test -f "$_ACFG" 2>/dev/null; then',
+      '    EXISTING_TOKEN=$($SUDO cat "$_ACFG" 2>/dev/null | "$NODE_BIN" -e \'try{const c=JSON.parse(require("fs").readFileSync(0,"utf8"));if(c&&c.token)process.stdout.write(String(c.token).trim())}catch{}\' 2>/dev/null || true)',
+      '  fi',
+      'fi',
+      'EXISTING_ADMIN_AUTH="false"',
+      'EXISTING_ADMIN_USER=""',
+      `_AAUTH=${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
+      'if [ -s "$_AAUTH" ]; then',
+      '  EXISTING_ADMIN_AUTH="true"',
+      'elif [ -n "$SUDO" ] && $SUDO test -s "$_AAUTH" 2>/dev/null; then',
+      '  EXISTING_ADMIN_AUTH="true"',
+      'fi',
+      'if [ "$EXISTING_ADMIN_AUTH" = "true" ]; then',
+      '  if [ -r "$_AAUTH" ]; then',
+      '    EXISTING_ADMIN_USER=$("$NODE_BIN" -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(c&&c.username)process.stdout.write(String(c.username).trim())}catch{}\' "$_AAUTH" 2>/dev/null || true)',
+      '  elif [ -n "$SUDO" ]; then',
+      '    EXISTING_ADMIN_USER=$($SUDO cat "$_AAUTH" 2>/dev/null | "$NODE_BIN" -e \'try{const c=JSON.parse(require("fs").readFileSync(0,"utf8"));if(c&&c.username)process.stdout.write(String(c.username).trim())}catch{}\' 2>/dev/null || true)',
+      '  fi',
       'fi',
       'SSL_FOUND="none"',
       ...(domain
@@ -1528,6 +1687,8 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       'echo "NODE_VER=$($NODE_BIN -v)"',
       'echo "AUTO_INSTALLED=$AUTO_INSTALLED"',
       'echo "EXISTING_TOKEN=$EXISTING_TOKEN"',
+      'echo "EXISTING_ADMIN_AUTH=$EXISTING_ADMIN_AUTH"',
+      'echo "EXISTING_ADMIN_USER=$EXISTING_ADMIN_USER"',
       'echo "SSL_FOUND=$SSL_FOUND"',
     ].join('\n');
 
@@ -1590,7 +1751,7 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       'set -e',
       'SUDO=""',
       'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
-      `$SUDO tar -xzf ${sshShellQuote(remoteTmpTar)} -C ${sshShellQuote(deployRoot)}`,
+      `$SUDO tar --no-same-owner --no-same-permissions -xzf ${sshShellQuote(remoteTmpTar)} -C ${sshShellQuote(deployRoot)}`,
       `rm -f ${sshShellQuote(remoteTmpTar)}`,
       `$SUDO test -f ${sshShellQuote(`${deployRoot}/server/server.mjs`)}`,
       `$SUDO test -f ${sshShellQuote(`${deployRoot}/web/index.html`)}`,
@@ -1645,28 +1806,50 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       publicUrl = `http://${formattedHost}:${webPort}`;
     }
 
-    const adminAuthRecord = buildPbkdf2AdminAuthRecord(adminUser, adminPass);
+    const hasExistingAdminAuth = prepKv.EXISTING_ADMIN_AUTH === 'true';
+    const preserveAdminAuth = hasExistingAdminAuth && !resetAdminAuth;
+    const effectiveAdminUser =
+      preserveAdminAuth && prepKv.EXISTING_ADMIN_USER
+        ? sanitizeNodeName(prepKv.EXISTING_ADMIN_USER, adminUser)
+        : adminUser;
+
+    const adminAuthRecord = buildPbkdf2AdminAuthRecord(effectiveAdminUser, adminPass);
     const adminAuthB64 = Buffer.from(JSON.stringify(adminAuthRecord, null, 2) + '\n', 'utf8').toString('base64');
 
+    const formatEnvVal = (val) => (/\s/.test(val) ? `"${val}"` : val);
     const serverEnvContent = [
-      `MCP_RELAY_NODE_ID=${nodeName}`,
+      `MCP_RELAY_NODE_ID=${formatEnvVal(nodeName)}`,
       'MCP_RELAY_HOST=0.0.0.0',
       `MCP_RELAY_PORT=${webPort}`,
       `MCP_RELAY_TOKEN=${gatewayToken}`,
       `MCP_RELAY_ROOT=${deployRoot}`,
       `MCP_RELAY_WEB_DIR=${deployRoot}/web`,
       `MCP_RELAY_PUBLIC_URL=${publicUrl}`,
-      `MCP_RELAY_AUTH_USER=${adminUser}`,
+      `MCP_RELAY_AUTH_USER=${formatEnvVal(effectiveAdminUser)}`,
       'MCP_RELAY_CORS_ORIGIN=*',
     ].join('\n') + '\n';
     const serverEnvB64 = Buffer.from(serverEnvContent, 'utf8').toString('base64');
 
+    const adminAuthPathQuoted = sshShellQuote(`${deployRoot}/admin-auth.json`);
     const stage3Script = [
       'set -e',
       'SUDO=""',
       'if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi',
-      `echo ${sshShellQuote(adminAuthB64)} | base64 -d | $SUDO tee ${sshShellQuote(`${deployRoot}/admin-auth.json`)} >/dev/null`,
-      `$SUDO chmod 600 ${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
+      ...(resetAdminAuth
+        ? [
+            `echo ${sshShellQuote(adminAuthB64)} | base64 -d | $SUDO tee ${adminAuthPathQuoted} >/dev/null`,
+            `$SUDO chmod 600 ${adminAuthPathQuoted}`,
+            'echo "ADMIN_AUTH_ACTION=reset"',
+          ]
+        : [
+            `if [ -s ${adminAuthPathQuoted} ] || { [ -n "$SUDO" ] && $SUDO test -s ${adminAuthPathQuoted} 2>/dev/null; }; then`,
+            '  echo "ADMIN_AUTH_ACTION=preserved"',
+            'else',
+            `  echo ${sshShellQuote(adminAuthB64)} | base64 -d | $SUDO tee ${adminAuthPathQuoted} >/dev/null`,
+            `  $SUDO chmod 600 ${adminAuthPathQuoted}`,
+            '  echo "ADMIN_AUTH_ACTION=created"',
+            'fi',
+          ]),
       `echo ${sshShellQuote(serverEnvB64)} | base64 -d | $SUDO tee ${sshShellQuote(`${deployRoot}/server.env`)} >/dev/null`,
       `$SUDO chmod 600 ${sshShellQuote(`${deployRoot}/server.env`)}`,
       '$SUDO mkdir -p /etc/mcp-relay 2>/dev/null || true',
@@ -1681,17 +1864,21 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
     if (!authCfgRes.ok || !authCfgRes.stdout.includes('AUTH_CONFIG_OK=true')) {
       throw new Error(`阶段 3 写入配置失败: ${(authCfgRes.stderr || authCfgRes.stdout || 'write failed').trim()}`);
     }
+    const authCfgKv = parseSshKv(authCfgRes.stdout);
+    const actualAdminPreserved = authCfgKv.ADMIN_AUTH_ACTION === 'preserved' || preserveAdminAuth;
 
     jobLog(
       job,
       'auth_config',
       'ok',
-      `已写入 PBKDF2-SHA256 (120,000 次迭代) 管理员凭证 (${adminUser}) 与 /etc/mcp-relay/server.env (${preservedToken && !customToken ? '已保留原有网关 Token' : '已生成全新网关 Token'})`,
+      actualAdminPreserved
+        ? `已安全保留目标服务器现有管理员凭证 (${effectiveAdminUser} / admin-auth.json) 与网关配置 (${preservedToken && !customToken ? '已保留原有网关 Token' : '已更新网关 Token'})`
+        : `已写入 PBKDF2-SHA256 (120,000 次迭代) 管理员凭证 (${effectiveAdminUser}) 与 /etc/mcp-relay/server.env (${preservedToken && !customToken ? '已保留原有网关 Token' : '已生成全新网关 Token'})`,
       onCliLog
     );
     updateJobStage(job, 'auth_config', {
       status: 'done',
-      detail: `管理员 ${adminUser} · PUBLIC_URL=${publicUrl}`,
+      detail: `${actualAdminPreserved ? `保留管理员 ${effectiveAdminUser}` : `管理员 ${effectiveAdminUser}`} · PUBLIC_URL=${publicUrl}`,
       durationMs: Date.now() - stageStart,
     });
 
@@ -1726,7 +1913,10 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       '',
     ].join('\n');
     const unitB64 = Buffer.from(systemdUnitContent, 'utf8').toString('base64');
-    const loginPayloadB64 = Buffer.from(JSON.stringify({ username: adminUser, password: adminPass }), 'utf8').toString('base64');
+    const loginPayloadB64 = Buffer.from(
+      JSON.stringify({ username: effectiveAdminUser, password: adminPass }),
+      'utf8'
+    ).toString('base64');
 
     const stage4Script = [
       'set -e',
@@ -1811,17 +2001,21 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       '  if [ -n "$HEALTH_FALLBACK" ]; then LOCAL_OK="true"; PUB_INFO="$HEALTH_FALLBACK"; break; fi',
       '  sleep 1',
       'done',
-      // Verify admin login works end-to-end against server's PBKDF2 implementation; self-heal via /api/auth/setup if needed
-      'if [ "$LOCAL_OK" = "true" ]; then',
-      `  LOGIN_PAYLOAD=$(echo ${sshShellQuote(loginPayloadB64)} | base64 -d)`,
-      `  LOGIN_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/login 2>/dev/null || echo 000)`,
-      '  if [ "$LOGIN_CODE" = "401" ] || [ "$LOGIN_CODE" = "403" ]; then',
-      `    $SUDO rm -f ${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
-      '    if [ "$SERVICE_MODE" = "systemd" ]; then $SUDO systemctl restart mcp-relay.service; sleep 1; fi',
-      `    curl -fsS --max-time 4 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/setup >/dev/null 2>&1 || true`,
-      `    $SUDO chmod 600 ${sshShellQuote(`${deployRoot}/admin-auth.json`)} 2>/dev/null || true`,
-      '  fi',
-      'fi',
+      // Verify admin login works end-to-end when newly created or explicitly reset (never wipe preserved admin-auth.json!)
+      ...(!actualAdminPreserved
+        ? [
+            'if [ "$LOCAL_OK" = "true" ]; then',
+            `  LOGIN_PAYLOAD=$(echo ${sshShellQuote(loginPayloadB64)} | base64 -d)`,
+            `  LOGIN_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/login 2>/dev/null || echo 000)`,
+            '  if [ "$LOGIN_CODE" = "401" ] || [ "$LOGIN_CODE" = "403" ]; then',
+            `    $SUDO rm -f ${sshShellQuote(`${deployRoot}/admin-auth.json`)}`,
+            '    if [ "$SERVICE_MODE" = "systemd" ]; then $SUDO systemctl restart mcp-relay.service; sleep 1; fi',
+            `    curl -fsS --max-time 4 -X POST -H "Content-Type: application/json" -d "$LOGIN_PAYLOAD" http://127.0.0.1:${webPort}/api/auth/setup >/dev/null 2>&1 || true`,
+            `    $SUDO chmod 600 ${sshShellQuote(`${deployRoot}/admin-auth.json`)} 2>/dev/null || true`,
+            '  fi',
+            'fi',
+          ]
+        : []),
       'echo "SERVICE_MODE=$SERVICE_MODE"',
       'echo "LOCAL_OK=$LOCAL_OK"',
       'echo "PUB_INFO=$PUB_INFO"',
@@ -2062,8 +2256,8 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       await upsertSavedTarget({
         ...body,
         id: body.id || body.targetId || '',
-        adminUser,
-        adminPass,
+        adminUser: effectiveAdminUser,
+        adminPass: actualAdminPreserved && adminPassGenerated ? MASKED_SECRET : adminPass,
         gatewayToken,
         lastTestStatus: 'ok',
         lastDeployedUrl: webUrl,
@@ -2075,9 +2269,10 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
       ok: true,
       webUrl,
       mcpGatewayPrefix,
-      adminUser,
-      adminPass: adminPassGenerated ? adminPass : undefined,
-      adminPassGenerated,
+      adminUser: effectiveAdminUser,
+      adminPass: !actualAdminPreserved && adminPassGenerated ? adminPass : undefined,
+      adminPassGenerated: !actualAdminPreserved && adminPassGenerated,
+      adminAuthPreserved: actualAdminPreserved,
       gatewayToken,
       publicReachable,
       securityGroupTip,
@@ -2090,7 +2285,9 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
 
     job.result = finalResult;
     job.status = 'done';
-    job.finishedAt = new Date().toISOString();
+    job.finishedAtMs = Date.now();
+    job.finishedAt = new Date(job.finishedAtMs).toISOString();
+    pruneFinishedJobs(deployJobs);
     notifyJobListeners(job);
     return finalResult;
   } catch (err) {
@@ -2102,7 +2299,9 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
     jobLog(job, activeStage, 'error', errMsg, onCliLog);
     job.error = errMsg;
     job.status = 'failed';
-    job.finishedAt = new Date().toISOString();
+    job.finishedAtMs = Date.now();
+    job.finishedAt = new Date(job.finishedAtMs).toISOString();
+    pruneFinishedJobs(deployJobs);
     notifyJobListeners(job);
     throw err;
   } finally {
@@ -2127,17 +2326,66 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
 const LOCAL_BRIDGE_CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-MCP-Relay-Token',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-MCP-Relay-Token, X-Deployer-Token',
   'Access-Control-Allow-Private-Network': 'true',
 };
 
-function sendJson(res, statusCode, payload) {
+function isLoopbackOrigin(originStr) {
+  if (!originStr || typeof originStr !== 'string') return false;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(originStr.trim());
+}
+
+function isWebWorkbenchBridgePath(pathname) {
+  return (
+    pathname === '/api/bridge/ping' ||
+    pathname === '/api/local/pick-file' ||
+    pathname === '/api/ssh/upload-package' ||
+    pathname.startsWith('/api/ssh/upload-package/')
+  );
+}
+
+function assertLocalDeployerManagementAuth(req) {
+  const origin = req.headers.origin;
+  if (origin !== undefined && !isLoopbackOrigin(origin)) {
+    throw new HttpError(403, 'Forbidden: cross-origin access to local deployer management API is denied');
+  }
+  if (origin === undefined && req.headers.referer) {
+    let refOrigin = '';
+    try {
+      refOrigin = new URL(String(req.headers.referer)).origin;
+    } catch {
+      refOrigin = '';
+    }
+    if (!isLoopbackOrigin(refOrigin)) {
+      throw new HttpError(403, 'Forbidden: non-loopback Referer rejected');
+    }
+  }
+  if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    throw new HttpError(403, 'Forbidden: cross-site management request rejected');
+  }
+  const provided = String(req.headers['x-deployer-token'] || '').trim();
+  if (!timingSafeTokenMatch(provided, DEPLOYER_SESSION_TOKEN)) {
+    throw new HttpError(401, 'Unauthorized: missing or invalid X-Deployer-Token');
+  }
+}
+
+function sendJson(res, statusCode, payload, { bridgeCors = false, reqOrigin = '' } = {}) {
   const body = JSON.stringify(payload);
+  const corsHeaders = bridgeCors
+    ? LOCAL_BRIDGE_CORS_HEADERS
+    : (isLoopbackOrigin(reqOrigin)
+        ? {
+            'Access-Control-Allow-Origin': reqOrigin,
+            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, X-Deployer-Token',
+            Vary: 'Origin',
+          }
+        : {});
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    ...LOCAL_BRIDGE_CORS_HEADERS,
+    ...corsHeaders,
   });
   res.end(body);
 }
@@ -2156,8 +2404,8 @@ async function pickLocalArchiveViaDialog() {
     '$f.ShowInTaskbar = $false;',
     '$f.WindowState = "Minimized";',
     '$dlg = New-Object System.Windows.Forms.OpenFileDialog;',
-    '$dlg.Title = "选择要通过本机 SSH 通道直传至服务器的 MCP 离线包 (.tar.gz / .tgz / .zip)";',
-    '$dlg.Filter = "MCP Packages (*.tar.gz;*.tgz;*.zip;*.tar)|*.tar.gz;*.tgz;*.zip;*.tar|All Files (*.*)|*.*";',
+    '$dlg.Title = "选择要通过本机 SSH 通道直传至服务器的 MCP 离线包 (.tar.gz / .tgz / .zip / .tar)";',
+    '$dlg.Filter = "MCP Packages (*.tar.gz;*.tgz;*.zip;*.tar)|*.tar.gz;*.tgz;*.zip;*.tar";',
     '$res = $dlg.ShowDialog($f);',
     '$f.Dispose();',
     'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }',
@@ -2166,14 +2414,19 @@ async function pickLocalArchiveViaDialog() {
   const picked = await runExecFile('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
     timeout: 300_000,
   });
-  const filePath = String(picked.stdout || '').trim();
-  if (!filePath) {
+  const rawPickedPath = String(picked.stdout || '').trim();
+  if (!rawPickedPath) {
     return { ok: true, canceled: true };
+  }
+  const filePath = path.resolve(rawPickedPath);
+  if (!ARCHIVE_EXT_REGEX.test(filePath)) {
+    throw new HttpError(400, '仅允许选择 .tar.gz / .tgz / .zip / .tar 归档文件');
   }
   const st = await fsp.stat(filePath);
   if (!st.isFile()) {
     throw new HttpError(400, `所选路径不是普通文件: ${filePath}`);
   }
+  approvedPickedPaths.add(normalizeApprovedPathKey(filePath));
   return {
     ok: true,
     canceled: false,
@@ -2185,8 +2438,15 @@ async function pickLocalArchiveViaDialog() {
 
 async function resolveSshTargetForUpload(body) {
   const saved = await readSavedTargetsRaw();
-  const reqId = String(body.targetId || body.id || '').trim();
-  const reqHost = String(body.host || '').trim().toLowerCase();
+  if (!saved || saved.length === 0) {
+    throw new HttpError(403, '本机 Deployer 尚未保存任何受信任的服务器档案 (servers.json)，请先在 Deployer 中保存目标服务器');
+  }
+
+  const reqId = String(body?.targetId || body?.id || '').trim();
+  const reqHost = String(body?.host || '').trim().toLowerCase();
+  if (!reqId && !reqHost) {
+    throw new HttpError(400, '缺少目标服务器标识 (targetId 或 host)');
+  }
 
   let matched = null;
   if (reqId) {
@@ -2198,57 +2458,21 @@ async function resolveSshTargetForUpload(body) {
         (t) =>
           String(t.host || '').trim().toLowerCase() === reqHost ||
           String(t.domain || '').trim().toLowerCase() === reqHost ||
-          String(t.name || '').trim().toLowerCase() === reqHost
+          String(t.sshHostAlias || '').trim().toLowerCase() === reqHost
       ) || null;
   }
 
-  // Also check ~/.ssh/config if not found in saved targets
-  if (!matched && reqHost) {
-    const imported = importLocalSshConfig();
-    const sshEntry = (imported.hosts || []).find(
-      (h) =>
-        String(h.host || '').trim().toLowerCase() === reqHost ||
-        String(h.alias || '').trim().toLowerCase() === reqHost
+  if (!matched) {
+    throw new HttpError(
+      403,
+      `目标服务器 "${body?.host || reqId}" 未在 Deployer 已保存的受信任服务器档案 (servers.json) 中找到，拒绝通过本机 SSH 通道外发`
     );
-    if (sshEntry) {
-      matched = {
-        name: sshEntry.alias || sshEntry.host,
-        host: sshEntry.host,
-        sshPort: sshEntry.sshPort || 22,
-        sshUser: sshEntry.sshUser || 'root',
-        authType: 'agent',
-        identityFilePath: sshEntry.identityFile || '',
-        deployRoot: body.deployRoot || '/opt/mcp-relay',
-      };
-    }
   }
 
-  if (!matched && !reqHost && saved.length > 0) {
-    matched = saved[0];
-  }
-
-  if (matched) {
-    return {
-      ...matched,
-      deployRoot: String(body.deployRoot || matched.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
-    };
-  }
-
-  if (reqHost) {
-    return {
-      name: body.name || reqHost,
-      host: body.host,
-      sshPort: Number(body.sshPort) || 22,
-      sshUser: String(body.sshUser || 'root').trim() || 'root',
-      authType: body.authType || 'agent',
-      identityFilePath: body.identityFilePath || '',
-      sshPassword: body.sshPassword || '',
-      sshPassphrase: body.sshPassphrase || '',
-      deployRoot: String(body.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
-    };
-  }
-
-  throw new HttpError(400, '未找到匹配的 SSH 服务器档案，请先在 Deployer 中保存或导入目标服务器');
+  return {
+    ...matched,
+    deployRoot: String(matched.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
+  };
 }
 
 async function runScpPackageUploadJob(job, sshTarget, localFilePath) {
@@ -2333,12 +2557,16 @@ async function runScpPackageUploadJob(job, sshTarget, localFilePath) {
     job.percent = 100;
     job.speedMbps = Number((job.totalBytes / (1024 * 1024) / elapsedSec).toFixed(2));
     job.durationMs = durationMs;
+    job.finishedAtMs = Date.now();
     job.status = 'done';
     job.stage = `SSH 通道直传完成 (${(job.totalBytes / (1024 * 1024)).toFixed(1)} MB -> ${remoteFinalPath})`;
+    pruneFinishedJobs(scpUploadJobs);
   } catch (err) {
+    job.finishedAtMs = Date.now();
     job.status = 'failed';
     job.error = err instanceof Error ? err.message : String(err);
     job.stage = job.error;
+    pruneFinishedJobs(scpUploadJobs);
   } finally {
     if (pollTimer) clearInterval(pollTimer);
     if (scpCtx) await scpCtx.cleanup().catch(() => {});
@@ -2380,20 +2608,48 @@ function readJsonBody(req) {
 
 function createLocalHttpServer() {
   return http.createServer(async (req, res) => {
+    let isBridgeRoute = false;
+    const reqOrigin = String(req.headers.origin || '').trim();
     try {
-      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        throw new HttpError(400, 'Malformed request URL');
+      }
       const pathname = urlObj.pathname;
       const method = (req.method || 'GET').toUpperCase();
+      isBridgeRoute = isWebWorkbenchBridgePath(pathname);
 
       if (method === 'OPTIONS') {
-        res.writeHead(204, LOCAL_BRIDGE_CORS_HEADERS);
+        if (isBridgeRoute) {
+          res.writeHead(204, LOCAL_BRIDGE_CORS_HEADERS);
+          res.end();
+          return;
+        }
+        if (reqOrigin && !isLoopbackOrigin(reqOrigin)) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Forbidden');
+          return;
+        }
+        res.writeHead(
+          204,
+          isLoopbackOrigin(reqOrigin)
+            ? {
+                'Access-Control-Allow-Origin': reqOrigin,
+                'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type, X-Deployer-Token',
+                Vary: 'Origin',
+              }
+            : {}
+        );
         res.end();
         return;
       }
 
-      // 1. GET / -> serves embedded ui.html
+      // 1. GET / -> serves embedded ui.html with injected window.__MCPR_TOKEN__
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        const html = loadUiHtml();
+        const html = loadUiHtml(true);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -2409,98 +2665,137 @@ function createLocalHttpServer() {
         return;
       }
 
-      // 2. GET /api/info
-      if (method === 'GET' && pathname === '/api/info') {
-        const payload = loadPayloadFiles();
-        const sshCheck = await checkSshAvailable();
-        const localKeys = discoverLocalSshKeys();
-        sendJson(res, 200, {
-          ok: true,
-          version: DEPLOYER_VERSION,
-          isSea: isSeaMode(),
-          platform: process.platform,
-          arch: process.arch,
-          nodeVersion: process.version,
-          payloadFilesCount: payload.files.length,
-          sshAvailable: sshCheck.available,
-          sshVersion: sshCheck.version,
-          serversConfigPath: SERVERS_FILE,
-          localKeys,
-        });
+      // Non-sensitive Web Workbench bridge discovery ping
+      if (method === 'GET' && pathname === '/api/bridge/ping') {
+        sendJson(res, 200, { ok: true, bridge: true, version: DEPLOYER_VERSION }, { bridgeCors: true });
         return;
       }
 
-      // 3. CRUD /api/targets
+      // 2. GET /api/info (protected by X-Deployer-Token + loopback Origin)
+      if (method === 'GET' && pathname === '/api/info') {
+        assertLocalDeployerManagementAuth(req);
+        const payload = loadPayloadFiles();
+        const sshCheck = await checkSshAvailable();
+        const localKeys = discoverLocalSshKeys();
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            version: DEPLOYER_VERSION,
+            isSea: isSeaMode(),
+            platform: process.platform,
+            arch: process.arch,
+            nodeVersion: process.version,
+            payloadFilesCount: payload.files.length,
+            sshAvailable: sshCheck.available,
+            sshVersion: sshCheck.version,
+            serversConfigPath: SERVERS_FILE,
+            localKeys,
+          },
+          { reqOrigin }
+        );
+        return;
+      }
+
+      // 3. CRUD /api/targets (protected by X-Deployer-Token + loopback Origin)
       if (method === 'GET' && pathname === '/api/targets') {
+        assertLocalDeployerManagementAuth(req);
         const raw = await readSavedTargetsRaw();
-        sendJson(res, 200, {
-          ok: true,
-          targets: raw.map(maskTargetForClient),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            targets: raw.map(maskTargetForClient),
+          },
+          { reqOrigin }
+        );
         return;
       }
 
       if (method === 'POST' && pathname === '/api/targets') {
+        assertLocalDeployerManagementAuth(req);
         const body = await readJsonBody(req);
         if (!String(body.host || '').trim()) {
           throw new HttpError(400, '请填写目标服务器 Host / IP');
         }
         const { record, targets } = await upsertSavedTarget(body);
-        sendJson(res, 200, {
-          ok: true,
-          target: maskTargetForClient(record),
-          targets: targets.map(maskTargetForClient),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            target: maskTargetForClient(record),
+            targets: targets.map(maskTargetForClient),
+          },
+          { reqOrigin }
+        );
         return;
       }
 
       const deleteMatch = pathname.match(/^\/api\/targets\/([^/]+)$/);
       if (method === 'DELETE' && deleteMatch) {
+        assertLocalDeployerManagementAuth(req);
         const targetId = decodeURIComponent(deleteMatch[1]);
         const targets = await readSavedTargetsRaw();
         const filtered = targets.filter((t) => t.id !== targetId);
         await writeSavedTargetsRaw(filtered);
-        sendJson(res, 200, {
-          ok: true,
-          deletedId: targetId,
-          targets: filtered.map(maskTargetForClient),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            deletedId: targetId,
+            targets: filtered.map(maskTargetForClient),
+          },
+          { reqOrigin }
+        );
         return;
       }
 
-      // 4. GET /api/ssh-config/import
+      // 4. GET /api/ssh-config/import (protected by X-Deployer-Token + loopback Origin)
       if (method === 'GET' && pathname === '/api/ssh-config/import') {
+        assertLocalDeployerManagementAuth(req);
         const result = importLocalSshConfig();
-        sendJson(res, 200, result);
+        sendJson(res, 200, result, { reqOrigin });
         return;
       }
 
-      // 5. POST /api/ssh/test
+      // 5. POST /api/ssh/test (protected by X-Deployer-Token + loopback Origin)
       if (method === 'POST' && pathname === '/api/ssh/test') {
+        assertLocalDeployerManagementAuth(req);
         const body = await readJsonBody(req);
         const result = await runSshPreflightTest(body);
-        sendJson(res, 200, result);
+        sendJson(res, 200, result, { reqOrigin });
         return;
       }
 
-      // 6. POST /api/deploy & GET /api/deploy/:jobId/status (polling + optional SSE)
+      // 6. POST /api/deploy & GET /api/deploy/:jobId/status (protected by X-Deployer-Token + loopback Origin)
       if (method === 'POST' && pathname === '/api/deploy') {
+        assertLocalDeployerManagementAuth(req);
         const body = await readJsonBody(req);
         validateSshTarget(body);
         const job = createDeployJob();
         // Launch deployment asynchronously
         executeDeploymentPipeline(job, body).catch(() => {});
-        sendJson(res, 200, {
-          ok: true,
-          jobId: job.jobId,
-          status: job.status,
-          stages: job.stages,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            jobId: job.jobId,
+            status: job.status,
+            stages: job.stages,
+          },
+          { reqOrigin }
+        );
         return;
       }
 
       const statusMatch = pathname.match(/^\/api\/deploy\/([^/]+)\/(status|stream)$/);
       if (method === 'GET' && statusMatch) {
+        assertLocalDeployerManagementAuth(req);
         const jobId = decodeURIComponent(statusMatch[1]);
         const mode = statusMatch[2];
         const job = deployJobs.get(jobId);
@@ -2525,41 +2820,63 @@ function createLocalHttpServer() {
             return;
           }
           job.listeners.add(res);
-          req.on('close', () => {
+          res.on('close', () => {
             job.listeners.delete(res);
           });
           return;
         }
 
-        sendJson(res, 200, {
-          ok: true,
-          ...serializeJob(job),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            ...serializeJob(job),
+          },
+          { reqOrigin }
+        );
         return;
       }
 
       // 7. Native Windows File Picker + SSH / SCP Large-File Direct Tunnel (Web Workbench Bridge)
       if (method === 'POST' && pathname === '/api/local/pick-file') {
         const picked = await pickLocalArchiveViaDialog();
-        sendJson(res, 200, picked);
+        sendJson(res, 200, picked, { bridgeCors: true });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/ssh/upload-package') {
         const body = await readJsonBody(req);
-        const localFilePath = String(body.localFilePath || '').trim();
-        if (!localFilePath || !fs.existsSync(localFilePath)) {
-          throw new HttpError(400, `找不到本地文件: ${localFilePath || '(空)'}`);
+        const rawLocalPath = String(body.localFilePath || '').trim();
+        if (!rawLocalPath) {
+          throw new HttpError(400, '缺少本地归档文件路径 (localFilePath)');
+        }
+        const localFilePath = path.resolve(rawLocalPath);
+        if (!ARCHIVE_EXT_REGEX.test(localFilePath)) {
+          throw new HttpError(400, '仅允许上传 .tar.gz / .tgz / .zip / .tar 格式的归档包');
+        }
+        if (!approvedPickedPaths.has(normalizeApprovedPathKey(localFilePath))) {
+          throw new HttpError(
+            403,
+            '安全拦截：该文件路径未经本机文件对话框人工选择授权，请重新点击选择离线归档包'
+          );
+        }
+        if (!fs.existsSync(localFilePath)) {
+          throw new HttpError(400, `找不到本地文件: ${localFilePath}`);
         }
         const st = await fsp.stat(localFilePath);
         if (!st.isFile()) {
           throw new HttpError(400, `所选路径不是文件: ${localFilePath}`);
         }
         const sshTarget = await resolveSshTargetForUpload(body);
-        const jobId = `scp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        pruneFinishedJobs(scpUploadJobs);
+        const nowMs = Date.now();
+        const jobId = `scp_${nowMs.toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
         const job = {
           jobId,
           status: 'running',
+          createdAtMs: nowMs,
+          finishedAtMs: null,
           fileName: path.basename(localFilePath),
           localFilePath,
           remoteArchivePath: '',
@@ -2574,7 +2891,7 @@ function createLocalHttpServer() {
         };
         scpUploadJobs.set(jobId, job);
         runScpPackageUploadJob(job, sshTarget, localFilePath).catch(() => {});
-        sendJson(res, 200, { ok: true, ...job });
+        sendJson(res, 200, { ok: true, ...job }, { bridgeCors: true });
         return;
       }
 
@@ -2585,17 +2902,22 @@ function createLocalHttpServer() {
         if (!job) {
           throw new HttpError(404, `找不到 SSH 上传任务: ${jobId}`);
         }
-        sendJson(res, 200, { ok: true, ...job });
+        sendJson(res, 200, { ok: true, ...job }, { bridgeCors: true });
         return;
       }
 
-      sendJson(res, 404, { ok: false, error: `Not Found: ${method} ${pathname}` });
+      sendJson(res, 404, { ok: false, error: `Not Found: ${method} ${pathname}` }, { bridgeCors: isBridgeRoute, reqOrigin });
     } catch (err) {
       const code = err instanceof HttpError && err.statusCode ? err.statusCode : 500;
-      sendJson(res, code, {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      sendJson(
+        res,
+        code,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        { bridgeCors: isBridgeRoute, reqOrigin }
+      );
     }
   });
 }
@@ -2716,6 +3038,7 @@ Headless CLI Deploy Mode:
   --deploy-root <dir>      Remote install directory (default: /opt/mcp-relay)
   --admin-user <user>      Web Workbench admin username (default: admin)
   --admin-pass <pass>      Web Workbench admin password (auto-generated if omitted)
+  --reset-admin-auth       Overwrite existing remote admin-auth.json on upgrade
   --domain <domain>        Optional domain name (e.g. mcp.yourdomain.com)
   --proxy-mode <mode>      direct | nginx | caddy (default: direct)
   --kill-port-conflict     Automatically stop conflicting non-MCP service on --web-port
@@ -2788,6 +3111,7 @@ async function runHeadlessDeploy(cli) {
     deployRoot: String(cli['deploy-root'] || '/opt/mcp-relay'),
     adminUser: String(cli['admin-user'] || 'admin'),
     adminPass: cli['admin-pass'] ? String(cli['admin-pass']) : '',
+    resetAdminAuth: Boolean(cli['reset-admin-auth']),
     customToken: cli.token ? String(cli.token) : '',
     domain: cli.domain ? String(cli.domain) : '',
     proxyMode: cli['proxy-mode'] ? String(cli['proxy-mode']) : (cli.domain ? 'nginx' : 'direct'),

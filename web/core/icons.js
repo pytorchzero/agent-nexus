@@ -132,7 +132,17 @@
     chat: '<path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V5z"/><path d="M8 8.5h8M8 12.5h5"/>',
     bug_report: '<rect x="7" y="7" width="10" height="11" rx="5"/><path d="M9.5 7V5.5a2.5 2.5 0 0 1 5 0V7M4 9l3 1.5M20 9l-3 1.5M3.5 13h3.5M17 13h3.5M4 17l3-1.5M20 17l-3-1.5"/>',
     edit: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/>',
-    health_and_safety: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M12 8.5v6M9 11.5h6"/>'
+    health_and_safety: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M12 8.5v6M9 11.5h6"/>',
+    archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8M10 12h4"/>',
+    folder_zip: '<path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M14 9h2M14 12h2M14 15h2v2h-2z"/>',
+    merge: '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M12 4v8M9 7l3-3 3 3M6 17c0-3.5 6-3.5 6-6M18 17c0-3.5-6-3.5-6-6"/>',
+    call_split: '<path d="M12 20v-7M12 13L6 7M6 7h4.5M6 7v4.5M12 13l6-6M18 7h-4.5M18 7v4.5"/>',
+    compare_arrows: '<path d="M4 9h11M12 6l3 3-3 3M20 15H9M12 12l-3 3 3 3"/>',
+    backup: '<path d="M7 18a4.5 4.5 0 0 1-.5-8.97A5.5 5.5 0 0 1 17.2 8 4 4 0 0 1 18 16h-2"/><path d="M12 19v-7M9.5 14.5L12 12l2.5 2.5"/>',
+    restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 8v4l2.5 2.5"/>',
+    devices: '<rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M6 18h6M9 15v3"/><rect x="15" y="9" width="6" height="10" rx="1.2"/>',
+    difference: '<path d="M13 3H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7l-4-4z"/><path d="M8.5 9.5h4M10.5 7.5v4M8.5 14.5h4M19 8v11a2 2 0 0 1-2 2H8"/>',
+    all_inclusive: '<path d="M18.2 8c-2.2 0-3.8 1.8-6.2 4s-4 4-6.2 4a3.8 3.8 0 1 1 0-7.6c2.2 0 3.8 1.8 6.2 4s4 4 6.2 4a3.8 3.8 0 1 0 0-7.6z"/>'
   };
 
   var FALLBACK_PATH = '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="2.5"/>';

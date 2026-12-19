@@ -191,10 +191,15 @@
 
   function buildStreamableCurl(adapter, server, mcp, toolName, argsObj) {
     var slug = (mcp && (mcp.slug || mcp.name)) || 'mcp-service';
-    var endpoint = (mcp && mcp.endpointUrl) ||
+    var rawEndpoint = (mcp && mcp.endpointUrl) ||
       (adapter && typeof adapter.getMcpExposedUrl === 'function' ? adapter.getMcpExposedUrl(server, slug) : '') ||
       ('https://127.0.0.1:8443/mcp/' + slug);
-    var token = (server && server.token) ? server.token : 'YOUR_MCP_RELAY_TOKEN';
+    var endpoint = String(rawEndpoint).replace(/\/sse\/?$/i, '');
+    var isSelfHost = Boolean(server && (server.isSelfHost || server.id === 'srv-self-host'));
+    var gwToken = (isSelfHost && global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken)
+      ? String(global.MCPRelay.gatewayInfo.gatewayToken)
+      : '';
+    var token = (server && server.token) ? server.token : (gwToken || 'YOUR_MCP_RELAY_TOKEN');
     var rpcPayload = {
       jsonrpc: '2.0',
       id: 1,
@@ -559,6 +564,7 @@
     mount: function (container, ctx) {
       injectStyles();
 
+      var isUnmounted = false;
       var initialTab = (ctx.routeParams && ctx.routeParams.tab === 'cron') ? 'cron' : 'playground';
       lastTabMemory = initialTab;
 
@@ -1122,11 +1128,16 @@
           var controlHtml = '';
           if (kind === 'enum') {
             var enumList = Array.isArray(prop.enum) ? prop.enum : [];
+            var hasEnumMatch = val !== undefined && val !== null && val !== '' && enumList.some(function (optVal) {
+              return String(val) === String(optVal);
+            });
             controlHtml =
               '<select class="wb-select" data-pg-field="' + esc(key) + '" data-pg-kind="enum">' +
-                (!isReq ? '<option value="">— 未设置 —</option>' : '') +
+                (!isReq
+                  ? '<option value=""' + (!hasEnumMatch ? ' selected' : '') + '>— 未设置 —</option>'
+                  : (!hasEnumMatch ? '<option value="" selected disabled>— 请选择 —</option>' : '')) +
                 enumList.map(function (optVal, idx) {
-                  var selected = val !== undefined && String(val) === String(optVal);
+                  var selected = hasEnumMatch && String(val) === String(optVal);
                   return '<option value="' + esc(String(idx)) + '"' + (selected ? ' selected' : '') + '>' + esc(String(optVal)) + '</option>';
                 }).join('') +
               '</select>';
@@ -1140,7 +1151,7 @@
                 '<span class="pg-bool-val" data-pg-bool-label="' + esc(key) + '">' + (checked ? 'true' : 'false') + '</span>' +
               '</div>';
           } else if (kind === 'number' || kind === 'integer') {
-            var numVal = (val !== undefined && val !== null) ? String(val) : '';
+            var numVal = (val !== undefined && val !== null && val !== '' && isFinite(Number(val))) ? String(val) : '';
             var ph = prop.default !== undefined ? ('默认 ' + prop.default) : (kind === 'integer' ? '输入整数' : '输入数值');
             controlHtml =
               '<input type="number" class="wb-input wb-mono" step="' + (kind === 'integer' ? '1' : 'any') + '" data-pg-field="' + esc(key) + '" data-pg-kind="' + kind + '" value="' + esc(numVal) + '" placeholder="' + esc(ph) + '" />';
@@ -1243,7 +1254,13 @@
                   uiState.formValues[key] = enumList[Number(rawIdx)];
                 }
               } else if (kind === 'number' || kind === 'integer') {
-                uiState.formValues[key] = el.value === '' ? '' : Number(el.value);
+                if (el.validity && el.validity.badInput) {
+                  uiState.formValues[key] = NaN;
+                  uiState.complexErrors[key] = '请输入有效数字';
+                } else {
+                  delete uiState.complexErrors[key];
+                  uiState.formValues[key] = el.value === '' ? '' : Number(el.value);
+                }
               } else if (kind === 'object' || kind === 'array') {
                 uiState.complexRawText[key] = el.value;
                 var stEl = findByDataAttr(slot, 'data-pg-complex-status', key);
@@ -1554,11 +1571,13 @@
         }
 
         var rowsHtml = list.slice(0, 25).map(function (item) {
+          var isToolErrItem = !item.ok && Boolean(item.result && item.result.isError === true);
+          var dotTone = item.ok ? 'emerald' : (isToolErrItem ? 'amber' : 'rose');
           return (
             '<div class="pg-history-row" data-pg-inspect-history="' + esc(item.id) + '">' +
               '<div class="pg-history-main">' +
                 '<div class="pg-history-top">' +
-                  '<span class="wb-dot wb-dot-' + (item.ok ? 'emerald' : 'rose') + '"></span>' +
+                  '<span class="wb-dot wb-dot-' + dotTone + '"></span>' +
                   '<span class="pg-history-tool">' + esc((item.mcpName || item.mcpId || 'mcp') + ' :: ' + (item.toolName || 'tool')) + '</span>' +
                   '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">' + esc(item.serverName || 'node') + '</span>' +
                 '</div>' +
@@ -1832,6 +1851,7 @@
 
         try {
           var res = await ctx.adapter.inspectMcp(server, mcp.id);
+          if (isUnmounted) return;
           if (res && res.ok) {
             var count = Array.isArray(res.tools) ? res.tools.length : 0;
             ctx.ui.toast('已刷新「' + mcp.name + '」能力清单（' + count + ' 个工具）', 'success');
@@ -1845,12 +1865,16 @@
             ctx.ui.toast((res && res.error) || ('刷新「' + mcp.name + '」失败'), 'warning');
           }
         } catch (err) {
-          ctx.ui.toast('刷新能力失败：' + (err && err.message ? err.message : String(err)), 'error');
+          if (!isUnmounted) {
+            ctx.ui.toast('刷新能力失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
         } finally {
           delete uiState.inspectingMcpIds[mcp.id];
-          renderToolNavigator(getState());
-          renderMetricsSlot(getState());
-          renderTabsSlot(getState());
+          if (!isUnmounted) {
+            renderToolNavigator(getState());
+            renderMetricsSlot(getState());
+            renderTabsSlot(getState());
+          }
         }
       }
 
@@ -1861,6 +1885,7 @@
         var server = findServer(state, mcp.serverId);
         try {
           var res = await ctx.adapter.controlMcp(server, mcp.id, 'start');
+          if (isUnmounted) return;
           if (res && res.ok) {
             ctx.ui.toast('已启动 ' + mcp.name, 'success');
             var next = getState();
@@ -1870,7 +1895,9 @@
             ctx.ui.toast((res && res.error) || '启动失败', 'error');
           }
         } catch (err) {
-          ctx.ui.toast('启动失败：' + (err && err.message ? err.message : String(err)), 'error');
+          if (!isUnmounted) {
+            ctx.ui.toast('启动失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
         }
       }
 
@@ -1961,7 +1988,7 @@
           };
         } finally {
           uiState.runningTool = false;
-          updateRunButtonLoading(false);
+          if (!isUnmounted) updateRunButtonLoading(false);
         }
 
         if (typeof ctx.store.appendPlaygroundHistory === 'function') {
@@ -1979,6 +2006,7 @@
           });
         }
 
+        if (isUnmounted) return;
         var after = getState();
         renderResponseSlot();
         renderHistorySlot(after);
@@ -2000,12 +2028,14 @@
           '<span>' + (isLoading ? '正在调用…' : '执行调用 Run') + '</span>';
       }
 
-      async function syncCronJobsFromRemote() {
-        if (uiState.syncingCron) return;
+      async function syncCronJobsFromRemote(options) {
+        var opts = options || {};
+        var silent = Boolean(opts.silent);
+        if (uiState.syncingCron || isUnmounted) return;
         var state = getState();
         var servers = state.servers || [];
         if (servers.length === 0) {
-          ctx.ui.toast('请先配置至少一台服务器节点', 'warning');
+          if (!silent) ctx.ui.toast('请先配置至少一台服务器节点', 'warning');
           return;
         }
         var targets;
@@ -2017,7 +2047,7 @@
           if (targets.length === 0) targets = servers.slice();
         }
         if (targets.length === 0) {
-          ctx.ui.toast('未找到可同步的服务器节点', 'warning');
+          if (!silent) ctx.ui.toast('未找到可同步的服务器节点', 'warning');
           return;
         }
 
@@ -2031,27 +2061,45 @@
             var srv = targets[i];
             try {
               var res = await ctx.adapter.listCronJobs(srv);
+              if (isUnmounted) return;
               var jobs = (res && Array.isArray(res.jobs)) ? res.jobs : [];
+              var remoteIds = {};
               jobs.forEach(function (j) {
+                if (j && j.id) remoteIds[j.id] = true;
                 if (typeof ctx.store.addCronJob === 'function') {
                   ctx.store.addCronJob(Object.assign({}, j, { serverId: srv.id }));
                 }
                 syncedCount++;
               });
+              if (typeof ctx.store.deleteCronJob === 'function') {
+                var localForSrv = (getState().cronJobs || []).filter(function (lj) {
+                  return lj && lj.serverId === srv.id;
+                });
+                localForSrv.forEach(function (lj) {
+                  if (!remoteIds[lj.id]) {
+                    ctx.store.deleteCronJob(lj.id);
+                    delete uiState.expandedCronOutputs[lj.id];
+                  }
+                });
+              }
               okNodes++;
             } catch (err) {
-              ctx.ui.toast('从 ' + srv.name + ' 同步定时任务失败：' + (err && err.message ? err.message : ''), 'warning');
+              if (!silent && !isUnmounted) {
+                ctx.ui.toast('从 ' + srv.name + ' 同步定时任务失败：' + (err && err.message ? err.message : ''), 'warning');
+              }
             }
           }
-          if (okNodes > 0) {
+          if (okNodes > 0 && !silent && !isUnmounted) {
             ctx.ui.toast('已从 ' + okNodes + ' 台节点同步 ' + syncedCount + ' 个定时任务', 'success');
           }
         } finally {
           uiState.syncingCron = false;
-          var next = getState();
-          renderCronListSlot(next);
-          renderMetricsSlot(next);
-          renderTabsSlot(next);
+          if (!isUnmounted) {
+            var next = getState();
+            renderCronListSlot(next);
+            renderMetricsSlot(next);
+            renderTabsSlot(next);
+          }
         }
       }
 
@@ -2063,11 +2111,13 @@
         var updated = Object.assign({}, job, { enabled: Boolean(nextEnabled) });
         try {
           await ctx.adapter.saveCronJob(srv, updated);
+          if (isUnmounted) return;
           ctx.ui.toast((nextEnabled ? '已启用定时任务：' : '已暂停定时任务：') + job.name, 'info', 2200);
           var next = getState();
           renderCronListSlot(next);
           renderMetricsSlot(next);
         } catch (err) {
+          if (isUnmounted) return;
           if (checkboxEl) checkboxEl.checked = !nextEnabled;
           ctx.ui.toast('切换状态失败：' + (err && err.message ? err.message : String(err)), 'error');
         }
@@ -2085,18 +2135,24 @@
         try {
           var res = await ctx.adapter.runCronJobNow(srv, job.id);
           uiState.expandedCronOutputs[job.id] = true;
-          if (res && res.ok !== false) {
-            ctx.ui.toast('定时任务「' + job.name + '」执行完成 (' + (res.latencyMs || 0) + 'ms)', 'success');
-          } else {
-            ctx.ui.toast('定时任务执行失败：' + ((res && res.error) || '请查看输出'), 'error');
+          if (!isUnmounted) {
+            if (res && res.ok !== false) {
+              ctx.ui.toast('定时任务「' + job.name + '」执行完成 (' + (res.latencyMs || 0) + 'ms)', 'success');
+            } else {
+              ctx.ui.toast('定时任务执行失败：' + ((res && res.error) || '请查看输出'), 'error');
+            }
           }
         } catch (err) {
-          ctx.ui.toast('立即执行失败：' + (err && err.message ? err.message : String(err)), 'error');
+          if (!isUnmounted) {
+            ctx.ui.toast('立即执行失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
         } finally {
           delete uiState.runningCronIds[jobId];
-          var next = getState();
-          renderCronListSlot(next);
-          renderMetricsSlot(next);
+          if (!isUnmounted) {
+            var next = getState();
+            renderCronListSlot(next);
+            renderMetricsSlot(next);
+          }
         }
       }
 
@@ -2110,19 +2166,22 @@
           confirmText: '确认删除',
           danger: true
         });
-        if (!confirmed) return;
+        if (!confirmed || isUnmounted) return;
 
         var srv = findServer(state, job.serverId);
         try {
           await ctx.adapter.deleteCronJob(srv, job.id);
           delete uiState.expandedCronOutputs[job.id];
+          if (isUnmounted) return;
           ctx.ui.toast('已删除定时任务「' + job.name + '」', 'info');
           var next = getState();
           renderCronListSlot(next);
           renderMetricsSlot(next);
           renderTabsSlot(next);
         } catch (err) {
-          ctx.ui.toast('删除失败：' + (err && err.message ? err.message : String(err)), 'error');
+          if (!isUnmounted) {
+            ctx.ui.toast('删除失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
         }
       }
 
@@ -2144,8 +2203,6 @@
           var srvMcps = mcps.filter(function (m) { return m.serverId === srvId; });
           var pickedMcp = srvMcps.find(function (m) { return Array.isArray(m.tools) && m.tools.length > 0; }) ||
             srvMcps[0] ||
-            mcps.find(function (m) { return Array.isArray(m.tools) && m.tools.length > 0; }) ||
-            mcps[0] ||
             null;
           var pickedTool = pickedMcp && Array.isArray(pickedMcp.tools) && pickedMcp.tools.length > 0
             ? pickedMcp.tools[0]
@@ -2192,13 +2249,13 @@
           width: 680,
           render: function (bodyEl, close) {
             function findMcpForStep(step) {
+              var serverMcps = mcps.filter(function (m) { return m.serverId === draft.serverId; });
               if (step.mcpId) {
-                var byId = mcps.find(function (m) { return m.id === step.mcpId; });
+                var byId = serverMcps.find(function (m) { return m.id === step.mcpId; });
                 if (byId) return byId;
               }
               if (step.mcpSlug) {
-                var bySlug = mcps.find(function (m) { return m.serverId === draft.serverId && m.slug === step.mcpSlug; }) ||
-                  mcps.find(function (m) { return m.slug === step.mcpSlug; });
+                var bySlug = serverMcps.find(function (m) { return m.slug === step.mcpSlug || m.name === step.mcpSlug; });
                 if (bySlug) return bySlug;
               }
               return null;
@@ -2211,7 +2268,6 @@
               if (!listHost) return;
 
               var serverMcps = mcps.filter(function (m) { return m.serverId === draft.serverId; });
-              var otherMcps = mcps.filter(function (m) { return m.serverId !== draft.serverId; });
 
               listHost.innerHTML = draft.steps.map(function (step, idx) {
                 var matchedMcp = findMcpForStep(step);
@@ -2222,20 +2278,15 @@
 
                 var mcpOptionsHtml = '';
                 if (serverMcps.length > 0) {
-                  mcpOptionsHtml += '<optgroup label="当前目标节点 MCP">' + serverMcps.map(function (m) {
+                  if (!matchedMcp) {
+                    mcpOptionsHtml += '<option value="" selected disabled>' +
+                      esc(step.mcpSlug ? (step.mcpSlug + ' (未在当前节点找到，请重选)') : '— 请选择当前节点 MCP —') +
+                      '</option>';
+                  }
+                  mcpOptionsHtml += serverMcps.map(function (m) {
                     var sel = matchedMcp && matchedMcp.id === m.id;
                     return '<option value="' + esc(m.id) + '"' + (sel ? ' selected' : '') + '>' + esc(m.name + ' (' + (m.tools ? m.tools.length : 0) + ' tools)') + '</option>';
-                  }).join('') + '</optgroup>';
-                }
-                if (otherMcps.length > 0) {
-                  mcpOptionsHtml += '<optgroup label="其他节点 MCP">' + otherMcps.map(function (m) {
-                    var sel = matchedMcp && matchedMcp.id === m.id;
-                    var s = findServer(state, m.serverId);
-                    return '<option value="' + esc(m.id) + '"' + (sel ? ' selected' : '') + '>' + esc(m.name + ' @' + (s ? s.name : 'other')) + '</option>';
-                  }).join('') + '</optgroup>';
-                }
-                if (!mcpOptionsHtml) {
-                  mcpOptionsHtml = '<option value="">（暂无已部署 MCP，可手动输入）</option>';
+                  }).join('');
                 }
 
                 var toolControlHtml;
@@ -2280,9 +2331,9 @@
                     '<div class="pg-modal-row-2">' +
                       '<div class="pg-modal-field">' +
                         '<label>目标 MCP 服务</label>' +
-                        (mcps.length > 0
+                        (serverMcps.length > 0
                           ? '<select class="wb-select" data-step-mcp-sel="' + idx + '">' + mcpOptionsHtml + '</select>'
-                          : '<input type="text" class="wb-input wb-mono" data-step-mcp-slug="' + idx + '" value="' + esc(step.mcpSlug) + '" placeholder="如 postgres" />') +
+                          : '<input type="text" class="wb-input wb-mono" data-step-mcp-slug="' + idx + '" value="' + esc(step.mcpSlug) + '" placeholder="当前节点暂无已部署 MCP，可手动输入 slug" />') +
                       '</div>' +
                       '<div class="pg-modal-field">' +
                         '<label>调用工具 Tool</label>' +
@@ -2306,7 +2357,7 @@
               listHost.querySelectorAll('[data-step-mcp-sel]').forEach(function (selEl) {
                 selEl.addEventListener('change', function () {
                   var i = Number(selEl.getAttribute('data-step-mcp-sel'));
-                  var m = mcps.find(function (x) { return x.id === selEl.value; });
+                  var m = serverMcps.find(function (x) { return x.id === selEl.value; });
                   if (m) {
                     draft.steps[i].mcpId = m.id;
                     draft.steps[i].mcpSlug = m.slug || m.name;
@@ -2479,6 +2530,26 @@
             if (srvInp) {
               srvInp.addEventListener('change', function () {
                 draft.serverId = srvInp.value;
+                var srvMcps = mcps.filter(function (m) { return m.serverId === draft.serverId; });
+                var hadMismatch = false;
+                draft.steps = draft.steps.map(function (st) {
+                  if (st.mcpId && srvMcps.some(function (m) { return m.id === st.mcpId; })) {
+                    return st;
+                  }
+                  if (!st.mcpId && st.mcpSlug) {
+                    var bySlug = srvMcps.find(function (m) { return m.slug === st.mcpSlug || m.name === st.mcpSlug; });
+                    if (bySlug) {
+                      st.mcpId = bySlug.id;
+                      st.mcpSlug = bySlug.slug || bySlug.name;
+                      return st;
+                    }
+                  }
+                  hadMismatch = true;
+                  return createDefaultStepForServer(draft.serverId);
+                });
+                if (hadMismatch) {
+                  ctx.ui.toast('已切换目标服务器，步骤已重置为当前节点下的 MCP 服务', 'info', 2400);
+                }
                 renderStepCards();
               });
             }
@@ -2594,6 +2665,11 @@
                     return;
                   }
                 } else {
+                  var invEl = bodyEl.querySelector('#pg-cron-interval-inp');
+                  if (invEl && invEl.validity && invEl.validity.badInput) {
+                    ctx.ui.toast('固定间隔必须为有效数字', 'warning');
+                    return;
+                  }
                   var mins = Number(draft.intervalMinutes);
                   if (!isFinite(mins) || mins < 1) {
                     ctx.ui.toast('固定间隔必须为大于等于 1 的分钟数', 'warning');
@@ -2605,10 +2681,15 @@
                 for (var sIdx = 0; sIdx < draft.steps.length; sIdx++) {
                   var st = draft.steps[sIdx];
                   var m = findMcpForStep(st);
-                  var slug = (m && (m.slug || m.name)) || String(st.mcpSlug || '').trim();
+                  var isForeignMcp = Boolean(st.mcpId && !m && mcps.some(function (x) { return x.id === st.mcpId && x.serverId !== draft.serverId; }));
+                  if (isForeignMcp) {
+                    ctx.ui.toast('步骤 #' + (sIdx + 1) + ' 引用了其他节点的 MCP，请重新选择当前节点下的服务', 'warning');
+                    return;
+                  }
+                  var slug = (m && (m.slug || m.name)) || (!isForeignMcp ? String(st.mcpSlug || '').trim() : '');
                   var tName = String(st.toolName || '').trim();
                   if (!slug || !tName) {
-                    ctx.ui.toast('步骤 #' + (sIdx + 1) + ' 需指定目标 MCP 和工具名称', 'warning');
+                    ctx.ui.toast('步骤 #' + (sIdx + 1) + ' 需指定当前节点的目标 MCP 和工具名称', 'warning');
                     return;
                   }
                   var chk = tryParseJson(String(st.argumentsText || '').trim() || '{}');
@@ -2617,7 +2698,7 @@
                     return;
                   }
                   compiledSteps.push({
-                    mcpId: (m && m.id) || st.mcpId || '',
+                    mcpId: (m && m.id) || '',
                     mcpSlug: slug,
                     toolName: tName,
                     arguments: chk.value
@@ -2682,8 +2763,16 @@
         syncTopbarRunButton();
       }
 
+      function resolveHistoryResponseStatus(item) {
+        if (!item) return 'error';
+        if (item.ok) return 'ok';
+        if (item.result && item.result.isError === true) return 'tool_error';
+        return 'error';
+      }
+
       function switchTab(tab) {
         var next = tab === 'cron' ? 'cron' : 'playground';
+        var prev = uiState.activeTab;
         uiState.activeTab = next;
         lastTabMemory = next;
         var state = getState();
@@ -2693,6 +2782,9 @@
           ensureCronScaffold(state);
           syncCronServerFilterOptions(state);
           renderCronListSlot(state);
+          if (prev !== 'cron' && state.settings && state.settings.connectionMode === 'live') {
+            syncCronJobsFromRemote({ silent: true });
+          }
         } else {
           ensurePlaygroundScaffold(state);
           ensureValidSelection(state);
@@ -2726,7 +2818,7 @@
         loadToolIntoRunner(mcp, tool, item.arguments || {});
 
         uiState.lastResponse = {
-          status: item.ok ? 'ok' : 'error',
+          status: resolveHistoryResponseStatus(item),
           latencyMs: item.latencyMs,
           ts: item.ts,
           toolName: item.toolName,
@@ -2869,7 +2961,7 @@
           var hItem = (getState().playgroundHistory || []).find(function (x) { return x.id === hId; });
           if (hItem) {
             uiState.lastResponse = {
-              status: hItem.ok ? 'ok' : 'error',
+              status: resolveHistoryResponseStatus(hItem),
               latencyMs: hItem.latencyMs,
               ts: hItem.ts,
               toolName: hItem.toolName,
@@ -3036,6 +3128,7 @@
       container.addEventListener('change', onContainerChange);
 
       function handleExternalStateChange(nextState) {
+        if (isUnmounted) return;
         // Always keep metrics, tabs, and non-input slots fresh without stealing focus
         renderMetricsSlot(nextState);
         renderTabsSlot(nextState);
@@ -3079,13 +3172,14 @@
         }
       }
 
-      activeApi = {
+      var pageApi = {
         getActiveTab: function () { return uiState.activeTab; },
         switchTab: switchTab,
         runCurrentTool: runCurrentTool,
         openCronModal: openCronModal,
         onStateChange: handleExternalStateChange
       };
+      activeApi = pageApi;
 
       var initState = getState();
       renderMetricsSlot(initState);
@@ -3109,10 +3203,17 @@
       renderHistorySlot(initState);
       renderCronListSlot(initState);
 
+      if (initState.settings && initState.settings.connectionMode === 'live') {
+        syncCronJobsFromRemote({ silent: true });
+      }
+
       return function cleanup() {
+        isUnmounted = true;
         container.removeEventListener('click', onContainerClick);
         container.removeEventListener('change', onContainerChange);
-        activeApi = null;
+        if (activeApi === pageApi) {
+          activeApi = null;
+        }
       };
     },
 

@@ -1712,23 +1712,28 @@ function detectArchiveExt(archiveName) {
 async function unwrapSingleTopLevelFolder(destDir) {
   const entries = await fsp.readdir(destDir, { withFileTypes: true });
   const meaningful = entries.filter(
-    (e) => e.name !== '.DS_Store' && e.name !== '__MACOSX' && !e.name.startsWith('.upload-')
+    (e) => e.name !== '.DS_Store' && e.name !== '__MACOSX' && !e.name.startsWith('.upload-') && !e.name.startsWith('.unwrap-')
   );
   if (meaningful.length !== 1 || !meaningful[0].isDirectory()) {
     return null;
   }
   const wrapperName = meaningful[0].name;
   const wrapperPath = path.join(destDir, wrapperName);
-  const children = await fsp.readdir(wrapperPath);
+  // Rename wrapper folder to a unique temp directory FIRST so a same-named child
+  // (e.g. Python package layout `eda_rag/eda_rag/`) never collides with wrapperPath!
+  const tempWrapperPath = path.join(destDir, `.unwrap-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.rename(wrapperPath, tempWrapperPath);
+
+  const children = await fsp.readdir(tempWrapperPath);
   for (const childName of children) {
-    const src = path.join(wrapperPath, childName);
+    const src = path.join(tempWrapperPath, childName);
     const dst = path.join(destDir, childName);
     if (fs.existsSync(dst)) {
       await fsp.rm(dst, { recursive: true, force: true });
     }
     await fsp.rename(src, dst);
   }
-  await fsp.rm(wrapperPath, { recursive: true, force: true }).catch(() => {});
+  await fsp.rm(tempWrapperPath, { recursive: true, force: true }).catch(() => {});
   return wrapperName;
 }
 

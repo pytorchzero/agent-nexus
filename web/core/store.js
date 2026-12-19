@@ -271,17 +271,72 @@
     return sha256HexSync(buf).slice(0, 12);
   }
 
+  var SKILL_IGNORE_SEGMENTS = {
+    '.git': 1,
+    'node_modules': 1,
+    '.venv': 1,
+    'venv': 1,
+    '__pycache__': 1,
+    '.DS_Store': 1,
+    'Thumbs.db': 1,
+    'dist': 1,
+    'build': 1,
+    '.next': 1,
+    '.cache': 1,
+    '.pytest_cache': 1,
+    '.mypy_cache': 1,
+    'target': 1,
+    '.turbo': 1,
+    'coverage': 1
+  };
+  var MAX_SKILL_FILE_CHARS = 512 * 1024;
+  var SKILL_BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|mp4|webm|mov|mp3|wav|ogg|pdf|zip|tar|gz|tgz|7z|rar|exe|dll|so|dylib|node|wasm|pyc|pyo|whl|jar|bin|pack|idx|sqlite3?|db|woff2?|ttf|eot)$/i;
+
+  function sanitizeSkillFiles(rawFiles) {
+    if (!Array.isArray(rawFiles)) return [];
+    var cleaned = [];
+    for (var i = 0; i < rawFiles.length; i++) {
+      var f = rawFiles[i];
+      if (!f) continue;
+      var normPath = String(f.path || 'SKILL.md').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!normPath) continue;
+      var segs = normPath.split('/');
+      var skip = false;
+      for (var s = 0; s < segs.length; s++) {
+        if (SKILL_IGNORE_SEGMENTS[segs[s]]) {
+          skip = true;
+          break;
+        }
+      }
+      if (skip) continue;
+      if (SKILL_BINARY_EXT_RE.test(segs[segs.length - 1] || '')) continue;
+      var content = String(f.content || '');
+      if (content.length > MAX_SKILL_FILE_CHARS) continue;
+      if (content.indexOf('\0') >= 0) continue;
+      cleaned.push({
+        path: normPath,
+        content: content,
+        encoding: f.encoding === 'base64' ? 'base64' : 'utf8'
+      });
+    }
+    return cleaned;
+  }
+
+  function stripTransientMcpPayloads(mcp) {
+    if (!mcp || typeof mcp !== 'object') return mcp;
+    var copy = deepClone(mcp);
+    delete copy.files;
+    delete copy.archiveBase64;
+    delete copy.archiveBuffer;
+    return copy;
+  }
+
   function createSkillObject(partial) {
     var p = partial || {};
     var slug = sanitizeSlug(p.slug || p.name || 'my-skill');
-    var files = Array.isArray(p.files) && p.files.length > 0
-      ? p.files.map(function (f) {
-          return {
-            path: String(f.path || 'SKILL.md').replace(/\\/g, '/').replace(/^\/+/, ''),
-            content: String(f.content || ''),
-            encoding: f.encoding === 'base64' ? 'base64' : 'utf8'
-          };
-        })
+    var cleanedFiles = sanitizeSkillFiles(p.files);
+    var files = cleanedFiles.length > 0
+      ? cleanedFiles
       : [{
           path: 'SKILL.md',
           encoding: 'utf8',
@@ -413,12 +468,24 @@
   }
 
   function saveState(nextState) {
+    if (!global.localStorage) return;
     try {
-      if (global.localStorage) {
-        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-      }
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch (err) {
-      // Ignore storage quota or private-mode errors gracefully
+      // If state exceeds browser's ~5MB localStorage quota (e.g. large Skill library),
+      // cache a lightweight metadata snapshot locally while full state persists on server.
+      try {
+        var slim = Object.assign({}, nextState, {
+          mcps: (nextState.mcps || []).map(stripTransientMcpPayloads),
+          skills: (nextState.skills || []).map(function (sk) {
+            var mdOnly = (sk.files || []).filter(function (f) {
+              return String(f.path || '').toLowerCase() === 'skill.md';
+            });
+            return Object.assign({}, sk, { files: mdOnly });
+          })
+        });
+        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+      } catch (_) {}
     }
   }
 
@@ -466,12 +533,33 @@
   }
 
   function extractPersistableState() {
+    var cleanMcps = (state.mcps || []).map(stripTransientMcpPayloads);
+    var cleanSkills = (state.skills || []).map(function (sk) {
+      if (!sk || typeof sk !== 'object') return sk;
+      var cleanedFiles = sanitizeSkillFiles(sk.files);
+      if (cleanedFiles.length === (Array.isArray(sk.files) ? sk.files.length : 0)) {
+        return deepClone(sk);
+      }
+      var filesToKeep = cleanedFiles.length > 0 ? cleanedFiles : [{
+        path: 'SKILL.md',
+        encoding: 'utf8',
+        content: '---\nname: ' + (sk.slug || 'skill') + '\nversion: ' + (sk.version || '1.0.0') + '\n---\n'
+      }];
+      var totalBytes = 0;
+      for (var i = 0; i < filesToKeep.length; i++) totalBytes += String(filesToKeep[i].content || '').length;
+      return Object.assign({}, deepClone(sk), {
+        files: filesToKeep,
+        hash: computeSkillHash(filesToKeep),
+        totalBytes: totalBytes
+      });
+    });
+
     return {
       version: 2,
       activeServerId: state.activeServerId,
       servers: deepClone(state.servers || []),
-      mcps: deepClone(state.mcps || []),
-      skills: deepClone(state.skills || []),
+      mcps: cleanMcps,
+      skills: cleanSkills,
       agentRules: deepClone(state.agentRules || []),
       agentProfiles: deepClone(state.agentProfiles || []),
       vaultSecrets: deepClone(state.vaultSecrets || []),
@@ -904,6 +992,9 @@
       if (patch && Array.isArray(patch.prompts) && patch.promptsCount === undefined) {
         updated.promptsCount = patch.prompts.length;
       }
+      delete updated.files;
+      delete updated.archiveBase64;
+      delete updated.archiveBuffer;
       state.mcps[idx] = updated;
       notify();
       return updated;

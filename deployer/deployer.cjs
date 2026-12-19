@@ -1346,7 +1346,7 @@ function buildNginxVhostConfig({ domain, webPort, sslCertPath, sslKeyPath }) {
   const mapVar = `$mcpr_upgrade_${safeDomain.replace(/[.-]/g, '_')}`;
 
   const proxyLocationBlock = [
-    '    client_max_body_size 60m;',
+    '    client_max_body_size 120m;',
     '',
     '    location / {',
     `        proxy_pass http://127.0.0.1:${webPort};`,
@@ -1954,7 +1954,7 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
         `# BEGIN MCP-RELAY ${domain}`,
         `${domain} {`,
         '    request_body {',
-        '        max_size 60MB',
+        '        max_size 120MB',
         '    }',
         `    reverse_proxy 127.0.0.1:${webPort} {`,
         '        flush_interval -1',

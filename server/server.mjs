@@ -19,9 +19,10 @@ const AGENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WEB_DIR = path.resolve(AGENT_DIR, '../web');
 const DEFAULT_UPDATE_SOURCE_BASE =
   process.env.MCP_RELAY_UPDATE_SOURCE ||
-  'https://raw.githubusercontent.com/pytorchzero/mcp-relay-workbench/main/agent';
-const MAX_DEPLOY_BODY_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_JSON_BODY_BYTES = 5 * 1024 * 1024;    // 5 MB
+  'https://raw.githubusercontent.com/pytorchzero/mcp-relay-suite/main/server';
+const MAX_DEPLOY_BODY_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_STATE_BODY_BYTES = 100 * 1024 * 1024;  // 100 MB
+const MAX_JSON_BODY_BYTES = 20 * 1024 * 1024;    // 20 MB
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-_]{0,62}$/;
 const RUNTIME_CACHE_TTL_MS = 60_000;
 const AGENT_START_MS = Date.now();
@@ -931,7 +932,7 @@ async function handleGatewayInfo(req, res, corsHeaders) {
 }
 
 async function handlePutWorkbenchState(req, res, corsHeaders) {
-  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
   if (!body || typeof body !== 'object' || !body.state || typeof body.state !== 'object') {
     throw new HttpError(400, 'Request body must include a valid "state" object');
   }

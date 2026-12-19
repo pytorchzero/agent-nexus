@@ -284,9 +284,26 @@ function main() {
       fs.chmodSync(outExePath, 0o666);
       fs.unlinkSync(outExePath);
     } catch (err) {
-      throw new Error(
-        `Cannot overwrite ${outExePath} (ensure no running instance is locking the binary): ${err.message}`
-      );
+      // On Windows NTFS, a currently running .exe cannot be unlinked, but CAN be renamed aside safely
+      let renamedAside = false;
+      if (process.platform === 'win32') {
+        try {
+          for (const f of fs.readdirSync(distDir)) {
+            if (f.startsWith('mcp-relay-deployer.old-')) {
+              try { fs.unlinkSync(path.join(distDir, f)); } catch {}
+            }
+          }
+          const asidePath = path.join(distDir, `mcp-relay-deployer.old-${Date.now()}.exe`);
+          fs.renameSync(outExePath, asidePath);
+          renamedAside = true;
+          console.log(`      Active binary moved aside to dist/${path.basename(asidePath)} without interrupting running UI`);
+        } catch {}
+      }
+      if (!renamedAside) {
+        throw new Error(
+          `Cannot overwrite ${outExePath} (ensure no running instance is locking the binary): ${err.message}`
+        );
+      }
     }
   }
   fs.copyFileSync(process.execPath, outExePath);

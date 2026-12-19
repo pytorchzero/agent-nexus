@@ -18,7 +18,40 @@
   }
 
   var STYLE_ID = 'page-skills-styles';
-  var IGNORE_SEGMENTS = { '.git': 1, 'node_modules': 1, '.venv': 1, '__pycache__': 1, '.DS_Store': 1 };
+  var IGNORE_SEGMENTS = {
+    '.git': 1,
+    'node_modules': 1,
+    '.venv': 1,
+    'venv': 1,
+    '__pycache__': 1,
+    '.DS_Store': 1,
+    'Thumbs.db': 1,
+    'dist': 1,
+    'build': 1,
+    '.next': 1,
+    '.cache': 1,
+    '.pytest_cache': 1,
+    '.mypy_cache': 1,
+    'target': 1,
+    '.turbo': 1,
+    'coverage': 1
+  };
+  var MAX_SKILL_FILE_BYTES = 512 * 1024; // 512 KB per text/script file
+  var BINARY_SKILL_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|mp4|webm|mov|mp3|wav|ogg|pdf|zip|tar|gz|tgz|7z|rar|exe|dll|so|dylib|node|wasm|pyc|pyo|whl|jar|bin|pack|idx|sqlite3?|db|woff2?|ttf|eot)$/i;
+
+  function shouldSkipSkillPath(relPath) {
+    var norm = String(relPath || '').replace(/\\/g, '/');
+    if (!norm) return true;
+    var segs = norm.split('/');
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (!seg) continue;
+      if (IGNORE_SEGMENTS[seg]) return true;
+    }
+    var fileName = segs[segs.length - 1] || '';
+    if (BINARY_SKILL_EXT_RE.test(fileName)) return true;
+    return false;
+  }
 
   var PRESET_AGENT_DIRS = [
     { path: '~/.claude/skills', label: 'Claude Code' },
@@ -354,9 +387,11 @@
       if (entry.kind === 'directory') {
         await readFsDirRecursive(entry, rel, outFiles);
       } else if (entry.kind === 'file') {
+        if (shouldSkipSkillPath(rel)) continue;
         var file = await entry.getFile();
-        if (file.size > 2 * 1024 * 1024) continue;
+        if (file.size > MAX_SKILL_FILE_BYTES) continue;
         var text = await file.text();
+        if (text.indexOf('\0') >= 0) continue;
         outFiles.push({ path: rel, content: text, encoding: 'utf8' });
       }
     }
@@ -452,16 +487,38 @@
     var items = dataTransfer && dataTransfer.items;
     var results = [];
 
+    function readAllDirectoryEntries(dirReader) {
+      return new Promise(function (resolve) {
+        var all = [];
+        function readNextBatch() {
+          dirReader.readEntries(function (batch) {
+            if (!batch || batch.length === 0) {
+              resolve(all);
+              return;
+            }
+            for (var i = 0; i < batch.length; i++) all.push(batch[i]);
+            readNextBatch();
+          }, function () {
+            resolve(all);
+          });
+        }
+        readNextBatch();
+      });
+    }
+
     function traverseEntry(entry, prefix) {
       return new Promise(function (resolve) {
         if (!entry) return resolve();
         if (IGNORE_SEGMENTS[entry.name]) return resolve();
         var rel = prefix ? (prefix + '/' + entry.name) : entry.name;
         if (entry.isFile) {
+          if (shouldSkipSkillPath(rel)) return resolve();
           entry.file(function (file) {
-            if (file.size <= 2 * 1024 * 1024) {
+            if (file.size <= MAX_SKILL_FILE_BYTES) {
               readFileAsText(file).then(function (txt) {
-                results.push({ relPath: rel, content: txt });
+                if (txt.indexOf('\0') < 0) {
+                  results.push({ relPath: rel, content: txt });
+                }
                 resolve();
               }).catch(function () { resolve(); });
             } else {
@@ -470,9 +527,9 @@
           }, function () { resolve(); });
         } else if (entry.isDirectory) {
           var reader = entry.createReader();
-          reader.readEntries(function (entries) {
-            Promise.all(entries.map(function (ch) { return traverseEntry(ch, rel); })).then(function () { resolve(); });
-          }, function () { resolve(); });
+          readAllDirectoryEntries(reader).then(function (entries) {
+            return Promise.all(entries.map(function (ch) { return traverseEntry(ch, rel); }));
+          }).then(function () { resolve(); });
         } else {
           resolve();
         }
@@ -493,8 +550,13 @@
     for (var j = 0; j < fileList.length; j++) {
       var f = fileList[j];
       var rel = f.webkitRelativePath || f.name;
-      var txt = await readFileAsText(f);
-      results.push({ relPath: rel, content: txt });
+      if (shouldSkipSkillPath(rel)) continue;
+      if (f.size > MAX_SKILL_FILE_BYTES) continue;
+      try {
+        var txt = await readFileAsText(f);
+        if (txt.indexOf('\0') >= 0) continue;
+        results.push({ relPath: rel, content: txt });
+      } catch (_) {}
     }
     return results;
   }

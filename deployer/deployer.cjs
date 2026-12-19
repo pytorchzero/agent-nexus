@@ -2124,14 +2124,225 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
  * 8. Local HTTP Server (`127.0.0.1` Only)
  * ========================================================================== */
 
+const LOCAL_BRIDGE_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-MCP-Relay-Token',
+  'Access-Control-Allow-Private-Network': 'true',
+};
+
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...LOCAL_BRIDGE_CORS_HEADERS,
   });
   res.end(body);
+}
+
+const scpUploadJobs = new Map();
+
+async function pickLocalArchiveViaDialog() {
+  if (!IS_WINDOWS) {
+    throw new HttpError(400, '仅 Windows 本机引导器支持原生文件对话框，请直接填写本地文件完整路径');
+  }
+  const psScript = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
+    'Add-Type -AssemblyName System.Windows.Forms;',
+    '$f = New-Object System.Windows.Forms.Form;',
+    '$f.TopMost = $true;',
+    '$f.ShowInTaskbar = $false;',
+    '$f.WindowState = "Minimized";',
+    '$dlg = New-Object System.Windows.Forms.OpenFileDialog;',
+    '$dlg.Title = "选择要通过本机 SSH 通道直传至服务器的 MCP 离线包 (.tar.gz / .tgz / .zip)";',
+    '$dlg.Filter = "MCP Packages (*.tar.gz;*.tgz;*.zip;*.tar)|*.tar.gz;*.tgz;*.zip;*.tar|All Files (*.*)|*.*";',
+    '$res = $dlg.ShowDialog($f);',
+    '$f.Dispose();',
+    'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }',
+  ].join(' ');
+
+  const picked = await runExecFile('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
+    timeout: 300_000,
+  });
+  const filePath = String(picked.stdout || '').trim();
+  if (!filePath) {
+    return { ok: true, canceled: true };
+  }
+  const st = await fsp.stat(filePath);
+  if (!st.isFile()) {
+    throw new HttpError(400, `所选路径不是普通文件: ${filePath}`);
+  }
+  return {
+    ok: true,
+    canceled: false,
+    filePath,
+    fileName: path.basename(filePath),
+    sizeBytes: st.size,
+  };
+}
+
+async function resolveSshTargetForUpload(body) {
+  const saved = await readSavedTargetsRaw();
+  const reqId = String(body.targetId || body.id || '').trim();
+  const reqHost = String(body.host || '').trim().toLowerCase();
+
+  let matched = null;
+  if (reqId) {
+    matched = saved.find((t) => t.id === reqId) || null;
+  }
+  if (!matched && reqHost) {
+    matched =
+      saved.find(
+        (t) =>
+          String(t.host || '').trim().toLowerCase() === reqHost ||
+          String(t.domain || '').trim().toLowerCase() === reqHost ||
+          String(t.name || '').trim().toLowerCase() === reqHost
+      ) || null;
+  }
+
+  // Also check ~/.ssh/config if not found in saved targets
+  if (!matched && reqHost) {
+    const imported = importLocalSshConfig();
+    const sshEntry = (imported.hosts || []).find(
+      (h) =>
+        String(h.host || '').trim().toLowerCase() === reqHost ||
+        String(h.alias || '').trim().toLowerCase() === reqHost
+    );
+    if (sshEntry) {
+      matched = {
+        name: sshEntry.alias || sshEntry.host,
+        host: sshEntry.host,
+        sshPort: sshEntry.sshPort || 22,
+        sshUser: sshEntry.sshUser || 'root',
+        authType: 'agent',
+        identityFilePath: sshEntry.identityFile || '',
+        deployRoot: body.deployRoot || '/opt/mcp-relay',
+      };
+    }
+  }
+
+  if (!matched && !reqHost && saved.length > 0) {
+    matched = saved[0];
+  }
+
+  if (matched) {
+    return {
+      ...matched,
+      deployRoot: String(body.deployRoot || matched.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
+    };
+  }
+
+  if (reqHost) {
+    return {
+      name: body.name || reqHost,
+      host: body.host,
+      sshPort: Number(body.sshPort) || 22,
+      sshUser: String(body.sshUser || 'root').trim() || 'root',
+      authType: body.authType || 'agent',
+      identityFilePath: body.identityFilePath || '',
+      sshPassword: body.sshPassword || '',
+      sshPassphrase: body.sshPassphrase || '',
+      deployRoot: String(body.deployRoot || '/opt/mcp-relay').trim() || '/opt/mcp-relay',
+    };
+  }
+
+  throw new HttpError(400, '未找到匹配的 SSH 服务器档案，请先在 Deployer 中保存或导入目标服务器');
+}
+
+async function runScpPackageUploadJob(job, sshTarget, localFilePath) {
+  const startMs = Date.now();
+  let pollTimer = null;
+  let scpCtx = null;
+  try {
+    const st = await fsp.stat(localFilePath);
+    const rawBase = path.basename(localFilePath);
+    const safeFileName = rawBase.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'package.tar.gz';
+    const deployRoot = String(sshTarget.deployRoot || '/opt/mcp-relay').replace(/\/+$/, '') || '/opt/mcp-relay';
+    const remoteUploadsDir = `${deployRoot}/uploads`;
+    const remotePartPath = `${remoteUploadsDir}/.scp-${job.jobId}-${safeFileName}`;
+    const remoteFinalPath = `${remoteUploadsDir}/${safeFileName}`;
+
+    job.fileName = safeFileName;
+    job.totalBytes = st.size;
+    job.remoteArchivePath = remoteFinalPath;
+    job.targetHost = sshTarget.host;
+    job.stage = '正在建立 SSH 通道并初始化远端上传目录...';
+
+    const prepRes = await execRemoteSsh(
+      sshTarget,
+      `mkdir -p ${sshShellQuote(remoteUploadsDir)} && chmod 700 ${sshShellQuote(remoteUploadsDir)} 2>/dev/null || true && echo "READY=1"`,
+      25_000
+    );
+    if (!prepRes.ok || !prepRes.stdout.includes('READY=1')) {
+      throw new Error(`远端目录创建失败: ${formatFriendlySshError(prepRes.stderr || prepRes.stdout, sshTarget.authType)}`);
+    }
+
+    job.stage = `正在通过原生 OpenSSH SCP 加密通道直传 ${safeFileName}...`;
+    scpCtx = await prepareSshInvocation(sshTarget, true);
+
+    let polling = false;
+    pollTimer = setInterval(async () => {
+      if (polling || job.status !== 'running') return;
+      polling = true;
+      try {
+        const statRes = await execRemoteSsh(
+          sshTarget,
+          `stat -c %s ${sshShellQuote(remotePartPath)} 2>/dev/null || wc -c < ${sshShellQuote(remotePartPath)} 2>/dev/null || echo 0`,
+          8_000
+        );
+        const bytes = Number(String(statRes.stdout || '').trim().split(/\s+/).pop()) || 0;
+        if (bytes > job.sentBytes) {
+          job.sentBytes = Math.min(job.totalBytes, bytes);
+          job.percent = job.totalBytes > 0 ? Math.min(99, Math.round((job.sentBytes / job.totalBytes) * 100)) : 50;
+          const elapsedSec = Math.max(0.5, (Date.now() - startMs) / 1000);
+          job.speedMbps = Number((job.sentBytes / (1024 * 1024) / elapsedSec).toFixed(2));
+        }
+      } catch {}
+      polling = false;
+    }, 1500);
+
+    const scpRes = await runExecFile('scp', [...scpCtx.args, localFilePath, `${scpCtx.target}:${remotePartPath}`], {
+      env: scpCtx.env,
+      timeout: 30 * 60_000, // 30 min for multi-GB bundles
+    });
+
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    if (!scpRes.ok) {
+      await execRemoteSsh(sshTarget, `rm -f ${sshShellQuote(remotePartPath)}`, 10_000).catch(() => {});
+      throw new Error(`SCP 传输中断: ${formatFriendlySshError(scpRes.stderr || scpRes.error, sshTarget.authType)}`);
+    }
+
+    const mvRes = await execRemoteSsh(
+      sshTarget,
+      `mv -f ${sshShellQuote(remotePartPath)} ${sshShellQuote(remoteFinalPath)} && echo "MOVED=1"`,
+      20_000
+    );
+    if (!mvRes.ok || !mvRes.stdout.includes('MOVED=1')) {
+      throw new Error(`远端文件落盘失败: ${(mvRes.stderr || mvRes.stdout || 'mv failed').trim()}`);
+    }
+
+    const durationMs = Math.max(1, Date.now() - startMs);
+    const elapsedSec = Math.max(0.2, durationMs / 1000);
+    job.sentBytes = job.totalBytes;
+    job.percent = 100;
+    job.speedMbps = Number((job.totalBytes / (1024 * 1024) / elapsedSec).toFixed(2));
+    job.durationMs = durationMs;
+    job.status = 'done';
+    job.stage = `SSH 通道直传完成 (${(job.totalBytes / (1024 * 1024)).toFixed(1)} MB -> ${remoteFinalPath})`;
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err instanceof Error ? err.message : String(err);
+    job.stage = job.error;
+  } finally {
+    if (pollTimer) clearInterval(pollTimer);
+    if (scpCtx) await scpCtx.cleanup().catch(() => {});
+  }
 }
 
 function readJsonBody(req) {
@@ -2173,6 +2384,12 @@ function createLocalHttpServer() {
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = urlObj.pathname;
       const method = (req.method || 'GET').toUpperCase();
+
+      if (method === 'OPTIONS') {
+        res.writeHead(204, LOCAL_BRIDGE_CORS_HEADERS);
+        res.end();
+        return;
+      }
 
       // 1. GET / -> serves embedded ui.html
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
@@ -2318,6 +2535,57 @@ function createLocalHttpServer() {
           ok: true,
           ...serializeJob(job),
         });
+        return;
+      }
+
+      // 7. Native Windows File Picker + SSH / SCP Large-File Direct Tunnel (Web Workbench Bridge)
+      if (method === 'POST' && pathname === '/api/local/pick-file') {
+        const picked = await pickLocalArchiveViaDialog();
+        sendJson(res, 200, picked);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/ssh/upload-package') {
+        const body = await readJsonBody(req);
+        const localFilePath = String(body.localFilePath || '').trim();
+        if (!localFilePath || !fs.existsSync(localFilePath)) {
+          throw new HttpError(400, `找不到本地文件: ${localFilePath || '(空)'}`);
+        }
+        const st = await fsp.stat(localFilePath);
+        if (!st.isFile()) {
+          throw new HttpError(400, `所选路径不是文件: ${localFilePath}`);
+        }
+        const sshTarget = await resolveSshTargetForUpload(body);
+        const jobId = `scp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        const job = {
+          jobId,
+          status: 'running',
+          fileName: path.basename(localFilePath),
+          localFilePath,
+          remoteArchivePath: '',
+          targetHost: sshTarget.host,
+          sentBytes: 0,
+          totalBytes: st.size,
+          percent: 1,
+          speedMbps: 0,
+          durationMs: 0,
+          stage: '正在准备 SSH 直传任务...',
+          error: null,
+        };
+        scpUploadJobs.set(jobId, job);
+        runScpPackageUploadJob(job, sshTarget, localFilePath).catch(() => {});
+        sendJson(res, 200, { ok: true, ...job });
+        return;
+      }
+
+      const scpMatch = pathname.match(/^\/api\/ssh\/upload-package\/([^/]+)$/);
+      if (method === 'GET' && scpMatch) {
+        const jobId = decodeURIComponent(scpMatch[1]);
+        const job = scpUploadJobs.get(jobId);
+        if (!job) {
+          throw new HttpError(404, `找不到 SSH 上传任务: ${jobId}`);
+        }
+        sendJson(res, 200, { ok: true, ...job });
         return;
       }
 

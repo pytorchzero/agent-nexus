@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="MCP Relay Suite Server-First Architecture Flow (Light)">
+  <defs>
+    <linearGradient id="archLightBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F8FAFC" />
+    </linearGradient>
+    <marker id="arrowCyanLight" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0891B2" />
+    </marker>
+    <marker id="arrowEmeraldLight" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="2" y="2" width="1196" height="426" rx="18" fill="url(#archLightBg)" stroke="#CBD5E1" stroke-width="1.5" />
+
+  <!-- Diagram Header -->
+  <text x="40" y="40" fill="#0F172A" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">Server-First 双体架构拓扑  ·  一次本地 SSH 引导，永久同源云端托管</text>
+  <text x="1160" y="40" text-anchor="end" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="600">Zero CORS · Zero Mixed-Content · Native SSH Large-Package Tunnel</text>
+  <line x1="36" y1="56" x2="1164" y2="56" stroke="#E2E8F0" stroke-width="1.2" />
+
+  <!-- ==================== COLUMN 1: WINDOWS DEPLOYER EXE ==================== -->
+  <g transform="translate(36, 80)">
+    <rect x="0" y="0" width="310" height="314" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" />
+    <rect x="18" y="18" width="188" height="22" rx="6" fill="#E0F2FE" />
+    <text x="28" y="33" fill="#0369A1" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">STEP 1 · 本地单文件引导器</text>
+
+    <text x="18" y="66" fill="#0F172A" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="17" font-weight="700">mcp-relay-deployer.exe</text>
+    <text x="18" y="86" fill="#64748B" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">Windows 独立可执行程序 (Node 24 SEA)</text>
+
+    <g transform="translate(18, 106)" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+      <rect x="0" y="0" width="274" height="42" rx="8" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="18" fill="#0F172A" font-size="12.5" font-weight="600">100% 离线内置服务端与前端</text>
+      <text x="14" y="34" fill="#64748B" font-size="11">单包 USTAR .tar.gz 直传，服务器无需连外网</text>
+
+      <rect x="0" y="50" width="274" height="42" rx="8" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="68" fill="#0F172A" font-size="12.5" font-weight="600">全能原生 SSH 连通性预检</text>
+      <text x="14" y="84" fill="#64748B" font-size="11">支持 ~/.ssh/config 导入、PEM 私钥与密码</text>
+
+      <rect x="0" y="100" width="274" height="42" rx="8" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="118" fill="#0F172A" font-size="12.5" font-weight="600">SSH 超大包直传桥接通道</text>
+      <text x="14" y="134" fill="#64748B" font-size="11">网页一键唤起原生选文件走 OpenSSH SCP 直传</text>
+
+      <rect x="0" y="150" width="274" height="42" rx="8" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="168" fill="#0F172A" font-size="12.5" font-weight="600">多模式域名与 HTTPS 编排</text>
+      <text x="14" y="184" fill="#64748B" font-size="11">端口直连 / 宝塔与标准 Nginx / Caddy 自动证书</text>
+    </g>
+  </g>
+
+  <!-- ==================== ARROW 1 -> 2 ==================== -->
+  <g transform="translate(346, 206)">
+    <line x1="8" y1="30" x2="82" y2="30" stroke="#0891B2" stroke-width="2.2" stroke-dasharray="5,4" marker-end="url(#arrowCyanLight)" />
+    <text x="46" y="12" text-anchor="middle" fill="#0891B2" font-family="'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="700">SSH / SCP</text>
+    <text x="46" y="50" text-anchor="middle" fill="#64748B" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">离线部署 &amp; 大包</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: REMOTE LINUX SERVER ==================== -->
+  <g transform="translate(438, 72)">
+    <rect x="0" y="0" width="384" height="330" rx="15" fill="#FFFFFF" stroke="#0891B2" stroke-width="2" />
+    <rect x="20" y="18" width="258" height="22" rx="6" fill="#ECFEFF" stroke="#A5F3FC" />
+    <circle cx="33" cy="29" r="4" fill="#059669" />
+    <text x="44" y="33" fill="#0E7490" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">STEP 2 · 远端常驻主控 (systemd 24×7)</text>
+
+    <text x="20" y="66" fill="#0F172A" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="800">MCP Relay Server  (/opt/mcp-relay)</text>
+    <text x="20" y="86" fill="#475569" font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5">Same-Origin 统一监听端口 (:8443 或 Nginx/Caddy :443)</text>
+
+    <g transform="translate(20, 104)" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+      <!-- Layer A -->
+      <rect x="0" y="0" width="344" height="62" rx="10" fill="#F8FAFC" stroke="#BAE6FD" stroke-width="1.2" />
+      <rect x="12" y="13" width="52" height="20" rx="5" fill="#E0F2FE" />
+      <text x="38" y="27" text-anchor="middle" fill="#0284C7" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">GET /</text>
+      <text x="74" y="27" fill="#0F172A" font-size="13" font-weight="700">自托管同源 Web 管理工作台</text>
+      <text x="14" y="48" fill="#475569" font-size="11.5">默认清爽浅色 + 3 套暗黑主题 · 10 大模块跨设备实时同步</text>
+
+      <!-- Layer B -->
+      <rect x="0" y="72" width="344" height="62" rx="10" fill="#F8FAFC" stroke="#DDD6FE" stroke-width="1.2" />
+      <rect x="12" y="85" width="52" height="20" rx="5" fill="#EDE9FE" />
+      <text x="38" y="99" text-anchor="middle" fill="#7C3AED" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">/api/*</text>
+      <text x="74" y="99" fill="#0F172A" font-size="13" font-weight="700">持久化、流式收包与安全治理</text>
+      <text x="14" y="120" fill="#475569" font-size="11.5">PBKDF2 登录 · 10GB 二进制流收包 · Vault 密钥热轮换</text>
+
+      <!-- Layer C -->
+      <rect x="0" y="144" width="344" height="64" rx="10" fill="#F8FAFC" stroke="#A7F3D0" stroke-width="1.2" />
+      <rect x="12" y="157" width="66" height="20" rx="5" fill="#D1FAE5" />
+      <text x="45" y="171" text-anchor="middle" fill="#059669" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">/mcp/:slug</text>
+      <text x="88" y="171" fill="#0F172A" font-size="13" font-weight="700">统一 MCP 进程托管与协议桥接网关</text>
+      <text x="14" y="193" fill="#475569" font-size="11.5">隔离目录 instances/&lt;slug&gt; · stdio 自动转 Streamable HTTP &amp; SSE</text>
+    </g>
+  </g>
+
+  <!-- ==================== ARROW 2 -> 3 ==================== -->
+  <g transform="translate(822, 206)">
+    <line x1="8" y1="30" x2="78" y2="30" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowEmeraldLight)" />
+    <text x="43" y="12" text-anchor="middle" fill="#059669" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">HTTP / SSE</text>
+    <text x="43" y="50" text-anchor="middle" fill="#64748B" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">Bearer 鉴权</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: AI CLIENTS & MULTI-NODE ==================== -->
+  <g transform="translate(908, 80)">
+    <rect x="0" y="0" width="256" height="314" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" />
+    <rect x="18" y="18" width="174" height="22" rx="6" fill="#D1FAE5" />
+    <text x="28" y="33" fill="#047857" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="700">STEP 3 · 多端接入与多机同步</text>
+
+    <g transform="translate(18, 56)" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+      <text x="0" y="14" fill="#0F172A" font-size="14" font-weight="700">主流 AI 客户端一键接入</text>
+      <rect x="0" y="26" width="220" height="96" rx="9" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="48" fill="#1E293B" font-size="12">• Claude Code / Claude Desktop</text>
+      <text x="14" y="68" fill="#1E293B" font-size="12">• Cursor / Windsurf / VS Code</text>
+      <text x="14" y="88" fill="#1E293B" font-size="12">• Antigravity / Codex / T3 Code</text>
+      <text x="14" y="108" fill="#0284C7" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="600">自动生成带网关 Token 的 mcp.json</text>
+    </g>
+
+    <g transform="translate(18, 194)" font-family="'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+      <text x="0" y="14" fill="#0F172A" font-size="14" font-weight="700">多机资产下发与从属节点</text>
+      <rect x="0" y="26" width="220" height="76" rx="9" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="14" y="47" fill="#334155" font-size="11.5">• Skills 同步 (~/.claude/skills 等)</text>
+      <text x="14" y="66" fill="#334155" font-size="11.5">• 全局规则 (CLAUDE.md / AGENTS.md)</text>
+      <text x="14" y="85" fill="#334155" font-size="11.5">• 主控代发 SSH 扩展多台 Linux 节点</text>
+    </g>
+  </g>
+</svg>

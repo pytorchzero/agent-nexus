@@ -3,7 +3,7 @@
 
   var DEFAULT_SETTINGS = {
     // Appearance
-    themeVariant: 'obsidian',
+    themeVariant: 'light',
     accentColor: '#22D3EE',
     density: 'comfortable',
     monoFont: 'JetBrains Mono',

@@ -123,6 +123,8 @@ const REGISTRY_FILE = path.join(config.deployRoot, 'registry.json');
 const WORKBENCH_STATE_FILE = path.join(config.deployRoot, 'workbench-state.json');
 const CRON_JOBS_FILE = path.join(config.deployRoot, 'cron-jobs.json');
 const INSTANCES_DIR = path.join(config.deployRoot, 'instances');
+const UPLOADS_DIR = path.join(config.deployRoot, 'uploads');
+const MAX_ARCHIVE_STREAM_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB raw binary stream
 const MAX_AUDIT_EVENTS = 500;
 const MAX_OPS_FILE_BYTES = 512 * 1024; // 512 KB
 
@@ -1699,126 +1701,155 @@ function runProcessCapture(command, args, options = {}) {
   });
 }
 
-async function extractArchiveSafely(archiveBuffer, archiveName, destDir) {
+function detectArchiveExt(archiveName) {
   const lower = String(archiveName || 'package.zip').toLowerCase();
-  const ext = lower.endsWith('.tar.gz')
-    ? '.tar.gz'
-    : lower.endsWith('.tgz')
-      ? '.tgz'
-      : lower.endsWith('.tar')
-        ? '.tar'
-        : '.zip';
+  if (lower.endsWith('.tar.gz')) return '.tar.gz';
+  if (lower.endsWith('.tgz')) return '.tgz';
+  if (lower.endsWith('.tar')) return '.tar';
+  return '.zip';
+}
 
+async function unwrapSingleTopLevelFolder(destDir) {
+  const entries = await fsp.readdir(destDir, { withFileTypes: true });
+  const meaningful = entries.filter(
+    (e) => e.name !== '.DS_Store' && e.name !== '__MACOSX' && !e.name.startsWith('.upload-')
+  );
+  if (meaningful.length !== 1 || !meaningful[0].isDirectory()) {
+    return null;
+  }
+  const wrapperName = meaningful[0].name;
+  const wrapperPath = path.join(destDir, wrapperName);
+  const children = await fsp.readdir(wrapperPath);
+  for (const childName of children) {
+    const src = path.join(wrapperPath, childName);
+    const dst = path.join(destDir, childName);
+    if (fs.existsSync(dst)) {
+      await fsp.rm(dst, { recursive: true, force: true });
+    }
+    await fsp.rename(src, dst);
+  }
+  await fsp.rm(wrapperPath, { recursive: true, force: true }).catch(() => {});
+  return wrapperName;
+}
+
+async function extractArchiveFromFileSafely(sourceArchivePath, archiveName, destDir) {
+  const ext = detectArchiveExt(archiveName || sourceArchivePath);
+  if (ext === '.tar.gz' || ext === '.tgz' || ext === '.tar') {
+    const listArgs = ext === '.tar' ? ['-tf', sourceArchivePath] : ['-tzf', sourceArchivePath];
+    const listRes = await runProcessCapture('tar', listArgs, { cwd: destDir, timeoutMs: 180_000 });
+    if (listRes.code !== 0) {
+      throw new Error(`tar inspection failed: ${listRes.stderr || listRes.stdout || 'unknown error'}`);
+    }
+    for (const entry of listRes.stdout.split(/\r?\n/)) {
+      if (entry.trim()) assertArchiveEntrySafe(entry.trim());
+    }
+    const extractArgs = ext === '.tar'
+      ? ['-xf', sourceArchivePath, '-C', destDir]
+      : ['-xzf', sourceArchivePath, '-C', destDir];
+    const extRes = await runProcessCapture('tar', extractArgs, { cwd: destDir, timeoutMs: 300_000 });
+    if (extRes.code !== 0) {
+      throw new Error(`tar extraction failed: ${extRes.stderr || extRes.stdout || 'unknown error'}`);
+    }
+    await unwrapSingleTopLevelFolder(destDir);
+    return;
+  }
+
+  // .zip handling: try unzip (POSIX), then bsdtar (Windows 10+/macOS), then PowerShell ZipFile
+  if (process.platform !== 'win32') {
+    try {
+      const listRes = await runProcessCapture('unzip', ['-Z1', sourceArchivePath], {
+        cwd: destDir,
+        timeoutMs: 120_000,
+      });
+      if (listRes.code === 0) {
+        for (const entry of listRes.stdout.split(/\r?\n/)) {
+          if (entry.trim()) assertArchiveEntrySafe(entry.trim());
+        }
+        const extRes = await runProcessCapture('unzip', ['-oq', sourceArchivePath, '-d', destDir], {
+          cwd: destDir,
+          timeoutMs: 300_000,
+        });
+        if (extRes.code !== 0) {
+          throw new Error(`unzip failed: ${extRes.stderr || extRes.stdout}`);
+        }
+        await unwrapSingleTopLevelFolder(destDir);
+        return;
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+    }
+
+    const tarList = await runProcessCapture('tar', ['-tf', sourceArchivePath], {
+      cwd: destDir,
+      timeoutMs: 120_000,
+    });
+    if (tarList.code !== 0) {
+      throw new Error('Unable to extract .zip archive: neither unzip nor bsdtar is available');
+    }
+    for (const entry of tarList.stdout.split(/\r?\n/)) {
+      if (entry.trim()) assertArchiveEntrySafe(entry.trim());
+    }
+    const tarExt = await runProcessCapture('tar', ['-xf', sourceArchivePath, '-C', destDir], {
+      cwd: destDir,
+      timeoutMs: 300_000,
+    });
+    if (tarExt.code !== 0) {
+      throw new Error(`Archive extraction failed: ${tarExt.stderr || tarExt.stdout}`);
+    }
+    await unwrapSingleTopLevelFolder(destDir);
+    return;
+  }
+
+  const psScript = [
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem;',
+    '$zip = [System.IO.Compression.ZipFile]::OpenRead($env:MCP_ARCHIVE_PATH);',
+    'try {',
+    '  $base = [System.IO.Path]::GetFullPath($env:MCP_DEST_DIR);',
+    '  if (-not $base.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $base += [System.IO.Path]::DirectorySeparatorChar }',
+    '  foreach ($e in $zip.Entries) {',
+    '    if ($e.FullName -match "(^|[\\\\/])\\.\\.([\\\\/]|$)" -or $e.FullName -match "^[a-zA-Z]:" -or $e.FullName.StartsWith("/") -or $e.FullName.StartsWith("\\")) {',
+    '      throw "Unsafe zip entry: $($e.FullName)"',
+    '    }',
+    '    $dest = [System.IO.Path]::GetFullPath((Join-Path $base $e.FullName));',
+    '    if (-not $dest.StartsWith($base, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '      throw "Zip entry escapes destination: $($e.FullName)"',
+    '    }',
+    '    if ($e.FullName.EndsWith("/") -or $e.FullName.EndsWith("\\")) {',
+    '      [System.IO.Directory]::CreateDirectory($dest) | Out-Null',
+    '    } else {',
+    '      $parent = [System.IO.Path]::GetDirectoryName($dest);',
+    '      if ($parent) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }',
+    '      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)',
+    '    }',
+    '  }',
+    '} finally { $zip.Dispose() }',
+  ].join(' ');
+
+  const psRes = await runProcessCapture(
+    'powershell',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    {
+      cwd: destDir,
+      env: {
+        ...process.env,
+        MCP_ARCHIVE_PATH: sourceArchivePath,
+        MCP_DEST_DIR: destDir,
+      },
+      timeoutMs: 300_000,
+    }
+  );
+  if (psRes.code !== 0) {
+    throw new Error(`Zip extraction failed: ${psRes.stderr || psRes.stdout || 'unknown error'}`);
+  }
+  await unwrapSingleTopLevelFolder(destDir);
+}
+
+async function extractArchiveSafely(archiveBuffer, archiveName, destDir) {
+  const ext = detectArchiveExt(archiveName);
   const tempArchivePath = path.join(destDir, `.upload-${Date.now()}${ext}`);
   await fsp.writeFile(tempArchivePath, archiveBuffer);
-
   try {
-    if (ext === '.tar.gz' || ext === '.tgz' || ext === '.tar') {
-      const listArgs = ext === '.tar' ? ['-tf', tempArchivePath] : ['-tzf', tempArchivePath];
-      const listRes = await runProcessCapture('tar', listArgs, { cwd: destDir, timeoutMs: 30_000 });
-      if (listRes.code !== 0) {
-        throw new Error(`tar inspection failed: ${listRes.stderr || listRes.stdout || 'unknown error'}`);
-      }
-      for (const entry of listRes.stdout.split(/\r?\n/)) {
-        if (entry.trim()) assertArchiveEntrySafe(entry.trim());
-      }
-      const extractArgs = ext === '.tar'
-        ? ['-xf', tempArchivePath, '-C', destDir]
-        : ['-xzf', tempArchivePath, '-C', destDir];
-      const extRes = await runProcessCapture('tar', extractArgs, { cwd: destDir, timeoutMs: 60_000 });
-      if (extRes.code !== 0) {
-        throw new Error(`tar extraction failed: ${extRes.stderr || extRes.stdout || 'unknown error'}`);
-      }
-      return;
-    }
-
-    // .zip handling: try unzip (POSIX), then bsdtar (Windows 10+/macOS), then PowerShell ZipFile
-    if (process.platform !== 'win32') {
-      try {
-        const listRes = await runProcessCapture('unzip', ['-Z1', tempArchivePath], {
-          cwd: destDir,
-          timeoutMs: 30_000,
-        });
-        if (listRes.code === 0) {
-          for (const entry of listRes.stdout.split(/\r?\n/)) {
-            if (entry.trim()) assertArchiveEntrySafe(entry.trim());
-          }
-          const extRes = await runProcessCapture('unzip', ['-oq', tempArchivePath, '-d', destDir], {
-            cwd: destDir,
-            timeoutMs: 60_000,
-          });
-          if (extRes.code !== 0) {
-            throw new Error(`unzip failed: ${extRes.stderr || extRes.stdout}`);
-          }
-          return;
-        }
-      } catch (err) {
-        if (err instanceof HttpError) throw err;
-        // Fall through to bsdtar
-      }
-
-      const tarList = await runProcessCapture('tar', ['-tf', tempArchivePath], {
-        cwd: destDir,
-        timeoutMs: 30_000,
-      });
-      if (tarList.code !== 0) {
-        throw new Error('Unable to extract .zip archive: neither unzip nor bsdtar is available');
-      }
-      for (const entry of tarList.stdout.split(/\r?\n/)) {
-        if (entry.trim()) assertArchiveEntrySafe(entry.trim());
-      }
-      const tarExt = await runProcessCapture('tar', ['-xf', tempArchivePath, '-C', destDir], {
-        cwd: destDir,
-        timeoutMs: 60_000,
-      });
-      if (tarExt.code !== 0) {
-        throw new Error(`Archive extraction failed: ${tarExt.stderr || tarExt.stdout}`);
-      }
-      return;
-    }
-
-    // Windows zip extraction: validate entries first using PowerShell .NET ZipFile, then extract safely
-    const psScript = [
-      'Add-Type -AssemblyName System.IO.Compression.FileSystem;',
-      '$zip = [System.IO.Compression.ZipFile]::OpenRead($env:MCP_ARCHIVE_PATH);',
-      'try {',
-      '  $base = [System.IO.Path]::GetFullPath($env:MCP_DEST_DIR);',
-      '  if (-not $base.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $base += [System.IO.Path]::DirectorySeparatorChar }',
-      '  foreach ($e in $zip.Entries) {',
-      '    if ($e.FullName -match "(^|[\\\\/])\\.\\.([\\\\/]|$)" -or $e.FullName -match "^[a-zA-Z]:" -or $e.FullName.StartsWith("/") -or $e.FullName.StartsWith("\\")) {',
-      '      throw "Unsafe zip entry: $($e.FullName)"',
-      '    }',
-      '    $dest = [System.IO.Path]::GetFullPath((Join-Path $base $e.FullName));',
-      '    if (-not $dest.StartsWith($base, [System.StringComparison]::OrdinalIgnoreCase)) {',
-      '      throw "Zip entry escapes destination: $($e.FullName)"',
-      '    }',
-      '    if ($e.FullName.EndsWith("/") -or $e.FullName.EndsWith("\\")) {',
-      '      [System.IO.Directory]::CreateDirectory($dest) | Out-Null',
-      '    } else {',
-      '      $parent = [System.IO.Path]::GetDirectoryName($dest);',
-      '      if ($parent) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }',
-      '      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)',
-      '    }',
-      '  }',
-      '} finally { $zip.Dispose() }',
-    ].join(' ');
-
-    const psRes = await runProcessCapture(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-Command', psScript],
-      {
-        cwd: destDir,
-        env: {
-          ...process.env,
-          MCP_ARCHIVE_PATH: tempArchivePath,
-          MCP_DEST_DIR: destDir,
-        },
-        timeoutMs: 60_000,
-      }
-    );
-    if (psRes.code !== 0) {
-      throw new Error(`Zip extraction failed: ${psRes.stderr || psRes.stdout || 'unknown error'}`);
-    }
+    await extractArchiveFromFileSafely(tempArchivePath, archiveName, destDir);
   } finally {
     await fsp.unlink(tempArchivePath).catch(() => {});
   }
@@ -2243,6 +2274,268 @@ function sanitizeEnvInput(rawEnv) {
   return env;
 }
 
+function sanitizeArchiveUploadFilename(rawName) {
+  const base = path.basename(String(rawName || 'package.tar.gz').trim());
+  const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'package.tar.gz';
+  if (!/\.(zip|tgz|tar\.gz|tar)$/i.test(cleaned)) {
+    throw new HttpError(400, `Unsupported archive extension in "${base}" (expected .zip, .tar.gz, .tgz, or .tar)`);
+  }
+  return cleaned;
+}
+
+function validateRemoteArchivePath(rawPath) {
+  const raw = String(rawPath || '').trim();
+  if (!raw || raw.includes('\0')) {
+    throw new HttpError(400, 'Invalid remoteArchivePath');
+  }
+  const expanded = raw.startsWith('~/') || raw.startsWith('~\\')
+    ? path.join(os.homedir(), raw.slice(2))
+    : raw;
+  const resolved = path.resolve(expanded);
+  if (!/\.(zip|tgz|tar\.gz|tar)$/i.test(resolved)) {
+    throw new HttpError(400, `remoteArchivePath must be a .zip, .tar.gz, .tgz, or .tar file: "${raw}"`);
+  }
+  const allowedRoots = [
+    path.resolve(UPLOADS_DIR),
+    path.resolve(config.deployRoot),
+    path.resolve(os.homedir()),
+    path.resolve(os.tmpdir()),
+    '/tmp',
+    '/opt',
+    '/root',
+  ];
+  const lowerRes = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const withinAllowed = allowedRoots.some((root) => {
+    const r = process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root);
+    return lowerRes === r || lowerRes.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+  });
+  if (!withinAllowed || /[\\/]\.ssh([\\/]|$)/i.test(resolved)) {
+    throw new HttpError(403, `remoteArchivePath outside allowed directories: "${raw}"`);
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new HttpError(404, `服务端未找到归档文件: ${resolved}`);
+  }
+  const st = fs.statSync(resolved);
+  if (!st.isFile()) {
+    throw new HttpError(400, `remoteArchivePath is not a regular file: ${resolved}`);
+  }
+  return { resolved, sizeBytes: st.size, fileName: path.basename(resolved) };
+}
+
+async function handleUploadArchiveStream(req, res, urlObj, corsHeaders) {
+  const rawName =
+    urlObj.searchParams.get('filename') ||
+    req.headers['x-file-name'] ||
+    'package.tar.gz';
+  let decodedName = String(rawName);
+  try {
+    decodedName = decodeURIComponent(decodedName);
+  } catch {}
+  const safeFileName = sanitizeArchiveUploadFilename(decodedName);
+  await fsp.mkdir(UPLOADS_DIR, { recursive: true });
+
+  const partPath = path.join(UPLOADS_DIR, `.part-${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFileName}`);
+  const finalPath = path.join(UPLOADS_DIR, safeFileName);
+
+  const sizeBytes = await new Promise((resolve, reject) => {
+    let total = 0;
+    let settled = false;
+    const out = fs.createWriteStream(partPath, { mode: 0o600 });
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      req.unpipe(out);
+      out.destroy();
+      req.resume();
+      fsp.unlink(partPath).catch(() => {});
+      reject(err);
+    };
+
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_ARCHIVE_STREAM_BYTES) {
+        fail(new HttpError(413, 'Uploaded archive exceeds 10GB limit'));
+      }
+    });
+
+    req.on('aborted', () => fail(new HttpError(499, 'Client aborted archive upload')));
+    req.on('error', (err) => fail(err));
+    out.on('error', (err) => fail(err));
+
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve(total);
+    });
+
+    req.pipe(out);
+  });
+
+  if (sizeBytes <= 0) {
+    await fsp.unlink(partPath).catch(() => {});
+    throw new HttpError(400, 'Uploaded archive stream is empty');
+  }
+
+  await fsp.rename(partPath, finalPath);
+
+  recordAudit({
+    type: 'deploy',
+    actor: getRequestActor(req, urlObj),
+    target: safeFileName,
+    status: 'ok',
+    latencyMs: 0,
+    detail: `Streamed archive to ${finalPath} (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB)`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      fileName: safeFileName,
+      remoteArchivePath: finalPath,
+      sizeBytes,
+    },
+    corsHeaders
+  );
+}
+
+async function handleListUploadedArchives(req, res, corsHeaders) {
+  await fsp.mkdir(UPLOADS_DIR, { recursive: true });
+  const entries = await fsp.readdir(UPLOADS_DIR, { withFileTypes: true });
+  const files = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.')) continue;
+    if (!/\.(zip|tgz|tar\.gz|tar)$/i.test(ent.name)) continue;
+    const full = path.join(UPLOADS_DIR, ent.name);
+    try {
+      const st = await fsp.stat(full);
+      files.push({
+        fileName: ent.name,
+        remoteArchivePath: full,
+        sizeBytes: st.size,
+        updatedAt: st.mtime.toISOString(),
+      });
+    } catch {}
+  }
+  files.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      uploadsDir: UPLOADS_DIR,
+      files,
+    },
+    corsHeaders
+  );
+}
+
+async function inferWorkspaceInstallCmd(deployDir) {
+  const deploySh = path.join(deployDir, 'deploy.sh');
+  if (fs.existsSync(deploySh)) {
+    try {
+      const head = (await fsp.readFile(deploySh, 'utf8')).slice(0, 8192);
+      if (head.includes('--mode') && head.includes('--install-dir') && head.includes('--bin-dir')) {
+        return 'bash ./deploy.sh --mode standalone --install-dir "./dvt_runtime" --bin-dir "./bin" --clients none --skip-mcp-check';
+      }
+      if (!fs.existsSync(path.join(deployDir, 'package.json')) && !fs.existsSync(path.join(deployDir, 'pyproject.toml'))) {
+        return 'bash ./deploy.sh';
+      }
+    } catch {}
+  }
+  const pkgJsonPath = path.join(deployDir, 'package.json');
+  if (fs.existsSync(pkgJsonPath) && !fs.existsSync(path.join(deployDir, 'node_modules'))) {
+    try {
+      const pkg = JSON.parse(await fsp.readFile(pkgJsonPath, 'utf8'));
+      if (pkg && pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+        return 'npm install --omit=dev --no-audit --no-fund';
+      }
+    } catch {}
+  }
+  if (fs.existsSync(path.join(deployDir, 'requirements.txt')) && !fs.existsSync(path.join(deployDir, '.venv'))) {
+    return 'python3 -m venv .venv && ./.venv/bin/pip install -q -r requirements.txt';
+  }
+  return '';
+}
+
+async function inferWorkspaceEntrypoint(deployDir, currentCommand, currentArgs, currentEnv) {
+  const cmd = String(currentCommand || '').trim();
+  const isDefaultPlaceholder =
+    !cmd ||
+    cmd === 'auto' ||
+    (cmd === 'node' &&
+      Array.isArray(currentArgs) &&
+      currentArgs.length === 1 &&
+      currentArgs[0] === 'index.js' &&
+      !fs.existsSync(path.join(deployDir, 'index.js')));
+
+  if (!isDefaultPlaceholder) {
+    return { command: cmd, args: currentArgs, env: currentEnv };
+  }
+
+  const nextEnv = { ...(currentEnv || {}) };
+
+  // 1. Check generated ./bin executables (e.g. dvt_mcp from deploy.sh)
+  const dvtBin = path.join(deployDir, 'bin', 'dvt_mcp');
+  if (fs.existsSync(dvtBin)) {
+    const dvtLic = path.join(deployDir, 'dvt_runtime', 'license', 'dvt.lic');
+    const directLic = path.join(deployDir, 'license', 'dvt.lic');
+    if (!nextEnv.DVT_LICENSE_FILE) {
+      if (fs.existsSync(dvtLic)) nextEnv.DVT_LICENSE_FILE = dvtLic;
+      else if (fs.existsSync(directLic)) nextEnv.DVT_LICENSE_FILE = directLic;
+    }
+    return { command: dvtBin, args: ['connect'], env: nextEnv };
+  }
+
+  const binDir = path.join(deployDir, 'bin');
+  if (fs.existsSync(binDir)) {
+    try {
+      const bins = (await fsp.readdir(binDir, { withFileTypes: true })).filter((e) => e.isFile());
+      if (bins.length === 1) {
+        return { command: path.join(binDir, bins[0].name), args: [], env: nextEnv };
+      }
+    } catch {}
+  }
+
+  // 2. Check package.json
+  const pkgPath = path.join(deployDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(await fsp.readFile(pkgPath, 'utf8'));
+      let entry = '';
+      if (typeof pkg.bin === 'string') entry = pkg.bin;
+      else if (pkg.bin && typeof pkg.bin === 'object') entry = Object.values(pkg.bin)[0] || '';
+      if (!entry && typeof pkg.main === 'string') entry = pkg.main;
+      if (entry && fs.existsSync(path.join(deployDir, entry))) {
+        return { command: 'node', args: [entry], env: nextEnv };
+      }
+    } catch {}
+  }
+
+  // 3. Common Node entrypoints
+  for (const cand of ['index.mjs', 'index.js', 'server.mjs', 'server.js', 'dist/index.js', 'build/index.js', 'src/index.js']) {
+    if (fs.existsSync(path.join(deployDir, cand))) {
+      return { command: 'node', args: [cand], env: nextEnv };
+    }
+  }
+
+  // 4. Common Python entrypoints
+  const venvPy = path.join(deployDir, '.venv', 'bin', 'python');
+  const pyBin = fs.existsSync(venvPy) ? venvPy : (process.platform === 'win32' ? 'python' : 'python3');
+  for (const pyCand of ['server.py', 'main.py', 'mcp_server.py', 'src/server.py']) {
+    if (fs.existsSync(path.join(deployDir, pyCand))) {
+      return { command: pyBin, args: [pyCand], env: nextEnv };
+    }
+  }
+
+  if (cmd && cmd !== 'auto') {
+    return { command: cmd, args: currentArgs, env: nextEnv };
+  }
+  throw new HttpError(400, '未能自动识别归档包内的启动入口，请在配置中明确填写启动命令 (Command)');
+}
+
 async function handleDeployMcp(req, res, corsHeaders) {
   const deployStartMs = Date.now();
   const body = await readJsonBody(req, MAX_DEPLOY_BODY_BYTES);
@@ -2281,6 +2574,8 @@ async function handleDeployMcp(req, res, corsHeaders) {
   let upstreamPort;
   let filesToWrite = [];
   let archiveBuffer = null;
+  let remoteArchiveInfo = null;
+  let effectiveInstallCmd = '';
   let record = null;
 
   try {
@@ -2319,7 +2614,9 @@ async function handleDeployMcp(req, res, corsHeaders) {
         }
       }
 
-      if (typeof body.archiveBase64 === 'string' && body.archiveBase64.trim()) {
+      if (typeof body.remoteArchivePath === 'string' && body.remoteArchivePath.trim()) {
+        remoteArchiveInfo = validateRemoteArchivePath(body.remoteArchivePath);
+      } else if (typeof body.archiveBase64 === 'string' && body.archiveBase64.trim()) {
         const cleanedB64 = body.archiveBase64.replace(/^data:[^;]+;base64,/, '').trim();
         archiveBuffer = Buffer.from(cleanedB64, 'base64');
         if (archiveBuffer.length === 0) {
@@ -2327,14 +2624,15 @@ async function handleDeployMcp(req, res, corsHeaders) {
         }
       }
 
-      if (!command && transport === 'stdio') {
+      const hasArchiveOrFiles = Boolean(remoteArchiveInfo || archiveBuffer || filesToWrite.length > 0);
+      if (!command && !hasArchiveOrFiles && transport === 'stdio') {
         throw new HttpError(400, 'Missing required "command" for stdio MCP deployment');
       }
-      if (transport !== 'stdio' && !command && !upstreamPort) {
+      if (transport !== 'stdio' && !command && !upstreamPort && !hasArchiveOrFiles) {
         throw new HttpError(400, 'Native HTTP/SSE MCP requires "command" or "upstreamPort"');
       }
 
-      return `slug=${slug}, transport=${transport}, files=${filesToWrite.length}`;
+      return `slug=${slug}, transport=${transport}, source=${remoteArchiveInfo ? remoteArchiveInfo.fileName : (archiveBuffer ? 'archive-b64' : `files(${filesToWrite.length})`)}`;
     });
 
     // If re-deploying an existing slug, cleanly stop previous process first
@@ -2359,6 +2657,15 @@ async function handleDeployMcp(req, res, corsHeaders) {
         return `Wrote ${filesToWrite.length} file(s) to ${deployDir}`;
       }
 
+      if (remoteArchiveInfo) {
+        await extractArchiveFromFileSafely(
+          remoteArchiveInfo.resolved,
+          body.archiveName || remoteArchiveInfo.fileName,
+          deployDir
+        );
+        return `Extracted ${remoteArchiveInfo.fileName} (${(remoteArchiveInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB) to ${deployDir}`;
+      }
+
       if (archiveBuffer) {
         await extractArchiveSafely(archiveBuffer, body.archiveName || `${slug}.zip`, deployDir);
         return `Extracted ${body.archiveName || 'archive'} to ${deployDir}`;
@@ -2367,25 +2674,35 @@ async function handleDeployMcp(req, res, corsHeaders) {
       return `Prepared workspace ${deployDir}`;
     });
 
-    // Step 3: Optional installCmd
+    // Step 3: Optional or auto-inferred installCmd (supports deploy.sh bundles, npm, python venv)
     await runStep('install', '安装依赖环境', async () => {
-      const installCmd = typeof body.installCmd === 'string' ? body.installCmd.trim() : '';
-      if (!installCmd) {
-        return 'Skipped (no installCmd provided)';
+      const explicitInstall = typeof body.installCmd === 'string' ? body.installCmd.trim() : '';
+      effectiveInstallCmd = explicitInstall || (await inferWorkspaceInstallCmd(deployDir));
+      if (!effectiveInstallCmd) {
+        const inferred = await inferWorkspaceEntrypoint(deployDir, command, args, env);
+        command = inferred.command;
+        args = inferred.args;
+        env = inferred.env;
+        return 'Skipped (no installCmd needed)';
       }
 
-      const resInstall = await runProcessCapture(installCmd, [], {
+      const resInstall = await runProcessCapture(effectiveInstallCmd, [], {
         cwd: deployDir,
         env: buildSafeEnv(env),
         shell: true,
-        timeoutMs: 180_000,
+        timeoutMs: 300_000,
       });
 
       if (resInstall.code !== 0) {
         const tail = (resInstall.stderr || resInstall.stdout || '').trim().slice(-600);
         throw new Error(`installCmd exited with code ${resInstall.code}: ${tail}`);
       }
-      return `Ran "${installCmd}" successfully`;
+
+      const inferred = await inferWorkspaceEntrypoint(deployDir, command, args, env);
+      command = inferred.command;
+      args = inferred.args;
+      env = inferred.env;
+      return `Ran "${effectiveInstallCmd}" -> entrypoint: ${command} ${(args || []).join(' ')}`.trim();
     });
 
     // Build and register instance record
@@ -2401,15 +2718,19 @@ async function handleDeployMcp(req, res, corsHeaders) {
       description: typeof body.description === 'string' ? body.description.trim() : '',
       sourceType: ['files', 'archive', 'mcp-json', 'package'].includes(body.sourceType)
         ? body.sourceType
-        : (archiveBuffer ? 'archive' : 'files'),
-      sourceLabel: body.archiveName || body.sourceLabel || `${slug} (${filesToWrite.length} files)`,
+        : (remoteArchiveInfo || archiveBuffer ? 'archive' : 'files'),
+      sourceLabel:
+        (remoteArchiveInfo && remoteArchiveInfo.fileName) ||
+        body.archiveName ||
+        body.sourceLabel ||
+        `${slug} (${filesToWrite.length} files)`,
       transport,
       bridgeMode,
       upstreamPort,
       command,
       args,
       env,
-      installCmd: typeof body.installCmd === 'string' ? body.installCmd.trim() : '',
+      installCmd: effectiveInstallCmd,
       autoRestart: body.autoRestart !== false,
       desiredState: 'running',
       deployDir,
@@ -4347,6 +4668,14 @@ async function routeRequest(req, res) {
   }
   if (pathname === '/api/mcps' && req.method === 'GET') {
     await handleListMcps(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/mcps/uploads' && req.method === 'GET') {
+    await handleListUploadedArchives(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/mcps/upload-archive' && req.method === 'POST') {
+    await handleUploadArchiveStream(req, res, urlObj, corsHeaders);
     return;
   }
   if (pathname === '/api/mcps/deploy' && req.method === 'POST') {

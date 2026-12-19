@@ -622,7 +622,7 @@
     gateEl = screen;
 
     function getTheme() {
-      return global.document.documentElement.getAttribute('data-theme') || 'obsidian';
+      return global.document.documentElement.getAttribute('data-theme') || 'light';
     }
 
     function render() {

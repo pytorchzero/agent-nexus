@@ -1824,52 +1824,194 @@
     });
   }
 
+  adapter.listUploadedArchives = function (serverInput) {
+    var srv = resolveServer(serverInput);
+    if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+    if (!isLiveMode()) {
+      return Promise.resolve({ ok: true, uploadsDir: '/opt/mcp-relay/uploads', files: [] });
+    }
+    return liveFetch(srv, '/api/mcps/uploads', { method: 'GET', timeoutMs: 12000 }).then(function (res) {
+      var d = res.data || {};
+      return {
+        ok: true,
+        uploadsDir: d.uploadsDir || ((srv.deployRoot || '/opt/mcp-relay') + '/uploads'),
+        files: Array.isArray(d.files) ? d.files : []
+      };
+    });
+  };
+
+  adapter.uploadArchiveStream = function (serverInput, file, onProgress) {
+    var srv = resolveServer(serverInput);
+    if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+    if (!file) return Promise.reject(new Error('未提供要上传的归档文件'));
+
+    var selfHosted = isSelfHostServer(srv);
+    var base = getServerGatewayBaseUrl(srv);
+    var cleanPath = '/api/mcps/upload-archive?filename=' + encodeURIComponent(file.name || 'package.tar.gz');
+    var url = (selfHosted && isHttpOrigin()) ? (global.location.origin + cleanPath) : (base + cleanPath);
+
+    var authToken = '';
+    if (selfHosted) {
+      authToken =
+        (global.MCPRelay && global.MCPRelay.auth && typeof global.MCPRelay.auth.getSessionToken === 'function' && global.MCPRelay.auth.getSessionToken()) ||
+        (srv && srv.token) ||
+        (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken) ||
+        '';
+    } else if (srv && srv.token) {
+      authToken = srv.token;
+    }
+
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      var startMs = Date.now();
+      xhr.open('POST', url, true);
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', 'Bearer ' + authToken);
+        xhr.setRequestHeader('X-MCP-Relay-Token', authToken);
+      }
+
+      if (xhr.upload && typeof onProgress === 'function') {
+        xhr.upload.onprogress = function (ev) {
+          if (!ev.lengthComputable) return;
+          var pct = ev.total > 0 ? Math.min(99, Math.round((ev.loaded / ev.total) * 100)) : 50;
+          var elapsedSec = Math.max(0.25, (Date.now() - startMs) / 1000);
+          var speedMbps = Number((ev.loaded / (1024 * 1024) / elapsedSec).toFixed(2));
+          onProgress({ loaded: ev.loaded, total: ev.total, percent: pct, speedMbps: speedMbps });
+        };
+      }
+
+      xhr.onload = function () {
+        var parsed = {};
+        try { parsed = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300 && parsed && parsed.ok !== false) {
+          resolve(parsed);
+        } else {
+          reject(new Error((parsed && (parsed.error || parsed.message)) || ('流式上传失败 (HTTP ' + xhr.status + ')')));
+        }
+      };
+      xhr.onerror = function () {
+        reject(new Error('网络中断，大文件二进制流式上传失败'));
+      };
+      xhr.onabort = function () {
+        reject(new Error('上传已取消'));
+      };
+      xhr.send(file);
+    });
+  };
+
   function runLiveDeploy(server, payload, meta, notifyStep) {
     var st = getStore();
     notifyStep({ id: 'validate', label: '打包与安全校验', status: 'done', detail: meta.sourceLabel, progress: 15 });
-    notifyStep({ id: 'extract', label: '上传至远端 Agent 并执行部署流水线', status: 'running', detail: getServerGatewayBaseUrl(server) + '/api/mcps/deploy', progress: 45 });
-
-    if (st) {
-      st.upsertTransfer({
-        id: meta.txId,
-        name: meta.sourceLabel,
-        serverName: server.name,
-        progress: 40,
-        speed: 'Streaming...',
-        status: 'uploading'
-      });
-    }
 
     var rawEnv = payload.env && typeof payload.env === 'object' ? Object.assign({}, payload.env) : {};
     var resolvedEnv = (st && typeof st.resolveVaultReferences === 'function') ? st.resolveVaultReferences(rawEnv) : rawEnv;
 
-    var body = {
-      name: meta.cleanName,
-      slug: meta.slug,
-      version: payload.version || '1.0.0',
-      description: payload.description || '',
-      sourceType: payload.sourceType || 'files',
-      files: Array.isArray(payload.files) ? payload.files : [],
-      archiveName: payload.archiveName || '',
-      archiveBase64: payload.archiveBase64 || '',
-      transport: meta.transport,
-      bridgeMode: meta.bridgeMode,
-      upstreamPort: Number(payload.upstreamPort) || 0,
-      command: payload.command || 'node',
-      args: Array.isArray(payload.args)
-        ? payload.args
-        : (typeof payload.args === 'string' && payload.args.trim() ? payload.args.trim().split(/\s+/) : []),
-      env: resolvedEnv,
-      installCmd: payload.installCmd || '',
-      autoRestart: payload.autoRestart !== undefined ? Boolean(payload.autoRestart) : true
-    };
+    var prepareArchivePromise = Promise.resolve(payload.remoteArchivePath || '');
+    if (!payload.remoteArchivePath && payload.archiveFile) {
+      var fSizeMb = (payload.archiveFile.size / (1024 * 1024)).toFixed(1);
+      notifyStep({
+        id: 'extract',
+        label: '二进制流式直传离线包 (' + fSizeMb + ' MB)',
+        status: 'running',
+        detail: '准备流式写入服务端磁盘 (零 Base64 膨胀)...',
+        progress: 2
+      });
+      if (st) {
+        st.upsertTransfer({
+          id: meta.txId,
+          name: payload.archiveFile.name || meta.sourceLabel,
+          serverName: server.name,
+          progress: 2,
+          speed: '0 MB/s',
+          status: 'uploading'
+        });
+      }
+      prepareArchivePromise = adapter.uploadArchiveStream(server, payload.archiveFile, function (prog) {
+        var sentMb = (prog.loaded / (1024 * 1024)).toFixed(1);
+        var totMb = (prog.total / (1024 * 1024)).toFixed(1);
+        var spd = prog.speedMbps + ' MB/s';
+        notifyStep({
+          id: 'extract',
+          label: '二进制流式直传中',
+          status: 'running',
+          detail: sentMb + ' MB / ' + totMb + ' MB · ' + spd,
+          progress: prog.percent
+        });
+        if (st) {
+          st.upsertTransfer({
+            id: meta.txId,
+            name: payload.archiveFile.name || meta.sourceLabel,
+            serverName: server.name,
+            progress: prog.percent,
+            speed: spd,
+            status: 'uploading'
+          });
+        }
+      }).then(function (upRes) {
+        return upRes.remoteArchivePath || '';
+      });
+    } else {
+      notifyStep({
+        id: 'extract',
+        label: payload.remoteArchivePath ? '挂载已上传归档包并解压' : '上传至远端 Agent 并执行部署流水线',
+        status: 'running',
+        detail: payload.remoteArchivePath || (getServerGatewayBaseUrl(server) + '/api/mcps/deploy'),
+        progress: 45
+      });
+      if (st) {
+        st.upsertTransfer({
+          id: meta.txId,
+          name: meta.sourceLabel,
+          serverName: server.name,
+          progress: 40,
+          speed: payload.remoteArchivePath ? 'SSH Staged' : 'Streaming...',
+          status: 'uploading'
+        });
+      }
+    }
 
-    logConsole('INFO', server.name, 'deploy', '正在通过 Live Agent 部署 ' + meta.cleanName + ' ...', 'logs');
+    return prepareArchivePromise.then(function (resolvedRemoteArchivePath) {
+      if (payload.archiveFile && resolvedRemoteArchivePath) {
+        notifyStep({
+          id: 'extract',
+          label: '服务端解包与安装初始化中',
+          status: 'running',
+          detail: '流式上传已完成 -> 正在解压并配置 ' + resolvedRemoteArchivePath,
+          progress: 85
+        });
+      }
 
-    return liveFetch(server, '/api/mcps/deploy', {
-      method: 'POST',
-      body: body,
-      timeoutMs: 120000
+      var body = {
+        name: meta.cleanName,
+        slug: meta.slug,
+        version: payload.version || '1.0.0',
+        description: payload.description || '',
+        sourceType: payload.sourceType || (resolvedRemoteArchivePath ? 'archive' : 'files'),
+        files: Array.isArray(payload.files) ? payload.files : [],
+        archiveName: payload.archiveName || '',
+        archiveBase64: resolvedRemoteArchivePath ? '' : (payload.archiveBase64 || ''),
+        remoteArchivePath: resolvedRemoteArchivePath || '',
+        transport: meta.transport,
+        bridgeMode: meta.bridgeMode,
+        upstreamPort: Number(payload.upstreamPort) || 0,
+        command: payload.command || 'auto',
+        args: Array.isArray(payload.args)
+          ? payload.args
+          : (typeof payload.args === 'string' && payload.args.trim() ? payload.args.trim().split(/\s+/) : []),
+        env: resolvedEnv,
+        installCmd: payload.installCmd || '',
+        autoRestart: payload.autoRestart !== undefined ? Boolean(payload.autoRestart) : true
+      };
+
+      logConsole('INFO', server.name, 'deploy', '正在通过 Live Agent 部署 ' + meta.cleanName + ' ...', 'logs');
+
+      return liveFetch(server, '/api/mcps/deploy', {
+        method: 'POST',
+        body: body,
+        timeoutMs: 360000
+      });
     }).then(
       function (res) {
         var data = res.data || {};

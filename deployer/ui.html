@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="obsidian">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1899,8 +1899,10 @@
 
       try {
         const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-        if (savedTheme) applyTheme(savedTheme);
-      } catch {}
+        applyTheme(savedTheme || 'light');
+      } catch {
+        applyTheme('light');
+      }
 
       /* ---- Form State Helpers ---- */
       function setAuthType(type) {

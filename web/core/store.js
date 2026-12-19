@@ -145,7 +145,7 @@
     var root = global.document.documentElement;
     var s = settings || {};
 
-    var theme = ['obsidian', 'carbon', 'plum', 'light'].indexOf(s.themeVariant) >= 0 ? s.themeVariant : 'obsidian';
+    var theme = ['obsidian', 'carbon', 'plum', 'light'].indexOf(s.themeVariant) >= 0 ? s.themeVariant : 'light';
     var isLight = theme === 'light';
     var density = ['compact', 'comfortable', 'spacious'].indexOf(s.density) >= 0 ? s.density : 'comfortable';
     var reducedMotion = Boolean(s.reducedMotion);
@@ -379,7 +379,7 @@
       catalogCustom: [],
       console: { activeTab: 'logs', collapsed: true, logs: [], transfers: [], diagnostics: [] },
       settings: {
-        themeVariant: 'obsidian',
+        themeVariant: 'light',
         accentColor: '#22D3EE',
         density: 'comfortable',
         monoFont: 'JetBrains Mono',

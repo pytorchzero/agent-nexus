@@ -268,7 +268,12 @@
       skippedCount: 0,
       archiveName: '',
       archiveBase64: '',
+      archiveFile: null,
+      remoteArchivePath: '',
       archiveSize: 0,
+      sshUploading: false,
+      sshUploadProgress: 0,
+      sshUploadText: '',
       detectedRuntime: '',
       detectedSummary: '',
       fileListExpanded: false,
@@ -391,7 +396,7 @@
       '.mh-dropzone:hover { border-color: var(--border-accent); }',
       '.mh-dropzone.is-dragover { border-color: var(--accent); background: var(--accent-soft); }',
       '.mh-dropzone-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }',
-      '.mh-dropzone-info { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1; }',
+      '.mh-dropzone-info { display: flex; align-items: center; gap: 14px; min-width: min(100%, 360px); flex: 1 1 360px; }',
       '.mh-dropzone-icon { width: 44px; height: 44px; border-radius: 10px; background: var(--bg-elevated); border: 1px solid var(--border-default); color: var(--accent); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }',
       '.mh-dropzone-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.mh-dropzone-foot { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
@@ -982,41 +987,38 @@
     var draft = ensureDraft(state);
     var ignoreList = getIgnorePatterns(state.settings);
 
-    // Detect single archive (.zip / .tgz / .tar.gz)
-    if (items.length === 1 && /\.(zip|tgz|tar\.gz)$/i.test(items[0].file.name)) {
+    // Detect single archive (.zip / .tgz / .tar.gz / .tar) -> Zero-Base64 Raw Binary Streaming (up to 10GB)
+    if (items.length === 1 && /\.(zip|tgz|tar\.gz|tar)$/i.test(items[0].file.name)) {
       var arcFile = items[0].file;
-      if (arcFile.size > 48 * 1024 * 1024) {
-        toast(ctx, '压缩包超过 48MB 协议上限，请精简依赖目录后再上传', 'error');
+      if (arcFile.size > 10 * 1024 * 1024 * 1024) {
+        toast(ctx, '单个归档包超过 10GB 流式直传上限，请改用「走本机 SSH 通道直传」', 'error');
         return;
       }
-      readFileAsBase64(arcFile)
-        .then(function (b64) {
-          draft.activeTab = 'files';
-          draft.sourceType = 'archive';
-          draft.archiveName = arcFile.name;
-          draft.archiveBase64 = b64;
-          draft.archiveSize = arcFile.size;
-          draft.files = [];
-          draft.skippedCount = 0;
-          draft.sourceLabel = arcFile.name;
-          draft.detectedRuntime = 'ZIP 归档包';
-          var verMatch = arcFile.name.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
-          var cleanName = arcFile.name.replace(/\.(zip|tgz|tar\.gz)$/i, '').replace(/[-_]?v?\d+\.\d+(?:\.\d+)?$/i, '');
-          draft.name = cleanName || 'custom-mcp';
-          if (!draft.slugTouched || !draft.slug) draft.slug = slugify(draft.name) || 'custom';
-          if (verMatch) draft.version = verMatch[1].split('.').length === 2 ? verMatch[1] + '.0' : verMatch[1];
-          if (!draft.command) {
-            draft.command = 'node';
-            draft.argsText = 'index.js';
-          }
-          draft.detectedSummary = '已读取归档文件 ' + arcFile.name + ' (' + formatBytes(arcFile.size) + ')，Agent 将自动解压并识别入口';
-          syncIdentityInputs(container);
-          renderUploadPanels(container, ctx);
-          toast(ctx, '已载入本地压缩包 ' + arcFile.name, 'success');
-        })
-        .catch(function (err) {
-          toast(ctx, '读取压缩包失败: ' + (err && err.message ? err.message : err), 'error');
-        });
+      draft.activeTab = 'files';
+      draft.sourceType = 'archive';
+      draft.archiveName = arcFile.name;
+      draft.archiveFile = arcFile;
+      draft.archiveBase64 = '';
+      draft.remoteArchivePath = '';
+      draft.archiveSize = arcFile.size;
+      draft.files = [];
+      draft.skippedCount = 0;
+      draft.sourceLabel = arcFile.name;
+      draft.detectedRuntime = /\.(tgz|tar\.gz|tar)$/i.test(arcFile.name) ? 'TAR 归档 · 二进制流直传' : 'ZIP 归档 · 二进制流直传';
+      var verMatch = arcFile.name.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+      var cleanName = arcFile.name.replace(/\.(zip|tgz|tar\.gz|tar)$/i, '').replace(/[-_]?v?\d+\.\d+(?:\.\d+)?$/i, '');
+      draft.name = cleanName || 'custom-mcp';
+      if (!draft.slugTouched || !draft.slug) draft.slug = slugify(draft.name) || 'custom';
+      if (verMatch) draft.version = verMatch[1].split('.').length === 2 ? verMatch[1] + '.0' : verMatch[1];
+      if (!draft.command || (draft.command === 'node' && draft.argsText === 'index.js')) {
+        draft.command = 'auto';
+        draft.argsText = '';
+      }
+      draft.detectedSummary =
+        '已挂载本地包 ' + arcFile.name + ' (' + formatBytes(arcFile.size) + ') · 部署时走二进制流直传（零 Base64 膨胀），服务端自动解包并识别 deploy.sh / package.json / Python 入口';
+      syncIdentityInputs(container);
+      renderUploadPanels(container, ctx);
+      toast(ctx, '已挂载本地归档包 ' + arcFile.name + ' (' + formatBytes(arcFile.size) + ')', 'success');
       return;
     }
 
@@ -1076,6 +1078,8 @@
         draft.sourceType = 'files';
         draft.archiveName = '';
         draft.archiveBase64 = '';
+        draft.archiveFile = null;
+        draft.remoteArchivePath = '';
         draft.archiveSize = 0;
         draft.files = fileRecords;
         draft.skippedCount = skipped;
@@ -1218,6 +1222,293 @@
     });
   }
 
+  function applyRemoteStagedArchive(draft, remoteArchivePath, fileName, sizeBytes, channelLabel, container, ctx) {
+    var baseName = fileName || String(remoteArchivePath || '').split(/[\\/]/).pop() || 'package.tar.gz';
+    draft.activeTab = 'files';
+    draft.sourceType = 'archive';
+    draft.archiveName = baseName;
+    draft.archiveFile = null;
+    draft.archiveBase64 = '';
+    draft.remoteArchivePath = remoteArchivePath;
+    draft.archiveSize = Number(sizeBytes) || 0;
+    draft.files = [];
+    draft.skippedCount = 0;
+    draft.sourceLabel = baseName;
+    draft.detectedRuntime = channelLabel || 'SSH 通道已落盘';
+    var verMatch = baseName.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+    var cleanName = baseName.replace(/\.(zip|tgz|tar\.gz|tar)$/i, '').replace(/[-_]?v?\d+\.\d+(?:\.\d+)?$/i, '');
+    draft.name = cleanName || 'custom-mcp';
+    if (!draft.slugTouched || !draft.slug) draft.slug = slugify(draft.name) || 'custom';
+    if (verMatch) draft.version = verMatch[1].split('.').length === 2 ? verMatch[1] + '.0' : verMatch[1];
+    if (!draft.command || (draft.command === 'node' && draft.argsText === 'index.js')) {
+      draft.command = 'auto';
+      draft.argsText = '';
+    }
+    draft.detectedSummary =
+      '服务端路径就绪: ' + remoteArchivePath + (sizeBytes ? ' (' + formatBytes(sizeBytes) + ')' : '') + ' · 点击开始部署即可直接在服务端原地解包并自动识别 deploy.sh / 启动入口';
+    syncIdentityInputs(container);
+    renderUploadPanels(container, ctx);
+  }
+
+  function discoverLocalDeployerBridge() {
+    var ports = [17880, 17881, 17882, 17883];
+    var idx = 0;
+    function tryPort() {
+      if (idx >= ports.length) return Promise.resolve(null);
+      var base = 'http://127.0.0.1:' + ports[idx++];
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      var t = ctrl ? setTimeout(function () { ctrl.abort(); }, 900) : null;
+      return fetch(base + '/api/info', { method: 'GET', signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) {
+          if (t) clearTimeout(t);
+          if (!r.ok) return tryPort();
+          return r.json().then(function (d) {
+            return (d && d.ok) ? base : tryPort();
+          });
+        })
+        .catch(function () {
+          if (t) clearTimeout(t);
+          return tryPort();
+        });
+    }
+    return tryPort();
+  }
+
+  function getSelectedOrDefaultTargetServer(state, draft) {
+    var servers = state.servers || [];
+    var firstSelId = (draft && Array.isArray(draft.selectedServerIds) && draft.selectedServerIds[0]) || state.activeServerId;
+    return (
+      servers.find(function (s) { return s.id === firstSelId; }) ||
+      servers.find(function (s) { return s.isDefault; }) ||
+      servers[0] ||
+      null
+    );
+  }
+
+  function triggerSshChannelUpload(container, ctx) {
+    var state = getStateSafe(ctx);
+    var draft = ensureDraft(state);
+    if (draft.sshUploading) {
+      toast(ctx, '当前已有 SSH 通道传输任务正在进行中', 'info');
+      return;
+    }
+    var targetSrv = getSelectedOrDefaultTargetServer(state, draft);
+    if (!targetSrv) {
+      toast(ctx, '请先选择目标服务器节点', 'warning');
+      return;
+    }
+
+    discoverLocalDeployerBridge().then(function (bridgeBase) {
+      if (!bridgeBase) {
+        // Fallback: open guided SCP command + server staged archive picker modal
+        openRemoteArchivePickerModal(container, ctx, true);
+        return;
+      }
+
+      toast(ctx, '已连接本机 Deployer SSH 通道，请在弹出的系统窗口中选择离线包...', 'info');
+      fetch(bridgeBase + '/api/local/pick-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (picked) {
+          if (!picked || !picked.ok) {
+            throw new Error((picked && picked.error) || '唤起本机文件选择器失败');
+          }
+          if (picked.canceled) return null;
+
+          draft.sshUploading = true;
+          draft.sshUploadProgress = 3;
+          draft.sshUploadText = '正在通过本机 OpenSSH SCP 直传 ' + picked.fileName + ' (' + formatBytes(picked.sizeBytes) + ')...';
+          renderUploadSourceBody(container);
+
+          return fetch(bridgeBase + '/api/ssh/upload-package', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              localFilePath: picked.filePath,
+              host: targetSrv.host || window.location.hostname,
+              sshPort: targetSrv.sshPort || 22,
+              sshUser: targetSrv.sshUser || 'root',
+              deployRoot: targetSrv.deployRoot || '/opt/mcp-relay'
+            })
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (jobRes) {
+              if (!jobRes || !jobRes.ok || !jobRes.jobId) {
+                throw new Error((jobRes && jobRes.error) || '启动 SSH 通道传输失败');
+              }
+              return new Promise(function (resolve, reject) {
+                function poll() {
+                  fetch(bridgeBase + '/api/ssh/upload-package/' + encodeURIComponent(jobRes.jobId))
+                    .then(function (r) { return r.json(); })
+                    .then(function (st) {
+                      if (!st || !st.ok) {
+                        reject(new Error((st && st.error) || '查询 SSH 传输进度失败'));
+                        return;
+                      }
+                      draft.sshUploadProgress = st.percent || 5;
+                      var sentMb = ((st.sentBytes || 0) / (1024 * 1024)).toFixed(1);
+                      var totMb = ((st.totalBytes || 0) / (1024 * 1024)).toFixed(1);
+                      draft.sshUploadText =
+                        'SSH 加密通道直传 ' + st.fileName + ': ' + sentMb + ' / ' + totMb + ' MB' +
+                        (st.speedMbps ? ' · ' + st.speedMbps + ' MB/s' : '');
+                      renderUploadSourceBody(container);
+
+                      if (st.status === 'done') {
+                        resolve(st);
+                      } else if (st.status === 'failed') {
+                        reject(new Error(st.error || 'SSH 通道传输失败'));
+                      } else {
+                        setTimeout(poll, 1000);
+                      }
+                    })
+                    .catch(reject);
+                }
+                setTimeout(poll, 800);
+              });
+            });
+        })
+        .then(function (doneJob) {
+          draft.sshUploading = false;
+          if (!doneJob) {
+            renderUploadSourceBody(container);
+            return;
+          }
+          applyRemoteStagedArchive(
+            draft,
+            doneJob.remoteArchivePath,
+            doneJob.fileName,
+            doneJob.totalBytes,
+            '⚡ SSH 通道已直传 (' + (doneJob.speedMbps || '--') + ' MB/s)',
+            container,
+            ctx
+          );
+          toast(ctx, 'SSH 通道直传完成：' + doneJob.fileName + '，点击「开始部署」即可原地解包上线！', 'success');
+        })
+        .catch(function (err) {
+          draft.sshUploading = false;
+          renderUploadSourceBody(container);
+          toast(ctx, 'SSH 通道直传失败: ' + (err && err.message ? err.message : err), 'error');
+        });
+    });
+  }
+
+  function openRemoteArchivePickerModal(container, ctx, showSshGuide) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+    var state = getStateSafe(ctx);
+    var draft = ensureDraft(state);
+    var targetSrv = getSelectedOrDefaultTargetServer(state, draft);
+    var deployRoot = (targetSrv && targetSrv.deployRoot) || '/opt/mcp-relay';
+    var uploadsDir = deployRoot.replace(/\/+$/, '') + '/uploads';
+    var hostForScp = (targetSrv && targetSrv.host) || window.location.hostname || 'server-ip';
+    var sshPort = Number(targetSrv && targetSrv.sshPort) || 22;
+    var sshUser = (targetSrv && targetSrv.sshUser) || 'root';
+    var scpCmd =
+      'scp' + (sshPort !== 22 ? ' -P ' + sshPort : '') +
+      ' "D:\\path\\to\\your_mcp_bundle.tar.gz" ' +
+      sshUser + '@' + hostForScp + ':' + uploadsDir + '/';
+
+    ctx.ui.openModal({
+      title: showSshGuide ? '通过本机 SSH / SCP 通道或服务端路径挂载大包' : '挂载服务端已上传归档包 / 本地路径',
+      subtitle: '支持任意 GB 级超大离线包（如 DVT / 自带 JDK 或虚拟环境归档包），零浏览器内存开销',
+      width: 620,
+      render: function (bodyEl, close) {
+        bodyEl.innerHTML =
+          '<div style="display:flex;flex-direction:column;gap:14px;">' +
+          (showSshGuide
+            ? '<div style="padding:12px 14px;border-radius:9px;background:var(--accent-soft);border:1px solid var(--border-accent);font-size:12.5px;line-height:1.6;color:var(--text-primary);">' +
+              '  <div style="font-weight:600;margin-bottom:4px;">方式 A：启动本机 <code class="mh-mono">mcp-relay-deployer.exe</code> 即可一键弹窗选文件走 SSH 直传</div>' +
+              '  <div style="color:var(--text-secondary);">检测到本机 <code class="mh-mono">127.0.0.1:17880</code> 未运行 Deployer。你可双击打开 <code class="mh-mono">mcp-relay-deployer.exe</code> 后重新点击「走 SSH 通道直传」，或直接在终端执行下方 <code class="mh-mono">scp</code> 命令（也可以直接点页面上的「选择文件/大包」走 10GB 网页二进制流直传）：</div>' +
+              '  <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">' +
+              '    <input type="text" class="wb-input mh-mono" readonly value="' + esc(scpCmd) + '" style="flex:1;font-size:11.5px;" />' +
+              '    <button type="button" class="wb-btn wb-btn-sm" data-modal-copy-scp>复制 SCP 命令</button>' +
+              '  </div>' +
+              '</div>'
+            : '') +
+          '<div>' +
+          '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">' +
+          '    <span style="font-size:12.5px;font-weight:600;color:var(--text-primary);">服务端 <code class="mh-mono">' + esc(uploadsDir) + '</code> 已上传归档包</span>' +
+          '    <button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-modal-refresh-uploads>刷新列表</button>' +
+          '  </div>' +
+          '  <div data-modal-uploads-list style="max-height:180px;overflow:auto;border:1px solid var(--border-default);border-radius:8px;padding:8px;background:var(--bg-inset);font-size:12px;color:var(--text-muted);">正在扫描服务端上传目录...</div>' +
+          '</div>' +
+          '<div>' +
+          '  <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">或直接填写服务器上任意位置的归档包路径 (.tar.gz / .tgz / .zip / .tar)</label>' +
+          '  <input type="text" class="wb-input mh-mono" data-modal-remote-path placeholder="例如: ' + esc(uploadsDir) + '/dvt_mcp.tar.gz 或 /root/dvt_mcp.tar.gz" value="' + esc(draft.remoteArchivePath || '') + '" />' +
+          '</div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">' +
+          '  <button type="button" class="wb-btn wb-btn-ghost" data-modal-cancel>取消</button>' +
+          '  <button type="button" class="wb-btn wb-btn-primary" data-modal-apply-path>挂载此服务端路径</button>' +
+          '</div>' +
+          '</div>';
+
+        var listEl = bodyEl.querySelector('[data-modal-uploads-list]');
+        var pathInp = bodyEl.querySelector('[data-modal-remote-path]');
+
+        function loadList() {
+          if (!ctx.adapter || typeof ctx.adapter.listUploadedArchives !== 'function' || !targetSrv) {
+            listEl.innerHTML = '暂无可扫描的目标节点';
+            return;
+          }
+          listEl.innerHTML = '正在读取 ' + esc(uploadsDir) + ' ...';
+          ctx.adapter.listUploadedArchives(targetSrv).then(function (res) {
+            var files = (res && res.files) || [];
+            if (!files.length) {
+              listEl.innerHTML = '目录为空（将文件通过 SSH / SCP 传至 ' + esc(uploadsDir) + ' 后点刷新即可直接点选）';
+              return;
+            }
+            listEl.innerHTML = files.map(function (f) {
+              return (
+                '<div data-pick-staged="' + esc(f.remoteArchivePath) + '" data-pick-name="' + esc(f.fileName) + '" data-pick-size="' + esc(String(f.sizeBytes || 0)) + '" style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:6px;cursor:pointer;border:1px solid transparent;margin-bottom:4px;background:var(--bg-card);">' +
+                '  <span class="mh-mono" style="color:var(--text-primary);font-weight:500;">' + esc(f.fileName) + '</span>' +
+                '  <span style="color:var(--text-secondary);">' + esc(formatBytes(f.sizeBytes || 0)) + ' · 点击选用</span>' +
+                '</div>'
+              );
+            }).join('');
+          }).catch(function (err) {
+            listEl.innerHTML = '读取失败: ' + esc((err && err.message) || '');
+          });
+        }
+
+        loadList();
+
+        var copyBtn = bodyEl.querySelector('[data-modal-copy-scp]');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', function () {
+            copyText(ctx, scpCmd, '已复制 SCP 上传命令');
+          });
+        }
+        bodyEl.querySelector('[data-modal-refresh-uploads]').addEventListener('click', loadList);
+        bodyEl.querySelector('[data-modal-cancel]').addEventListener('click', close);
+
+        listEl.addEventListener('click', function (ev) {
+          var row = ev.target.closest('[data-pick-staged]');
+          if (!row) return;
+          var p = row.getAttribute('data-pick-staged');
+          var n = row.getAttribute('data-pick-name');
+          var sz = Number(row.getAttribute('data-pick-size')) || 0;
+          applyRemoteStagedArchive(draft, p, n, sz, '服务端已落盘包', container, ctx);
+          toast(ctx, '已选用服务端归档包: ' + n, 'success');
+          close();
+        });
+
+        bodyEl.querySelector('[data-modal-apply-path]').addEventListener('click', function () {
+          var val = String(pathInp.value || '').trim();
+          if (!val) {
+            toast(ctx, '请填写或点选服务端归档包路径', 'warning');
+            return;
+          }
+          var fname = val.split(/[\\/]/).pop();
+          applyRemoteStagedArchive(draft, val, fname, 0, '服务端指定路径', container, ctx);
+          toast(ctx, '已挂载服务端归档路径: ' + val, 'success');
+          close();
+        });
+      }
+    });
+  }
+
   function loadSampleEchoPackage(container, ctx) {
     var state = getStateSafe(ctx);
     var draft = ensureDraft(state);
@@ -1239,6 +1530,8 @@
     draft.sourceType = 'files';
     draft.archiveName = '';
     draft.archiveBase64 = '';
+    draft.archiveFile = null;
+    draft.remoteArchivePath = '';
     draft.archiveSize = 0;
     draft.files = sampleFiles;
     draft.skippedCount = 0;
@@ -1387,7 +1680,7 @@
     var sourceStatus = 'pass';
     var sourceText = '代码包与入口就绪';
     if (draft.activeTab === 'files') {
-      sourceOk = draft.files.length > 0 || !!draft.archiveBase64 || !!draft.command.trim();
+      sourceOk = draft.files.length > 0 || !!draft.archiveFile || !!draft.remoteArchivePath || !!draft.archiveBase64 || !!draft.command.trim();
       if (!sourceOk) {
         sourceStatus = 'pending';
         sourceText = '待选择本地包或示例';
@@ -1700,7 +1993,7 @@
 
     if (draft.activeTab === 'files') {
       var hasFiles = draft.files.length > 0;
-      var hasArchive = !!draft.archiveBase64;
+      var hasArchive = !!(draft.archiveFile || draft.remoteArchivePath || draft.archiveBase64);
       var totalSize = hasArchive
         ? draft.archiveSize
         : draft.files.reduce(function (s, f) { return s + (f.size || 0); }, 0);
@@ -1722,6 +2015,19 @@
           '</div>';
       }
 
+      var sshBannerHtml = '';
+      if (draft.sshUploading) {
+        var sshPct = Math.min(100, Math.max(2, Number(draft.sshUploadProgress) || 2));
+        sshBannerHtml =
+          '<div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--accent-soft);border:1px solid var(--border-accent);">' +
+          '  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;color:var(--accent);margin-bottom:6px;">' +
+          '    <span>⚡ ' + esc(draft.sshUploadText || '正在通过本机 SSH / SCP 加密通道直传至服务端...') + '</span>' +
+          '    <span class="mh-mono">' + sshPct + '%</span>' +
+          '  </div>' +
+          '  <div class="mh-step-progress"><div class="mh-step-progress-fill" style="width:' + sshPct + '%;"></div></div>' +
+          '</div>';
+      }
+
       slot.innerHTML =
         '<div class="mh-dropzone" data-role="dropzone">' +
         '  <input type="file" multiple data-role="file-input" style="display:none;" />' +
@@ -1735,18 +2041,23 @@
         (hasFiles || hasArchive
           ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             '  <span class="mh-mono" style="font-size:13px;font-weight:600;color:var(--text-primary);">' + esc(draft.sourceLabel || draft.name) + '</span>' +
-            '  <span class="mh-pill is-emerald">已校验 · ' + esc(formatBytes(totalSize)) + '</span>' +
+            '  <span class="mh-pill is-emerald">已就绪' + (totalSize > 0 ? ' · ' + esc(formatBytes(totalSize)) : '') + '</span>' +
             (draft.detectedRuntime ? '<span class="mh-pill">' + esc(draft.detectedRuntime) + '</span>' : '') +
             (draft.skippedCount > 0 ? '<span class="mh-pill">已忽略 ' + draft.skippedCount + ' 项</span>' : '') +
             '</div>' +
             '<div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">' + esc(draft.detectedSummary) + '</div>'
-          : '<div style="font-size:13.5px;font-weight:500;color:var(--text-primary);">拖拽本地 MCP 项目目录、源码文件或 .zip 归档包到此处</div>' +
-            '<div style="font-size:12px;color:var(--text-muted);margin-top:4px;">自动识别 <code class="mh-mono" style="color:var(--text-secondary);">package.json</code> / <code class="mh-mono" style="color:var(--text-secondary);">pyproject.toml</code> / <code class="mh-mono" style="color:var(--text-secondary);">mcp.json</code> 并预填启动入口</div>') +
+          : '<div style="font-size:13.5px;font-weight:500;color:var(--text-primary);">拖拽项目目录、源码或超大 .tar.gz / .zip 离线包（支持 10GB 二进制流 &amp; 本机 SSH 直传）</div>' +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:4px;">自动解包并识别 <code class="mh-mono" style="color:var(--text-secondary);">deploy.sh</code> / <code class="mh-mono" style="color:var(--text-secondary);">package.json</code> / <code class="mh-mono" style="color:var(--text-secondary);">pyproject.toml</code> / <code class="mh-mono" style="color:var(--text-secondary);">mcp.json</code></div>') +
         '      </div>' +
         '    </div>' +
         '    <div class="mh-dropzone-actions">' +
-        '      <button type="button" class="mh-btn mh-btn-sm" data-action="pick-files"><span class="material-symbols-outlined" style="font-size:15px;">description</span><span>选择文件</span></button>' +
+        '      <button type="button" class="mh-btn mh-btn-sm" data-action="ssh-channel-upload" style="color:var(--accent);border-color:var(--border-accent);font-weight:600;" title="唤起本机 Deployer 原生文件选择器并通过 OpenSSH SCP 加密通道直传超大包">' +
+        '        <span class="material-symbols-outlined" style="font-size:15px;">terminal</span>' +
+        '        <span>走 SSH 通道直传</span>' +
+        '      </button>' +
+        '      <button type="button" class="mh-btn mh-btn-sm" data-action="pick-files"><span class="material-symbols-outlined" style="font-size:15px;">description</span><span>选择文件/大包</span></button>' +
         '      <button type="button" class="mh-btn mh-btn-sm" data-action="pick-dir"><span class="material-symbols-outlined" style="font-size:15px;">folder_open</span><span>选择目录</span></button>' +
+        '      <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-action="pick-remote-archive" title="直接挂载服务器上已上传的离线包路径"><span class="material-symbols-outlined" style="font-size:15px;">dns</span><span>服务端路径</span></button>' +
         (hasFiles
           ? '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-action="toggle-file-list">' + (draft.fileListExpanded ? '收起清单' : '查看文件 (' + draft.files.length + ')') + '</button>'
           : '') +
@@ -1755,11 +2066,12 @@
           : '') +
         '    </div>' +
         '  </div>' +
+        sshBannerHtml +
         '  <div class="mh-dropzone-foot">' +
-        '    <span style="font-size:12px;color:var(--text-muted);">想直接体验端到端真实上传与远程 Agent 握手？</span>' +
+        '    <span style="font-size:12px;color:var(--text-muted);">支持数百 MB ~ GB 级离线包（如 DVT / 自带运行时包）：可直接选文件走二进制流，或点「走 SSH 通道直传」</span>' +
         '    <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-action="load-sample" style="color:var(--accent);border-color:var(--border-accent);">' +
         '      <span class="material-symbols-outlined" style="font-size:15px;">science</span>' +
-        '      <span>加载示例本地 MCP 包 (echo-tools-mcp)</span>' +
+        '      <span>加载示例包 (echo-tools-mcp)</span>' +
         '    </button>' +
         '  </div>' +
         fileListHtml +
@@ -2585,7 +2897,7 @@
     var sourceType = draft.sourceType;
     if (draft.activeTab === 'mcp-json') sourceType = 'mcp-json';
     else if (draft.activeTab === 'package') sourceType = 'package';
-    else if (draft.archiveBase64) sourceType = 'archive';
+    else if (draft.archiveFile || draft.remoteArchivePath || draft.archiveBase64) sourceType = 'archive';
     else sourceType = 'files';
 
     return {
@@ -2601,11 +2913,13 @@
           })
         : [],
       archiveName: sourceType === 'archive' ? draft.archiveName : '',
+      archiveFile: sourceType === 'archive' ? (draft.archiveFile || null) : null,
+      remoteArchivePath: sourceType === 'archive' ? (draft.remoteArchivePath || '') : '',
       archiveBase64: sourceType === 'archive' ? draft.archiveBase64 : '',
       transport: draft.transport,
       bridgeMode: draft.transport === 'stdio' ? draft.bridgeMode : 'passthrough',
       upstreamPort: draft.transport === 'stdio' ? 0 : (Number(draft.upstreamPort) || 3001),
-      command: draft.command.trim() || 'node',
+      command: draft.command.trim() || (sourceType === 'archive' ? 'auto' : 'node'),
       args: parseArgsString(draft.argsText),
       env: envObj,
       installCmd: draft.installCmd.trim(),
@@ -3820,10 +4134,20 @@
           renderUploadSourceBody(container);
           return;
         }
+        if (act === 'ssh-channel-upload') {
+          triggerSshChannelUpload(container, ctx);
+          return;
+        }
+        if (act === 'pick-remote-archive') {
+          openRemoteArchivePickerModal(container, ctx);
+          return;
+        }
         if (act === 'clear-files') {
           draft.files = [];
           draft.archiveName = '';
           draft.archiveBase64 = '';
+          draft.archiveFile = null;
+          draft.remoteArchivePath = '';
           draft.archiveSize = 0;
           draft.skippedCount = 0;
           draft.sourceLabel = '';

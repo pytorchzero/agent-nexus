@@ -200,7 +200,7 @@
   function normalizeSettings(raw) {
     var s = raw || {};
     return {
-      themeVariant: s.themeVariant || 'obsidian',
+      themeVariant: s.themeVariant || 'light',
       accentColor: normalizeHex(s.accentColor) || '#22D3EE',
       density: s.density || 'comfortable',
       monoFont: s.monoFont || 'JetBrains Mono',

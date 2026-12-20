@@ -3656,6 +3656,10 @@
                     '<span class="material-symbols-outlined" data-lc-probe-icon style="font-size:15px">refresh</span>' +
                     '<span>重新探测</span>' +
                   '</button>' +
+                  '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" onclick="window.MCPRelay&&window.MCPRelay.pairLocalBridge&&window.MCPRelay.pairLocalBridge(this.parentElement.querySelector(\'[data-lc-url]\').value)">' +
+                    '<span class="material-symbols-outlined" style="font-size:15px">verified_user</span>' +
+                    '<span>一键授权当前网页</span>' +
+                  '</button>' +
                   '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="/downloads/agent-nexus-deployer.exe" download="agent-nexus-deployer.exe" style="text-decoration:none">' +
                     '<span class="material-symbols-outlined" style="font-size:15px">download</span>' +
                     '<span>下载本机助手 EXE</span>' +

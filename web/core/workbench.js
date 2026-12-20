@@ -2135,6 +2135,37 @@
     hydrateAndMountShell();
   }
 
+  function pairLocalBridgeNow(baseUrl) {
+    var base = String(baseUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '') || 'http://127.0.0.1:17880';
+    var originParam = (global.location && global.location.origin) ? ('?trustOrigin=' + encodeURIComponent(global.location.origin)) : '';
+    if (typeof global.fetch !== 'function') {
+      global.open(base + '/' + originParam, '_blank');
+      return Promise.resolve({ ok: false });
+    }
+    toast(tr('正在向本机助手发起授权请求，请留意桌面弹出的确认窗口…', 'Requesting authorization from Local Bridge — check your desktop dialog…'), 'info', 2800);
+    return global.fetch(base + '/api/bridge/request-trust', {
+      method: 'POST',
+      headers: { Accept: 'application/json' }
+    }).then(function (r) {
+      if (r.status === 404) {
+        toast(tr('当前运行的本机助手为旧版本，请先关闭旧窗口并在右上角「本机助手 EXE」重新下载最新版（或在打开的 127.0.0.1:17880 面板中保存一次当前服务器 IP）', 'Your running Local Bridge is an older build. Re-download the latest EXE from top-right "Bridge EXE", or save this server IP once in 127.0.0.1:17880.'), 'warning', 5200);
+        global.open(base + '/' + originParam, '_blank');
+        return { ok: false, legacy: true };
+      }
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok && d && d.ok) {
+          toast(tr('已成功授权并永久信任当前网页地址！', 'Successfully authorized and trusted this server permanently!'), 'success', 3000);
+          return { ok: true };
+        }
+        global.open(base + '/' + originParam, '_blank');
+        return { ok: false };
+      });
+    }).catch(function () {
+      toast(tr('未检测到本机助手运行 (127.0.0.1:17880)，请先下载并双击启动 agent-nexus-deployer.exe', 'Local Bridge is not running on 127.0.0.1:17880. Download and run agent-nexus-deployer.exe first.'), 'warning', 4200);
+      return { ok: false, offline: true };
+    });
+  }
+
   function openDeployerDownloadModal() {
     ui.openModal({
       title: tr('下载 Windows 本机桥接与部署助手', 'Download Windows Local Bridge & Deployer'),
@@ -2145,6 +2176,7 @@
           loading: true,
           localOnline: false,
           originTrusted: false,
+          legacyExe: false,
           pairing: false,
           serverHosted: false,
           sizeBytes: null,
@@ -2164,7 +2196,9 @@
             : (state.localOnline
                 ? (state.originTrusted
                     ? '<span class="wb-badge wb-badge-emerald"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">check_circle</span>' + escapeHtml(tr('当前电脑本机助手已在线并已授权 (127.0.0.1:17880)', 'Local Bridge Online & Trusted on This PC')) + '</span>'
-                    : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">shield_lock</span>' + escapeHtml(tr('本机助手已运行，首次连接需点击右侧授权当前网页', 'Local Bridge Running — Click Pair on the right to trust this server')) + '</span>')
+                    : (state.legacyExe
+                        ? '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">warning</span>' + escapeHtml(tr('检测到旧版 EXE 运行中 — 请关闭旧进程并下载下方新版 EXE', 'Older EXE running — Close it & download latest EXE below')) + '</span>'
+                        : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">shield_lock</span>' + escapeHtml(tr('本机助手已运行，请点击右侧「一键授权当前网页」', 'Local Bridge Running — Click "Authorize This Server"')) + '</span>'))
                 : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">info</span>' + escapeHtml(tr('当前电脑未运行本机助手 (127.0.0.1:17880) — 下载双击即可启用', 'Local Bridge Not Running on This PC — Download & run to enable')) + '</span>');
 
           var cmdText = '.\\agent-nexus-deployer.exe --port 17880';
@@ -2173,14 +2207,12 @@
             '<div style="display:flex;flex-direction:column;gap:14px">' +
               '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">' +
                 localBadge +
-                (state.localOnline
-                  ? '<div style="display:inline-flex;align-items:center;gap:6px">' +
-                      (!state.originTrusted
-                        ? '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" id="wb-pair-local-bridge-btn"' + (state.pairing ? ' disabled' : '') + '><span class="material-symbols-outlined" style="font-size:14px">verified_user</span><span>' + escapeHtml(state.pairing ? tr('正在弹窗授权…', 'Authorizing…') : tr('一键授权当前网页', 'Authorize This Server')) + '</span></button>'
-                        : '') +
-                      '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="http://127.0.0.1:17880/' + (!state.originTrusted && global.location ? ('?trustOrigin=' + encodeURIComponent(global.location.origin)) : '') + '" target="_blank" rel="noopener" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">open_in_new</span><span>' + escapeHtml(tr('打开本机部署器面板', 'Open Local Deployer UI')) + '</span></a>' +
-                    '</div>'
-                  : '') +
+                '<div style="display:inline-flex;align-items:center;gap:6px">' +
+                  '<button type="button" class="wb-btn ' + (state.originTrusted ? 'wb-btn-ghost' : 'wb-btn-primary') + ' wb-btn-sm" id="wb-pair-local-bridge-btn"' + (state.pairing ? ' disabled' : '') + '><span class="material-symbols-outlined" style="font-size:14px">verified_user</span><span>' + escapeHtml(state.pairing ? tr('正在弹窗授权…', 'Authorizing…') : tr('一键授权当前网页', 'Authorize This Server')) + '</span></button>' +
+                  (state.localOnline
+                    ? '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="http://127.0.0.1:17880/' + (!state.originTrusted && global.location ? ('?trustOrigin=' + encodeURIComponent(global.location.origin)) : '') + '" target="_blank" rel="noopener" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">open_in_new</span><span>' + escapeHtml(tr('打开本机部署器面板', 'Open Local Deployer UI')) + '</span></a>'
+                    : '') +
+                '</div>' +
               '</div>' +
               '<div style="padding:14px;border-radius:10px;background:var(--bg-elevated, var(--surface-2));border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:10px">' +
                 '<div style="font-weight:600;font-size:13.5px;color:var(--text-primary)">' + escapeHtml(tr('选择下载通道', 'Choose Download Channel')) + '</div>' +
@@ -2231,25 +2263,15 @@
             pairBtn.addEventListener('click', function () {
               state.pairing = true;
               draw();
-              global.fetch('http://127.0.0.1:17880/api/bridge/request-trust', { method: 'POST', headers: { Accept: 'application/json' } })
-                .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok && d.ok }; }); })
-                .then(function (res) {
-                  state.pairing = false;
-                  if (res.ok) {
-                    state.originTrusted = true;
-                    toast(tr('已成功授权并永久记住当前服务端地址！', 'Trusted and bound current server permanently!'), 'success');
-                  } else if (global.location) {
-                    global.open('http://127.0.0.1:17880/?trustOrigin=' + encodeURIComponent(global.location.origin), '_blank');
-                  }
-                  draw();
-                })
-                .catch(function () {
-                  state.pairing = false;
-                  if (global.location) {
-                    global.open('http://127.0.0.1:17880/?trustOrigin=' + encodeURIComponent(global.location.origin), '_blank');
-                  }
-                  draw();
-                });
+              pairLocalBridgeNow('http://127.0.0.1:17880').then(function (res) {
+                state.pairing = false;
+                if (res && res.ok) {
+                  state.localOnline = true;
+                  state.originTrusted = true;
+                  state.legacyExe = false;
+                }
+                draw();
+              });
             });
           }
         }
@@ -2272,7 +2294,8 @@
           var info = res[0];
           var ping = res[1];
           state.localOnline = Boolean(ping && ping.ok);
-          state.originTrusted = Boolean(ping && ping.originTrusted !== false);
+          state.legacyExe = Boolean(ping && ping.ok && typeof ping.originTrusted !== 'boolean');
+          state.originTrusted = Boolean(ping && ping.originTrusted === true);
           if (info && info.ok) {
             state.serverHosted = Boolean(info.localHosted);
             state.sizeBytes = info.sizeBytes || null;
@@ -2294,6 +2317,7 @@
   global.MCPRelay.navigate = navigate;
   global.MCPRelay.openPalette = openPalette;
   global.MCPRelay.openDeployerDownloadModal = openDeployerDownloadModal;
+  global.MCPRelay.pairLocalBridge = pairLocalBridgeNow;
   global.MCPRelay.boot = boot;
   global.AgentNexus = global.MCPRelay;
 })(window);

@@ -802,6 +802,7 @@
         statusFilter: initParams.status || 'all',
         selectedDispatchServerId: '',
         syncingAudit: false,
+        auditPersistent: true,
         autoRefresh: true,
         autoRefreshSec: 5,
         lastAuditSyncAt: null,
@@ -812,11 +813,25 @@
       var destroyed = false;
       var lastRenderedAuditSig = '';
 
+      function renderPersistentAuditBadgeHtml(state) {
+        var isLive = Boolean(state && state.settings && state.settings.connectionMode === 'live');
+        if (!isLive || !uiState.auditPersistent || uiState.activeTab !== 'audit') {
+          return '';
+        }
+        return (
+          '<span class="wb-badge wb-badge-emerald" title="审计事件实时落盘保存至服务端 audit-log.jsonl，服务重启后历史记录不丢失">' +
+            '<span class="material-symbols-outlined" style="font-size:13px">hard_drive</span>' +
+            '服务端持久化日志 (audit-log.jsonl)' +
+          '</span>'
+        );
+      }
+
       function computeAuditSig(state) {
         var list = getFilteredEvents(state);
         var first = list[0] ? (list[0].id + ':' + list[0].ts) : '';
         var last = list.length > 1 ? (list[list.length - 1].id + ':' + list[list.length - 1].ts) : '';
-        return list.length + '|' + (state.auditEvents ? state.auditEvents.length : 0) + '|' + first + '|' + last;
+        var isLive = Boolean(state && state.settings && state.settings.connectionMode === 'live');
+        return list.length + '|' + (state.auditEvents ? state.auditEvents.length : 0) + '|' + first + '|' + last + '|' + (isLive ? '1' : '0') + '|' + (uiState.auditPersistent ? '1' : '0');
       }
 
       function getState() {
@@ -1358,6 +1373,7 @@
                 '</button>' +
               '</div>' +
               '<div class="obs-tab-meta">' +
+                '<span data-obs-persist-badge>' + renderPersistentAuditBadgeHtml(state) + '</span>' +
                 '<span class="wb-dot wb-dot-' + ((state.settings && state.settings.connectionMode === 'live') ? 'emerald' : 'violet') + '"></span>' +
                 '<span data-obs-sync-meta>' + esc(syncMetaText) + '</span>' +
               '</div>' +
@@ -1381,6 +1397,10 @@
         var nextSig = computeAuditSig(state);
         var countEl = container.querySelector('[data-obs-audit-count]');
         if (countEl) countEl.textContent = String((state.auditEvents || []).length);
+        var persistBadgeEl = container.querySelector('[data-obs-persist-badge]');
+        if (persistBadgeEl) {
+          persistBadgeEl.innerHTML = renderPersistentAuditBadgeHtml(state);
+        }
         var metaEl = container.querySelector('[data-obs-sync-meta]');
         if (metaEl && uiState.lastAuditSyncAt) {
           var isLiveNow = state.settings && state.settings.connectionMode === 'live';
@@ -1821,6 +1841,8 @@
         var totalFetched = 0;
         var okNodes = 0;
         var failedNodes = [];
+        var anyLiveRes = false;
+        var persistentFlag = true;
 
         // Fetch sequentially so store updates remain strictly deterministic
         var chain = Promise.resolve();
@@ -1829,6 +1851,12 @@
             return ctx.adapter.fetchAuditEvents(srv, 200, { silent: !!silent }).then(
               function (res) {
                 var list = (res && Array.isArray(res.events)) ? res.events : [];
+                if (isLive && res && typeof res === 'object') {
+                  anyLiveRes = true;
+                  if (res.persistent === false) {
+                    persistentFlag = false;
+                  }
+                }
                 totalFetched += list.length;
                 okNodes++;
               },
@@ -1842,6 +1870,9 @@
         chain.then(function () {
           uiState.syncingAudit = false;
           if (destroyed) return;
+          if (isLive && anyLiveRes) {
+            uiState.auditPersistent = persistentFlag;
+          }
           uiState.lastAuditSyncAt = new Date().toISOString();
           if (!silent) {
             if (okNodes > 0 && failedNodes.length === 0) {
@@ -2100,6 +2131,7 @@
       activeApi = {
         openWebhookModal: openWebhookModal,
         syncRemoteAudit: syncRemoteAudit,
+        fetchRemoteAudit: syncRemoteAudit,
         refreshFromStore: function () {
           if (destroyed) return;
           if (uiState.activeTab === 'audit' && container.querySelector('[data-obs-table]')) {

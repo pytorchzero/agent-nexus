@@ -22,11 +22,67 @@
   var REMOTE_DIR_PRESETS = [
     { path: '~/.claude', label: 'Claude Code' },
     { path: '~/.codex', label: 'Codex' },
-    { path: '~/.agents', label: 'Universal (.agents)' },
+    { path: '~/.agents', label: '通用 .agents' },
     { path: '~/.cursor', label: 'Cursor' },
     { path: '~/.gemini/antigravity', label: 'Antigravity' },
-    { path: '~', label: 'Home (~)' }
+    { path: '~', label: '主目录 (~)' }
   ];
+
+  var LOCAL_DEPLOYER_URL_KEY = 'mcp_relay_magpie_deployer_url_v1';
+  var DEFAULT_LOCAL_DEPLOYER_URL = 'http://127.0.0.1:17880';
+
+  function loadSavedLocalDeployerUrl() {
+    try {
+      var saved = global.localStorage && global.localStorage.getItem(LOCAL_DEPLOYER_URL_KEY);
+      if (saved && String(saved).trim()) {
+        return String(saved).trim().replace(/\/+$/, '');
+      }
+    } catch (_) {}
+    return DEFAULT_LOCAL_DEPLOYER_URL;
+  }
+
+  function saveLocalDeployerUrl(rawUrl) {
+    var clean = String(rawUrl || '').trim().replace(/\/+$/, '') || DEFAULT_LOCAL_DEPLOYER_URL;
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(LOCAL_DEPLOYER_URL_KEY, clean);
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function formatLocalClientDisplayName(target) {
+    var t = target || {};
+    var c = String(t.client || '').toLowerCase();
+    if (c === 'claude' || c === 'claude-code') return 'Claude Code';
+    if (c === 'codex') return 'Codex';
+    if (c === 'antigravity' || c === 'gemini') return 'Antigravity';
+    if (c === 'cursor') return 'Cursor';
+    if (c === 'agents' || c === '.agents') return '通用 .agents';
+    var raw = String(t.clientName || t.label || t.client || '客户端');
+    if (/universal\s*\.agents/i.test(raw)) return '通用 .agents';
+    if (/openai\s+codex/i.test(raw)) return 'Codex';
+    if (/antigravity/i.test(raw)) return 'Antigravity';
+    return raw;
+  }
+
+  function formatLocalClientEnvGroup(target) {
+    var t = target || {};
+    if (t.env === 'wsl') {
+      return 'WSL · ' + String(t.distro || 'Linux');
+    }
+    if (t.env === 'windows' || t.env === 'win32') {
+      return 'Windows 本机';
+    }
+    return '本机宿主环境';
+  }
+
+  function extractBaseFileLabel(fullPath, fallback) {
+    var p = String(fullPath || '').trim().replace(/\\/g, '/');
+    if (!p) return fallback || '';
+    var parts = p.split('/').filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : (fallback || p);
+  }
 
   var RULE_FILE_SUGGESTIONS = [
     'CLAUDE.md',
@@ -842,7 +898,36 @@
       '.ac-srv-pick-left { display: flex; align-items: center; gap: 10px; min-width: 0; }',
       '.ac-srv-pick input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; }',
       '.ac-inline-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }',
-      '.ac-inline-toggle input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }'
+      '.ac-inline-toggle input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }',
+
+      /* Windows + WSL Local Multi-Client Sync Modal */
+      '.ac-lc-modal { display: flex; flex-direction: column; gap: 14px; }',
+      '.ac-lc-bridge-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-subtle); }',
+      '.ac-lc-bridge-bar .wb-input { flex: 1; min-width: 210px; height: 34px; font-size: 12.5px; }',
+      '.ac-lc-summary-card { padding: 12px 14px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-default); display: flex; flex-direction: column; gap: 7px; }',
+      '.ac-lc-summary-headline { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.ac-lc-note { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-secondary); }',
+      '.ac-lc-targets-box { background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }',
+      '.ac-lc-targets-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--border-subtle); }',
+      '.ac-lc-targets-scroll { display: flex; flex-direction: column; gap: 10px; max-height: 290px; overflow-y: auto; padding-right: 2px; }',
+      '.ac-lc-group { display: flex; flex-direction: column; gap: 6px; }',
+      '.ac-lc-group-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 2px 0; }',
+      '.ac-lc-row { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 130ms ease, background 130ms ease; user-select: none; }',
+      '.ac-lc-row:hover { border-color: var(--border-strong); }',
+      '.ac-lc-row.is-checked { border-color: var(--accent-border); background: var(--accent-soft); }',
+      '.ac-lc-row input[type="checkbox"] { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer; }',
+      '.ac-lc-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }',
+      '.ac-lc-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }',
+      '.ac-lc-row-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.ac-lc-row-paths { display: flex; flex-direction: column; gap: 2px; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }',
+      '.ac-lc-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.ac-lc-res-box { padding: 11px 13px; border-radius: 10px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); display: flex; flex-direction: column; gap: 8px; }',
+      '.ac-lc-res-box.is-warn { background: var(--amber-soft); border-color: var(--amber-border); }',
+      '.ac-lc-res-list { display: flex; flex-direction: column; gap: 5px; max-height: 140px; overflow-y: auto; }',
+      '.ac-lc-res-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 9px; border-radius: 7px; background: var(--bg-card); border: 1px solid var(--border-subtle); font-size: 12px; }',
+      '.ac-lc-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--border-subtle); }',
+      '@keyframes acLcSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
+      '.ac-lc-spin { animation: acLcSpin 1s linear infinite; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -1151,6 +1236,9 @@
                       '<button type="button" class="wb-btn wb-btn-sm wb-btn-primary" data-rule-act="edit" data-rule-id="' + esc(rule.id) + '">' +
                         '<span class="material-symbols-outlined" style="font-size:14px">edit_note</span><span>编辑内容</span>' +
                       '</button>' +
+                      '<button type="button" class="wb-btn wb-btn-sm" data-action="sync-rule-local" data-id="' + esc(rule.id) + '">' +
+                        '<span class="material-symbols-outlined" style="font-size:14px">devices</span><span>写入本机 + WSL</span>' +
+                      '</button>' +
                       '<button type="button" class="wb-btn wb-btn-sm" data-rule-act="push" data-rule-id="' + esc(rule.id) + '">' +
                         '<span class="material-symbols-outlined" style="font-size:14px">cloud_upload</span><span>推送至服务器</span>' +
                       '</button>' +
@@ -1220,10 +1308,13 @@
                   '<div class="ac-profile-nav-counts">' +
                     '<span>' + validMcps + ' MCP</span>' +
                     '<span>·</span>' +
-                    '<span>' + validRules + ' Rules</span>' +
+                    '<span>' + validRules + ' 规则</span>' +
                     '<span>·</span>' +
-                    '<span>' + validSkills + ' Skills</span>' +
+                    '<span>' + validSkills + ' 技能</span>' +
                   '</div>' +
+                  '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="apply-profile-local" data-id="' + esc(pr.id) + '" style="width:100%;justify-content:center;margin-top:2px">' +
+                    '<span class="material-symbols-outlined" style="font-size:14px">rocket_launch</span><span>一键落地本机 + WSL</span>' +
+                  '</button>' +
                   '<div class="ac-profile-nav-actions">' +
                     (!pr.isDefault
                       ? '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-prof-act="set-default" data-prof-id="' + esc(pr.id) + '" style="height:26px;padding:0 8px;font-size:11.5px"><span class="material-symbols-outlined" style="font-size:13px">star_outline</span><span>设为默认</span></button>'
@@ -1401,7 +1492,7 @@
                     '<div class="ac-check-title">' +
                       '<span>' + esc(r.name) + '</span>' +
                     '</div>' +
-                    '<div class="ac-check-sub">' + esc(r.targetFile) + ' · ' + (r.scope === 'project' ? 'Project' : 'Global') + '</div>' +
+                    '<div class="ac-check-sub">' + esc(r.targetFile) + ' · ' + (r.scope === 'project' ? '项目级' : '全局') + '</div>' +
                   '</div>' +
                 '</label>'
               );
@@ -1411,6 +1502,7 @@
           ? '<div style="font-size:12px;color:var(--text-muted);padding:12px 4px;line-height:1.6">云端 Skill 库为空。<br /><button type="button" class="wb-btn wb-btn-sm" data-action="goto-skills" style="margin-top:8px">前往 Skill 同步</button></div>'
           : skills.map(function (sk) {
               var checked = boundSkillSlugs.indexOf(sk.slug) !== -1;
+              var skFileCount = Number(sk.fileCount) || (Array.isArray(sk.files) ? sk.files.length : 0);
               return (
                 '<label class="ac-check-row' + (checked ? ' is-checked' : '') + '">' +
                   '<input type="checkbox" data-bind-kind="skill" data-bind-val="' + esc(sk.slug) + '"' + (checked ? ' checked' : '') + ' />' +
@@ -1419,7 +1511,7 @@
                       '<span class="wb-mono">' + esc(sk.slug) + '</span>' +
                       '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">v' + esc(sk.version || '1.0.0') + '</span>' +
                     '</div>' +
-                    '<div class="ac-check-sub">' + esc(sk.description || ((sk.files || []).length + ' files')) + '</div>' +
+                    '<div class="ac-check-sub">' + esc(sk.description || (skFileCount + ' 个文件')) + '</div>' +
                   '</div>' +
                 '</label>'
               );
@@ -1443,9 +1535,12 @@
                       '<span>' + esc(activeProfile.name) + '</span>' +
                       (activeProfile.isDefault ? '<span class="wb-badge wb-badge-cyan">默认场景档</span>' : '') +
                     '</div>' +
-                    '<div class="ac-panel-sub">' + esc(activeProfile.description || '点击下方复选框即可实时绑定 MCP 服务、Rules 与 Skills，修改即时保存。') + '</div>' +
+                    '<div class="ac-panel-sub">' + esc(activeProfile.description || '点击下方复选框即可实时绑定 MCP 服务、规则与技能，修改即时保存。') + '</div>' +
                   '</div>' +
                   '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                    '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="apply-profile-local" data-id="' + esc(activeProfile.id) + '">' +
+                      '<span class="material-symbols-outlined" style="font-size:14px">rocket_launch</span><span>一键落地本机 + WSL</span>' +
+                    '</button>' +
                     (!activeProfile.isDefault
                       ? '<button type="button" class="wb-btn wb-btn-sm" data-prof-act="set-default" data-prof-id="' + esc(activeProfile.id) + '"><span class="material-symbols-outlined" style="font-size:14px">star_outline</span><span>设为默认</span></button>'
                       : '') +
@@ -2365,6 +2460,940 @@
         });
       }
 
+      /* ---------------- Windows + WSL Local Multi-Client Rule & Profile Sync Modals ---------------- */
+
+      function callDiscoverLocalClients(deployerUrl) {
+        var base = saveLocalDeployerUrl(deployerUrl);
+        if (ctx.adapter && typeof ctx.adapter.discoverLocalClients === 'function') {
+          return ctx.adapter.discoverLocalClients(base);
+        }
+        return global.fetch(base + '/api/local-clients/discover', {
+          method: 'GET',
+          headers: { Accept: 'application/json' }
+        }).then(
+          function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok || (data && data.ok === false)) {
+                throw new Error((data && (data.error || data.message)) || ('探测本地客户端失败 (HTTP ' + res.status + ')'));
+              }
+              return Object.assign({ ok: true, deployerUrl: base }, data || {});
+            });
+          },
+          function () {
+            var st = getState();
+            var isLive = Boolean(st && st.settings && st.settings.connectionMode === 'live');
+            if (!isLive) {
+              return {
+                ok: true,
+                hostName: 'Desktop-Win11',
+                platform: 'win32',
+                wslDistros: ['Rocky-EDA'],
+                targets: [
+                  { id: 'win:claude', env: 'windows', distro: null, client: 'claude', clientName: 'Claude Code', skillsDir: 'C:\\Users\\dev\\.claude\\skills', rulesFile: 'C:\\Users\\dev\\.claude\\CLAUDE.md', mcpConfigFile: 'C:\\Users\\dev\\.claude.json', detected: true, existingSkillsCount: 4 },
+                  { id: 'win:codex', env: 'windows', distro: null, client: 'codex', clientName: 'Codex', skillsDir: 'C:\\Users\\dev\\.codex\\skills', rulesFile: 'C:\\Users\\dev\\.codex\\AGENTS.md', mcpConfigFile: 'C:\\Users\\dev\\.codex\\config.toml', detected: true, existingSkillsCount: 3 },
+                  { id: 'win:antigravity', env: 'windows', distro: null, client: 'antigravity', clientName: 'Antigravity', skillsDir: 'C:\\Users\\dev\\.gemini\\config\\skills', rulesFile: 'C:\\Users\\dev\\.gemini\\GEMINI.md', mcpConfigFile: 'C:\\Users\\dev\\.gemini\\antigravity\\mcp_config.json', detected: true, existingSkillsCount: 2 },
+                  { id: 'win:cursor', env: 'windows', distro: null, client: 'cursor', clientName: 'Cursor', skillsDir: 'C:\\Users\\dev\\.cursor\\skills', rulesFile: 'C:\\Users\\dev\\.cursor\\rules\\agent-nexus.mdc', mcpConfigFile: 'C:\\Users\\dev\\.cursor\\mcp.json', detected: false, existingSkillsCount: 0 },
+                  { id: 'win:agents', env: 'windows', distro: null, client: 'agents', clientName: '通用 .agents', skillsDir: 'C:\\Users\\dev\\.agents\\skills', rulesFile: 'C:\\Users\\dev\\.agents\\AGENTS.md', mcpConfigFile: null, detected: true, existingSkillsCount: 2 },
+                  { id: 'wsl:Rocky-EDA:eda:claude', env: 'wsl', distro: 'Rocky-EDA', user: 'eda', client: 'claude', clientName: 'Claude Code', skillsDir: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.claude\\skills', rulesFile: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.claude\\CLAUDE.md', mcpConfigFile: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.claude.json', detected: true, existingSkillsCount: 3 },
+                  { id: 'wsl:Rocky-EDA:eda:codex', env: 'wsl', distro: 'Rocky-EDA', user: 'eda', client: 'codex', clientName: 'Codex', skillsDir: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.codex\\skills', rulesFile: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.codex\\AGENTS.md', mcpConfigFile: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.codex\\config.toml', detected: true, existingSkillsCount: 2 }
+                ]
+              };
+            }
+            throw new Error('请先在本机启动 agent-nexus-deployer.exe（默认监听 127.0.0.1:17880），即可免选目录一键直写 Windows 本机与全部 WSL 发行版客户端。');
+          }
+        );
+      }
+
+      function callSyncToLocalClients(deployerUrl, payload) {
+        var base = saveLocalDeployerUrl(deployerUrl);
+        if (ctx.adapter && typeof ctx.adapter.syncToLocalClients === 'function') {
+          return ctx.adapter.syncToLocalClients(base, payload);
+        }
+        return global.fetch(base + '/api/local-clients/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: JSON.stringify(payload || {})
+        }).then(
+          function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok || (data && data.ok === false)) {
+                throw new Error((data && (data.error || data.message)) || ('写入本地客户端失败 (HTTP ' + res.status + ')'));
+              }
+              return Object.assign({ ok: true }, data || {});
+            });
+          },
+          function () {
+            var st = getState();
+            var isLive = Boolean(st && st.settings && st.settings.connectionMode === 'live');
+            if (!isLive) {
+              var tIds = Array.isArray(payload && payload.targetIds) ? payload.targetIds : [];
+              var rArr = Array.isArray(payload && payload.rules) ? payload.rules : [];
+              var sArr = Array.isArray(payload && payload.skills) ? payload.skills : [];
+              var gArr = Array.isArray(payload && payload.mcpGateways) ? payload.mcpGateways : [];
+              var fCnt = sArr.reduce(function (acc, s) { return acc + ((s && Array.isArray(s.files)) ? s.files.length : 0); }, 0);
+              return {
+                ok: true,
+                backupDir: '~/.agent-nexus-deployer/client-backups/mock-bak',
+                syncedAt: new Date().toISOString(),
+                results: tIds.map(function (tid) {
+                  var isWsl = tid.indexOf('wsl:') === 0;
+                  var isAgents = /:agents$/.test(tid);
+                  var parts = tid.split(':');
+                  return {
+                    targetId: tid,
+                    label: tid,
+                    env: isWsl ? 'wsl' : 'windows',
+                    distro: isWsl ? (parts[1] || 'WSL') : null,
+                    rulesWritten: rArr.length,
+                    skillsWritten: sArr.length,
+                    filesWritten: fCnt,
+                    gatewaysInjected: isAgents ? 0 : gArr.length,
+                    status: 'ok'
+                  };
+                })
+              };
+            }
+            throw new Error('无法连接本机 Deployer (' + base + ')，请确认 agent-nexus-deployer.exe 已在当前电脑启动');
+          }
+        );
+      }
+
+      function ensureSkillsBatchHydratedForProfile(skillList) {
+        var list = Array.isArray(skillList) ? skillList.filter(Boolean) : [];
+        if (list.length === 0) return Promise.resolve([]);
+        var slugs = list.map(function (s) { return s.slug || s.id; }).filter(Boolean);
+        var batchPromise;
+        if (ctx.store && typeof ctx.store.ensureSkillsBatchLoaded === 'function') {
+          batchPromise = Promise.resolve(ctx.store.ensureSkillsBatchLoaded(slugs));
+        } else if (ctx.store && typeof ctx.store.ensureSkillFilesLoaded === 'function') {
+          batchPromise = Promise.all(list.map(function (s) {
+            return Promise.resolve(ctx.store.ensureSkillFilesLoaded(s.id || s.slug));
+          }));
+        } else {
+          batchPromise = Promise.resolve(list);
+        }
+        return batchPromise.then(function (res) {
+          var resList = Array.isArray(res) ? res : (res && Array.isArray(res.skills) ? res.skills : null);
+          var latestSkills = getState().skills || [];
+          return list.map(function (orig) {
+            var fromRes = resList && resList.find(function (item) {
+              return item && (item.id === orig.id || item.slug === orig.slug);
+            });
+            if (fromRes && Array.isArray(fromRes.files) && !fromRes.files.some(function (f) { return Boolean(f && f.offloaded); })) {
+              return fromRes;
+            }
+            var fromStore = latestSkills.find(function (item) {
+              return item && (item.id === orig.id || item.slug === orig.slug);
+            });
+            return fromStore || fromRes || orig;
+          });
+        });
+      }
+
+      function groupDiscoveredClientTargets(targets) {
+        var groups = [];
+        var groupMap = {};
+        (Array.isArray(targets) ? targets : []).forEach(function (t) {
+          if (!t || !t.id) return;
+          var title = formatLocalClientEnvGroup(t);
+          if (!groupMap[title]) {
+            groupMap[title] = { title: title, env: t.env || 'windows', items: [] };
+            groups.push(groupMap[title]);
+          }
+          groupMap[title].items.push(t);
+        });
+        return groups;
+      }
+
+      function openSyncRuleLocalClientsModal(rule) {
+        if (!rule || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+
+        var mState = {
+          deployerUrl: loadSavedLocalDeployerUrl(),
+          discovering: false,
+          syncing: false,
+          errorMsg: '',
+          hostName: '',
+          targets: [],
+          selectedTargets: {},
+          syncResult: null,
+          disposed: false,
+          probeSeq: 0
+        };
+
+        ctx.ui.openModal({
+          title: '写入规则至本机 + WSL 客户端',
+          subtitle: (rule.name || rule.targetFile) + ' · ' + (rule.targetFile || 'CLAUDE.md'),
+          width: 720,
+          render: function (bodyEl, closeModal) {
+            bodyEl.innerHTML =
+              '<div class="ac-lc-modal">' +
+                '<div class="ac-lc-bridge-bar">' +
+                  '<span class="material-symbols-outlined" style="font-size:17px;color:var(--accent)">devices</span>' +
+                  '<input type="text" class="wb-input wb-mono" data-rlc-url value="' + esc(mState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" />' +
+                  '<button type="button" class="wb-btn wb-btn-sm" data-rlc-act="probe">' +
+                    '<span class="material-symbols-outlined" data-rlc-probe-icon style="font-size:15px">refresh</span>' +
+                    '<span>重新探测</span>' +
+                  '</button>' +
+                  '<span data-rlc-bridge-badge></span>' +
+                '</div>' +
+
+                '<div class="ac-lc-summary-card">' +
+                  '<div class="ac-lc-summary-headline">' +
+                    '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">article</span>' +
+                    '<span>待写入规则：' + esc(rule.name || rule.targetFile) + '</span>' +
+                    '<span class="wb-badge wb-badge-cyan wb-mono">' + esc(rule.targetFile || 'CLAUDE.md') + '</span>' +
+                    '<span class="wb-mono" style="font-size:11px;color:var(--text-muted);font-weight:400">' + countLines(rule.content) + ' 行 · ' + formatBytes(rule.content) + '</span>' +
+                  '</div>' +
+                  '<div class="ac-lc-note">' +
+                    '<span class="material-symbols-outlined" style="font-size:14px;color:var(--emerald)">shield_lock</span>' +
+                    '<span>覆盖已有规则文件前将自动生成 .bak 时间戳备份，WSL 目标自动标准化为 LF 换行</span>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div data-rlc-banner-slot></div>' +
+
+                '<div class="ac-lc-targets-box">' +
+                  '<div class="ac-lc-targets-head">' +
+                    '<span style="font-size:12.5px;font-weight:600;color:var(--text-primary);display:inline-flex;align-items:center;gap:6px">' +
+                      '<span class="material-symbols-outlined" style="font-size:15px;color:var(--accent)">laptop_mac</span>' +
+                      '<span>选择目标客户端环境</span>' +
+                    '</span>' +
+                    '<div style="display:inline-flex;gap:4px;flex-wrap:wrap">' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-rlc-sel="detected" style="height:24px;padding:0 7px;font-size:11px">全选已探测环境</button>' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-rlc-sel="all" style="height:24px;padding:0 7px;font-size:11px">全选</button>' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-rlc-sel="none" style="height:24px;padding:0 7px;font-size:11px">清空</button>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="ac-lc-targets-scroll" data-rlc-targets-slot></div>' +
+                '</div>' +
+
+                '<div class="ac-lc-footer" data-rlc-footer-slot></div>' +
+              '</div>';
+
+            var urlInput = bodyEl.querySelector('[data-rlc-url]');
+            var probeIcon = bodyEl.querySelector('[data-rlc-probe-icon]');
+            var bridgeBadge = bodyEl.querySelector('[data-rlc-bridge-badge]');
+            var bannerSlot = bodyEl.querySelector('[data-rlc-banner-slot]');
+            var targetsSlot = bodyEl.querySelector('[data-rlc-targets-slot]');
+            var footerSlot = bodyEl.querySelector('[data-rlc-footer-slot]');
+
+            function getSelectedIds() {
+              return mState.targets
+                .filter(function (t) { return Boolean(t && mState.selectedTargets[t.id]); })
+                .map(function (t) { return t.id; });
+            }
+
+            function renderModal() {
+              if (mState.disposed) return;
+              if (probeIcon) probeIcon.classList.toggle('ac-lc-spin', mState.discovering);
+
+              if (bridgeBadge) {
+                if (mState.discovering) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-cyan">探测中…</span>';
+                } else if (mState.errorMsg && mState.targets.length === 0) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-amber">未检测到本机桥接器</span>';
+                } else if (mState.targets.length > 0) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-emerald">本机桥接器已连接' + (mState.hostName ? (' · ' + esc(mState.hostName)) : '') + '</span>';
+                } else {
+                  bridgeBadge.innerHTML = '';
+                }
+              }
+
+              if (bannerSlot) {
+                if (mState.errorMsg) {
+                  bannerSlot.innerHTML =
+                    '<div class="ac-lc-res-box is-warn">' +
+                      '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--amber)">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px">warning</span>' +
+                        '<span>' + esc(mState.errorMsg) + '</span>' +
+                      '</div>' +
+                    '</div>';
+                } else if (mState.syncResult && Array.isArray(mState.syncResult.results)) {
+                  var resList = mState.syncResult.results;
+                  var errCount = resList.filter(function (r) { return r && r.status === 'error'; }).length;
+                  var targetLookup = {};
+                  mState.targets.forEach(function (t) { if (t && t.id) targetLookup[t.id] = t; });
+                  bannerSlot.innerHTML =
+                    '<div class="ac-lc-res-box' + (errCount > 0 ? ' is-warn' : '') + '">' +
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                        '<div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--text-primary)">' +
+                          '<span class="material-symbols-outlined" style="font-size:16px;color:' + (errCount > 0 ? 'var(--amber)' : 'var(--emerald)') + '">' + (errCount > 0 ? 'warning' : 'check_circle') + '</span>' +
+                          '<span>规则原子写入完成' + (mState.syncResult.backupDir ? ' · 已自动创建 .bak 备份' : '') + '</span>' +
+                        '</div>' +
+                        '<span class="wb-badge wb-badge-' + (errCount > 0 ? 'amber' : 'emerald') + '">成功 ' + (resList.length - errCount) + ' / ' + resList.length + '</span>' +
+                      '</div>' +
+                      '<div class="ac-lc-res-list">' +
+                        resList.map(function (r) {
+                          var tMeta = targetLookup[r.targetId] || r;
+                          var title = formatLocalClientEnvGroup(tMeta) + ' · ' + formatLocalClientDisplayName(tMeta);
+                          var ok = r.status !== 'error';
+                          return (
+                            '<div class="ac-lc-res-row">' +
+                              '<span style="font-weight:500;color:var(--text-primary)">' + esc(title) + '</span>' +
+                              (ok
+                                ? '<span class="wb-mono" style="font-size:11px;color:var(--emerald)">已写入 ' + esc(extractBaseFileLabel(tMeta.rulesFile, rule.targetFile || 'CLAUDE.md')) + '</span>'
+                                : '<span class="wb-mono" style="font-size:11px;color:var(--rose)">' + esc(r.error || '写入失败') + '</span>') +
+                            '</div>'
+                          );
+                        }).join('') +
+                      '</div>' +
+                    '</div>';
+                } else {
+                  bannerSlot.innerHTML = '';
+                }
+              }
+
+              if (targetsSlot) {
+                if (mState.discovering && mState.targets.length === 0) {
+                  targetsSlot.innerHTML =
+                    '<div style="padding:26px 14px;text-align:center;color:var(--text-secondary);font-size:12.5px;display:flex;flex-direction:column;align-items:center;gap:8px">' +
+                      '<span class="material-symbols-outlined ac-lc-spin" style="font-size:20px;color:var(--accent)">sync</span>' +
+                      '<span>正在探测本机与 WSL 客户端环境…</span>' +
+                    '</div>';
+                } else if (mState.targets.length === 0) {
+                  targetsSlot.innerHTML =
+                    '<div style="padding:24px 14px;text-align:center;color:var(--text-secondary);font-size:12.5px">请确认本机已运行 agent-nexus-deployer.exe（127.0.0.1:17880）后点击「重新探测」。</div>';
+                } else {
+                  var groups = groupDiscoveredClientTargets(mState.targets);
+                  targetsSlot.innerHTML = groups.map(function (grp) {
+                    var isWsl = grp.env === 'wsl';
+                    return (
+                      '<div class="ac-lc-group">' +
+                        '<div class="ac-lc-group-title">' +
+                          '<span style="display:inline-flex;align-items:center;gap:6px">' +
+                            '<span class="wb-dot wb-dot-' + (isWsl ? 'cyan' : 'emerald') + '"></span>' +
+                            '<span>' + esc(grp.title) + '</span>' +
+                          '</span>' +
+                          '<span class="wb-mono" style="font-size:10.5px;color:var(--text-muted)">' + grp.items.length + ' 个客户端</span>' +
+                        '</div>' +
+                        grp.items.map(function (t) {
+                          var checked = Boolean(mState.selectedTargets[t.id]);
+                          var cName = formatLocalClientDisplayName(t);
+                          var userSuffix = (t.env === 'wsl' && t.user) ? (' (' + t.user + ')') : '';
+                          var rulesFileBase = extractBaseFileLabel(t.rulesFile, rule.targetFile || 'CLAUDE.md');
+                          return (
+                            '<label class="ac-lc-row' + (checked ? ' is-checked' : '') + '">' +
+                              '<input type="checkbox" data-rlc-cb="' + esc(t.id) + '"' + (checked ? ' checked' : '') + ' />' +
+                              '<div class="ac-lc-row-body">' +
+                                '<div class="ac-lc-row-top">' +
+                                  '<span class="ac-lc-row-name">' +
+                                    '<span>' + esc(cName + userSuffix) + '</span>' +
+                                    (t.detected
+                                      ? '<span class="wb-badge wb-badge-emerald" style="font-size:10px;padding:1px 6px">目录已存在</span>'
+                                      : '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">写入时自动创建</span>') +
+                                  '</span>' +
+                                  '<span class="wb-badge wb-badge-cyan wb-mono" style="font-size:10.5px;padding:1px 7px">' + esc(rulesFileBase) + '</span>' +
+                                '</div>' +
+                                '<div class="ac-lc-row-paths">' +
+                                  '<div class="ac-lc-row-path" title="' + esc(t.rulesFile || '') + '">目标规则文件：' + esc(t.rulesFile || ('~/' + rulesFileBase)) + '</div>' +
+                                '</div>' +
+                              '</div>' +
+                            '</label>'
+                          );
+                        }).join('') +
+                      '</div>'
+                    );
+                  }).join('');
+                }
+              }
+
+              if (footerSlot) {
+                var selIds = getSelectedIds();
+                var disabled = mState.discovering || mState.syncing || selIds.length === 0;
+                footerSlot.innerHTML =
+                  '<span style="font-size:12px;color:var(--text-secondary)">已选 <strong style="color:var(--text-primary)">' + selIds.length + '</strong> 个客户端目标</span>' +
+                  '<div style="display:flex;align-items:center;gap:8px">' +
+                    '<button type="button" class="wb-btn wb-btn-ghost" data-rlc-act="close">' + (mState.syncResult ? '完成' : '取消') + '</button>' +
+                    '<button type="button" class="wb-btn wb-btn-primary" data-rlc-act="sync"' + (disabled ? ' disabled' : '') + '>' +
+                      '<span class="material-symbols-outlined' + (mState.syncing ? ' ac-lc-spin' : '') + '" style="font-size:15px">' + (mState.syncing ? 'sync' : 'devices') + '</span>' +
+                      '<span>' + (mState.syncing ? '正在写入本机与 WSL 客户端…' : '一键写入本机 + WSL') + '</span>' +
+                    '</button>' +
+                  '</div>';
+              }
+            }
+
+            function runProbe() {
+              var seq = ++mState.probeSeq;
+              mState.deployerUrl = saveLocalDeployerUrl(urlInput ? urlInput.value : mState.deployerUrl);
+              if (urlInput) urlInput.value = mState.deployerUrl;
+              mState.discovering = true;
+              mState.errorMsg = '';
+              renderModal();
+
+              callDiscoverLocalClients(mState.deployerUrl).then(function (res) {
+                if (mState.disposed || seq !== mState.probeSeq) return;
+                mState.discovering = false;
+                mState.hostName = (res && res.hostName) || '';
+                var list = (res && Array.isArray(res.targets)) ? res.targets : [];
+                mState.targets = list;
+                var nextSel = {};
+                list.forEach(function (t) {
+                  if (t && t.id && t.detected) nextSel[t.id] = true;
+                });
+                mState.selectedTargets = nextSel;
+                renderModal();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.probeSeq) return;
+                mState.discovering = false;
+                mState.targets = [];
+                mState.selectedTargets = {};
+                mState.errorMsg = (err && err.message) || '未检测到本机 Deployer 桥接器';
+                renderModal();
+              });
+            }
+
+            function executeRuleSync() {
+              if (mState.syncing || mState.discovering) return;
+              var targetIds = getSelectedIds();
+              if (targetIds.length === 0) {
+                ctx.ui.toast('请至少勾选 1 个目标客户端环境', 'warning');
+                return;
+              }
+              mState.syncing = true;
+              mState.errorMsg = '';
+              mState.syncResult = null;
+              renderModal();
+
+              callSyncToLocalClients(mState.deployerUrl, {
+                targetIds: targetIds,
+                rules: [
+                  {
+                    name: rule.name || rule.targetFile || 'CLAUDE.md',
+                    targetFile: rule.targetFile || 'CLAUDE.md',
+                    content: String(rule.content || '')
+                  }
+                ]
+              }).then(function (res) {
+                if (mState.disposed) return;
+                mState.syncing = false;
+                mState.syncResult = res || { ok: true, results: [] };
+                var resList = Array.isArray(res && res.results) ? res.results : [];
+                var failCount = resList.filter(function (r) { return r && r.status === 'error'; }).length;
+                if (failCount === 0) {
+                  ctx.ui.toast('已成功写入 ' + resList.length + ' 个客户端环境（覆盖前已自动创建 .bak 备份）', 'success', 4000);
+                } else {
+                  ctx.ui.toast('部分客户端写入完成（失败 ' + failCount + ' 项）', 'warning', 4000);
+                }
+                renderModal();
+              }).catch(function (err) {
+                if (mState.disposed) return;
+                mState.syncing = false;
+                mState.errorMsg = (err && err.message) || '写入规则失败';
+                ctx.ui.toast(mState.errorMsg, 'error', 4000);
+                renderModal();
+              });
+            }
+
+            if (urlInput) {
+              urlInput.addEventListener('input', function () {
+                mState.deployerUrl = urlInput.value;
+              });
+              urlInput.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runProbe();
+                }
+              });
+            }
+
+            bodyEl.addEventListener('change', function (ev) {
+              var cb = ev.target;
+              if (cb && cb.matches('[data-rlc-cb]')) {
+                var tid = cb.getAttribute('data-rlc-cb');
+                mState.selectedTargets[tid] = Boolean(cb.checked);
+                var row = cb.closest('.ac-lc-row');
+                if (row) row.classList.toggle('is-checked', cb.checked);
+                renderModal();
+              }
+            });
+
+            bodyEl.addEventListener('click', function (ev) {
+              var t = ev.target;
+              if (!t) return;
+              var selBtn = t.closest('[data-rlc-sel]');
+              if (selBtn) {
+                var mode = selBtn.getAttribute('data-rlc-sel');
+                var nextSel = {};
+                if (mode === 'detected') {
+                  mState.targets.forEach(function (item) { if (item && item.detected) nextSel[item.id] = true; });
+                } else if (mode === 'all') {
+                  mState.targets.forEach(function (item) { if (item && item.id) nextSel[item.id] = true; });
+                }
+                mState.selectedTargets = nextSel;
+                renderModal();
+                return;
+              }
+              var actBtn = t.closest('[data-rlc-act]');
+              if (actBtn) {
+                var act = actBtn.getAttribute('data-rlc-act');
+                if (act === 'probe') runProbe();
+                else if (act === 'sync') executeRuleSync();
+                else if (act === 'close') closeModal();
+              }
+            });
+
+            renderModal();
+            runProbe();
+
+            return function onCleanup() {
+              mState.disposed = true;
+              mState.probeSeq++;
+            };
+          }
+        });
+      }
+
+      function openApplyProfileLocalClientsModal(profile) {
+        if (!profile || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+
+        var state = getState();
+        var allRules = Array.isArray(state.agentRules) ? state.agentRules : [];
+        var allSkills = Array.isArray(state.skills) ? state.skills : [];
+        var allMcps = Array.isArray(state.mcps) ? state.mcps : [];
+        var servers = Array.isArray(state.servers) ? state.servers : [];
+
+        var boundRules = (profile.ruleIds || [])
+          .map(function (rid) { return allRules.find(function (r) { return r && r.id === rid; }); })
+          .filter(Boolean);
+        var boundSkills = (profile.skillSlugs || [])
+          .map(function (slug) { return allSkills.find(function (s) { return s && (s.slug === slug || s.id === slug); }); })
+          .filter(Boolean);
+        var boundMcps = (profile.mcpIds || [])
+          .map(function (mid) { return allMcps.find(function (m) { return m && m.id === mid; }); })
+          .filter(Boolean);
+
+        var hasBoundMcps = boundMcps.length > 0;
+        var activeServer = (ctx.store && typeof ctx.store.getActiveServer === 'function')
+          ? ctx.store.getActiveServer()
+          : (servers.find(function (s) { return s.id === state.activeServerId; }) || servers[0] || null);
+        if (!activeServer && hasBoundMcps) {
+          activeServer = servers.find(function (s) { return s.id === boundMcps[0].serverId; }) || null;
+        }
+
+        var superGatewayUrl = hasBoundMcps
+          ? ((ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function')
+              ? ctx.adapter.getSuperGatewayUrl(activeServer)
+              : ((global.location && /^https?:$/i.test(global.location.protocol) ? global.location.origin : 'http://127.0.0.1:8443') + '/mcp/all'))
+          : '';
+
+        var isSelfHost = Boolean(activeServer && (activeServer.isSelfHost || activeServer.id === 'srv-self-host'));
+        var gwToken = (isSelfHost && global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken)
+          ? String(global.MCPRelay.gatewayInfo.gatewayToken)
+          : ((global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.gatewayToken)
+              ? String(global.MCPRelay.gatewayInfo.gatewayToken)
+              : '');
+        var rawGatewayToken = ((activeServer && activeServer.token) ? String(activeServer.token) : gwToken)
+          .replace(/[\r\n\0]+/g, '')
+          .trim();
+
+        var summaryHeadlineText = boundRules.length + ' 份规则 + ' + boundSkills.length + ' 个技能' + (hasBoundMcps ? ' + /mcp/all 聚合网关' : '');
+
+        var mState = {
+          deployerUrl: loadSavedLocalDeployerUrl(),
+          discovering: false,
+          syncing: false,
+          errorMsg: '',
+          hostName: '',
+          targets: [],
+          selectedTargets: {},
+          syncResult: null,
+          disposed: false,
+          probeSeq: 0
+        };
+
+        ctx.ui.openModal({
+          title: '一键落地场景配置档至本机 + WSL',
+          subtitle: profile.name + ' · 规则 + 技能 + 聚合 MCP 网关原子直写',
+          width: 760,
+          render: function (bodyEl, closeModal) {
+            bodyEl.innerHTML =
+              '<div class="ac-lc-modal">' +
+                '<div class="ac-lc-bridge-bar">' +
+                  '<span class="material-symbols-outlined" style="font-size:17px;color:var(--accent)">devices</span>' +
+                  '<input type="text" class="wb-input wb-mono" data-plc-url value="' + esc(mState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" />' +
+                  '<button type="button" class="wb-btn wb-btn-sm" data-plc-act="probe">' +
+                    '<span class="material-symbols-outlined" data-plc-probe-icon style="font-size:15px">refresh</span>' +
+                    '<span>重新探测</span>' +
+                  '</button>' +
+                  '<span data-plc-bridge-badge></span>' +
+                '</div>' +
+
+                '<div class="ac-lc-summary-card">' +
+                  '<div class="ac-lc-summary-headline">' +
+                    '<span class="material-symbols-outlined" style="font-size:17px;color:var(--accent)">rocket_launch</span>' +
+                    '<span>即将原子写入：' + esc(summaryHeadlineText) + '</span>' +
+                  '</div>' +
+                  (hasBoundMcps
+                    ? '<div class="wb-mono" style="font-size:11.5px;color:var(--accent)">聚合网关端点：' + esc(superGatewayUrl) + '（关联 ' + boundMcps.length + ' 个 MCP 服务）</div>'
+                    : '<div style="font-size:11.5px;color:var(--text-muted)">当前配置档未勾选 MCP 服务，本次仅下发规则与技能包</div>') +
+                  '<div class="ac-lc-note">' +
+                    '<span class="material-symbols-outlined" style="font-size:14px;color:var(--emerald)">shield_lock</span>' +
+                    '<span>写入前自动创建 .bak 时间戳备份 · 无损合并已有 MCP 配置（保留本地其他服务）· WSL 自动标准化 LF 换行</span>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div data-plc-banner-slot></div>' +
+
+                '<div class="ac-lc-targets-box">' +
+                  '<div class="ac-lc-targets-head">' +
+                    '<span style="font-size:12.5px;font-weight:600;color:var(--text-primary);display:inline-flex;align-items:center;gap:6px">' +
+                      '<span class="material-symbols-outlined" style="font-size:15px;color:var(--accent)">laptop_mac</span>' +
+                      '<span>选择目标客户端环境</span>' +
+                    '</span>' +
+                    '<div style="display:inline-flex;gap:4px;flex-wrap:wrap">' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-plc-sel="detected" style="height:24px;padding:0 7px;font-size:11px">全选已探测环境</button>' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-plc-sel="all" style="height:24px;padding:0 7px;font-size:11px">全选</button>' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-plc-sel="none" style="height:24px;padding:0 7px;font-size:11px">清空</button>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="ac-lc-targets-scroll" data-plc-targets-slot></div>' +
+                '</div>' +
+
+                '<div class="ac-lc-footer" data-plc-footer-slot></div>' +
+              '</div>';
+
+            var urlInput = bodyEl.querySelector('[data-plc-url]');
+            var probeIcon = bodyEl.querySelector('[data-plc-probe-icon]');
+            var bridgeBadge = bodyEl.querySelector('[data-plc-bridge-badge]');
+            var bannerSlot = bodyEl.querySelector('[data-plc-banner-slot]');
+            var targetsSlot = bodyEl.querySelector('[data-plc-targets-slot]');
+            var footerSlot = bodyEl.querySelector('[data-plc-footer-slot]');
+
+            function getSelectedIds() {
+              return mState.targets
+                .filter(function (t) { return Boolean(t && mState.selectedTargets[t.id]); })
+                .map(function (t) { return t.id; });
+            }
+
+            function renderModal() {
+              if (mState.disposed) return;
+              if (probeIcon) probeIcon.classList.toggle('ac-lc-spin', mState.discovering);
+
+              if (bridgeBadge) {
+                if (mState.discovering) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-cyan">探测中…</span>';
+                } else if (mState.errorMsg && mState.targets.length === 0) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-amber">未检测到本机桥接器</span>';
+                } else if (mState.targets.length > 0) {
+                  bridgeBadge.innerHTML = '<span class="wb-badge wb-badge-emerald">本机桥接器已连接' + (mState.hostName ? (' · ' + esc(mState.hostName)) : '') + '</span>';
+                } else {
+                  bridgeBadge.innerHTML = '';
+                }
+              }
+
+              if (bannerSlot) {
+                if (mState.errorMsg) {
+                  bannerSlot.innerHTML =
+                    '<div class="ac-lc-res-box is-warn">' +
+                      '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--amber)">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px">warning</span>' +
+                        '<span>' + esc(mState.errorMsg) + '</span>' +
+                      '</div>' +
+                    '</div>';
+                } else if (mState.syncResult && Array.isArray(mState.syncResult.results)) {
+                  var resList = mState.syncResult.results;
+                  var errCount = resList.filter(function (r) { return r && r.status === 'error'; }).length;
+                  var targetLookup = {};
+                  mState.targets.forEach(function (t) { if (t && t.id) targetLookup[t.id] = t; });
+                  bannerSlot.innerHTML =
+                    '<div class="ac-lc-res-box' + (errCount > 0 ? ' is-warn' : '') + '">' +
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                        '<div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--text-primary)">' +
+                          '<span class="material-symbols-outlined" style="font-size:16px;color:' + (errCount > 0 ? 'var(--amber)' : 'var(--emerald)') + '">' + (errCount > 0 ? 'warning' : 'check_circle') + '</span>' +
+                          '<span>场景配置档「' + esc(profile.name) + '」已在 Windows + WSL 原子落地' + (mState.syncResult.backupDir ? ' · 已创建 .bak 备份' : '') + '</span>' +
+                        '</div>' +
+                        '<span class="wb-badge wb-badge-' + (errCount > 0 ? 'amber' : 'emerald') + '">成功 ' + (resList.length - errCount) + ' / ' + resList.length + '</span>' +
+                      '</div>' +
+                      '<div class="ac-lc-res-list">' +
+                        resList.map(function (r) {
+                          var tMeta = targetLookup[r.targetId] || r;
+                          var title = formatLocalClientEnvGroup(tMeta) + ' · ' + formatLocalClientDisplayName(tMeta);
+                          var ok = r.status !== 'error';
+                          var summaryParts = [
+                            '规则 ' + Number(r.rulesWritten || 0),
+                            '技能 ' + Number(r.skillsWritten || 0),
+                            '网关 ' + Number(r.gatewaysInjected || 0)
+                          ];
+                          return (
+                            '<div class="ac-lc-res-row">' +
+                              '<span style="font-weight:500;color:var(--text-primary)">' + esc(title) + '</span>' +
+                              (ok
+                                ? '<span class="wb-mono" style="font-size:11px;color:var(--emerald)">' + esc(summaryParts.join(' · ')) + '</span>'
+                                : '<span class="wb-mono" style="font-size:11px;color:var(--rose)">' + esc(r.error || '落地失败') + '</span>') +
+                            '</div>'
+                          );
+                        }).join('') +
+                      '</div>' +
+                    '</div>';
+                } else {
+                  bannerSlot.innerHTML = '';
+                }
+              }
+
+              if (targetsSlot) {
+                if (mState.discovering && mState.targets.length === 0) {
+                  targetsSlot.innerHTML =
+                    '<div style="padding:26px 14px;text-align:center;color:var(--text-secondary);font-size:12.5px;display:flex;flex-direction:column;align-items:center;gap:8px">' +
+                      '<span class="material-symbols-outlined ac-lc-spin" style="font-size:20px;color:var(--accent)">sync</span>' +
+                      '<span>正在探测本机与 WSL 客户端环境…</span>' +
+                    '</div>';
+                } else if (mState.targets.length === 0) {
+                  targetsSlot.innerHTML =
+                    '<div style="padding:24px 14px;text-align:center;color:var(--text-secondary);font-size:12.5px">请确认本机已运行 agent-nexus-deployer.exe（127.0.0.1:17880）后点击「重新探测」。</div>';
+                } else {
+                  var groups = groupDiscoveredClientTargets(mState.targets);
+                  targetsSlot.innerHTML = groups.map(function (grp) {
+                    var isWsl = grp.env === 'wsl';
+                    return (
+                      '<div class="ac-lc-group">' +
+                        '<div class="ac-lc-group-title">' +
+                          '<span style="display:inline-flex;align-items:center;gap:6px">' +
+                            '<span class="wb-dot wb-dot-' + (isWsl ? 'cyan' : 'emerald') + '"></span>' +
+                            '<span>' + esc(grp.title) + '</span>' +
+                          '</span>' +
+                          '<span class="wb-mono" style="font-size:10.5px;color:var(--text-muted)">' + grp.items.length + ' 个客户端</span>' +
+                        '</div>' +
+                        grp.items.map(function (t) {
+                          var checked = Boolean(mState.selectedTargets[t.id]);
+                          var cName = formatLocalClientDisplayName(t);
+                          var userSuffix = (t.env === 'wsl' && t.user) ? (' (' + t.user + ')') : '';
+                          var rulesBase = extractBaseFileLabel(t.rulesFile, 'AGENTS.md');
+                          var mcpBase = t.mcpConfigFile ? extractBaseFileLabel(t.mcpConfigFile, 'mcp.json') : '';
+                          return (
+                            '<label class="ac-lc-row' + (checked ? ' is-checked' : '') + '">' +
+                              '<input type="checkbox" data-plc-cb="' + esc(t.id) + '"' + (checked ? ' checked' : '') + ' />' +
+                              '<div class="ac-lc-row-body">' +
+                                '<div class="ac-lc-row-top">' +
+                                  '<span class="ac-lc-row-name">' +
+                                    '<span>' + esc(cName + userSuffix) + '</span>' +
+                                    (t.detected
+                                      ? '<span class="wb-badge wb-badge-emerald" style="font-size:10px;padding:1px 6px">目录已存在</span>'
+                                      : '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">写入时自动创建</span>') +
+                                  '</span>' +
+                                  '<div style="display:inline-flex;gap:4px;flex-wrap:wrap">' +
+                                    (boundRules.length > 0 ? '<span class="wb-badge wb-badge-neutral wb-mono" style="font-size:10px;padding:1px 6px">' + esc(rulesBase) + '</span>' : '') +
+                                    (boundSkills.length > 0 ? '<span class="wb-badge wb-badge-cyan" style="font-size:10px;padding:1px 6px">已装 ' + Number(t.existingSkillsCount || 0) + ' 个技能</span>' : '') +
+                                    (hasBoundMcps && mcpBase ? '<span class="wb-badge wb-badge-emerald wb-mono" style="font-size:10px;padding:1px 6px">' + esc(mcpBase) + '</span>' : '') +
+                                  '</div>' +
+                                '</div>' +
+                                '<div class="ac-lc-row-paths">' +
+                                  (t.rulesFile ? '<div class="ac-lc-row-path" title="' + esc(t.rulesFile) + '">规则：' + esc(t.rulesFile) + '</div>' : '') +
+                                  (t.skillsDir ? '<div class="ac-lc-row-path" title="' + esc(t.skillsDir) + '">技能：' + esc(t.skillsDir) + '</div>' : '') +
+                                  (t.mcpConfigFile ? '<div class="ac-lc-row-path" title="' + esc(t.mcpConfigFile) + '">网关：' + esc(t.mcpConfigFile) + '</div>' : '') +
+                                '</div>' +
+                              '</div>' +
+                            '</label>'
+                          );
+                        }).join('') +
+                      '</div>'
+                    );
+                  }).join('');
+                }
+              }
+
+              if (footerSlot) {
+                var selIds = getSelectedIds();
+                var hasAnyPayload = boundRules.length > 0 || boundSkills.length > 0 || hasBoundMcps;
+                var disabled = mState.discovering || mState.syncing || selIds.length === 0 || !hasAnyPayload;
+                footerSlot.innerHTML =
+                  '<span style="font-size:12px;color:var(--text-secondary)">' +
+                    (hasAnyPayload
+                      ? ('已选 <strong style="color:var(--text-primary)">' + selIds.length + '</strong> 个客户端 · ' + esc(summaryHeadlineText))
+                      : '<span style="color:var(--amber)">当前配置档尚未绑定任何规则、技能或 MCP 服务</span>') +
+                  '</span>' +
+                  '<div style="display:flex;align-items:center;gap:8px">' +
+                    '<button type="button" class="wb-btn wb-btn-ghost" data-plc-act="close">' + (mState.syncResult ? '完成' : '取消') + '</button>' +
+                    '<button type="button" class="wb-btn wb-btn-primary" data-plc-act="sync"' + (disabled ? ' disabled' : '') + '>' +
+                      '<span class="material-symbols-outlined' + (mState.syncing ? ' ac-lc-spin' : '') + '" style="font-size:15px">' + (mState.syncing ? 'sync' : 'rocket_launch') + '</span>' +
+                      '<span>' + (mState.syncing ? '正在写入本机与 WSL 客户端…' : '一键落地本机 + WSL') + '</span>' +
+                    '</button>' +
+                  '</div>';
+              }
+            }
+
+            function runProbe() {
+              var seq = ++mState.probeSeq;
+              mState.deployerUrl = saveLocalDeployerUrl(urlInput ? urlInput.value : mState.deployerUrl);
+              if (urlInput) urlInput.value = mState.deployerUrl;
+              mState.discovering = true;
+              mState.errorMsg = '';
+              renderModal();
+
+              callDiscoverLocalClients(mState.deployerUrl).then(function (res) {
+                if (mState.disposed || seq !== mState.probeSeq) return;
+                mState.discovering = false;
+                mState.hostName = (res && res.hostName) || '';
+                var list = (res && Array.isArray(res.targets)) ? res.targets : [];
+                mState.targets = list;
+                var nextSel = {};
+                list.forEach(function (t) {
+                  if (t && t.id && t.detected) nextSel[t.id] = true;
+                });
+                mState.selectedTargets = nextSel;
+                renderModal();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.probeSeq) return;
+                mState.discovering = false;
+                mState.targets = [];
+                mState.selectedTargets = {};
+                mState.errorMsg = (err && err.message) || '未检测到本机 Deployer 桥接器';
+                renderModal();
+              });
+            }
+
+            function executeProfileProvision() {
+              if (mState.syncing || mState.discovering) return;
+              var targetIds = getSelectedIds();
+              if (targetIds.length === 0) {
+                ctx.ui.toast('请至少勾选 1 个目标客户端环境', 'warning');
+                return;
+              }
+              if (boundRules.length === 0 && boundSkills.length === 0 && !hasBoundMcps) {
+                ctx.ui.toast('请先为当前场景配置档勾选至少一项规则、技能或 MCP 服务', 'warning');
+                return;
+              }
+
+              mState.syncing = true;
+              mState.errorMsg = '';
+              mState.syncResult = null;
+              renderModal();
+
+              var skillSlugsToHydrate = boundSkills.map(function (s) { return s.slug || s.id; }).filter(Boolean);
+              var hydrateStep = (boundSkills.length > 0 && ctx.store && typeof ctx.store.ensureSkillsBatchLoaded === 'function')
+                ? Promise.resolve(ctx.store.ensureSkillsBatchLoaded(skillSlugsToHydrate)).then(function () {
+                    return ensureSkillsBatchHydratedForProfile(boundSkills);
+                  })
+                : ensureSkillsBatchHydratedForProfile(boundSkills);
+
+              hydrateStep.then(function (hydratedSkills) {
+                var rulesPayload = boundRules.map(function (r) {
+                  return {
+                    name: r.name || r.targetFile || 'CLAUDE.md',
+                    targetFile: r.targetFile || 'CLAUDE.md',
+                    content: String(r.content || '')
+                  };
+                });
+
+                var skillsPayload = (hydratedSkills || []).map(function (sk) {
+                  var files = (sk.files || []).filter(function (f) {
+                    return f && f.path && !f.offloaded;
+                  }).map(function (f) {
+                    return {
+                      path: sanitizeRelFileName(f.path, 'SKILL.md'),
+                      content: String(f.content == null ? '' : f.content),
+                      encoding: f.encoding === 'base64' ? 'base64' : 'utf8'
+                    };
+                  });
+                  return {
+                    slug: sanitizeSlug(sk.slug),
+                    name: sk.name || sk.slug,
+                    version: sk.version || '1.0.0',
+                    files: files
+                  };
+                }).filter(function (s) { return s.files.length > 0; });
+
+                var mcpGateways = [];
+                if (hasBoundMcps && superGatewayUrl) {
+                  var gwItem = {
+                    key: 'agent-nexus-all',
+                    url: superGatewayUrl
+                  };
+                  if (rawGatewayToken) {
+                    gwItem.token = rawGatewayToken;
+                  }
+                  mcpGateways.push(gwItem);
+                }
+
+                return callSyncToLocalClients(mState.deployerUrl, {
+                  targetIds: targetIds,
+                  rules: rulesPayload,
+                  skills: skillsPayload,
+                  mcpGateways: mcpGateways
+                });
+              }).then(function (res) {
+                if (mState.disposed) return;
+                mState.syncing = false;
+                mState.syncResult = res || { ok: true, results: [] };
+                var resList = Array.isArray(res && res.results) ? res.results : [];
+                var failCount = resList.filter(function (r) { return r && r.status === 'error'; }).length;
+                if (failCount === 0) {
+                  ctx.ui.toast('已落地至 ' + resList.length + ' 个客户端环境（' + summaryHeadlineText + '）', 'success', 4200);
+                } else {
+                  ctx.ui.toast('部分客户端落地完成（失败 ' + failCount + ' 项）', 'warning', 4200);
+                }
+                renderModal();
+              }).catch(function (err) {
+                if (mState.disposed) return;
+                mState.syncing = false;
+                mState.errorMsg = (err && err.message) || '配置档落地失败';
+                ctx.ui.toast(mState.errorMsg, 'error', 4200);
+                renderModal();
+              });
+            }
+
+            if (urlInput) {
+              urlInput.addEventListener('input', function () {
+                mState.deployerUrl = urlInput.value;
+              });
+              urlInput.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runProbe();
+                }
+              });
+            }
+
+            bodyEl.addEventListener('change', function (ev) {
+              var cb = ev.target;
+              if (cb && cb.matches('[data-plc-cb]')) {
+                var tid = cb.getAttribute('data-plc-cb');
+                mState.selectedTargets[tid] = Boolean(cb.checked);
+                var row = cb.closest('.ac-lc-row');
+                if (row) row.classList.toggle('is-checked', cb.checked);
+                renderModal();
+              }
+            });
+
+            bodyEl.addEventListener('click', function (ev) {
+              var t = ev.target;
+              if (!t) return;
+              var selBtn = t.closest('[data-plc-sel]');
+              if (selBtn) {
+                var mode = selBtn.getAttribute('data-plc-sel');
+                var nextSel = {};
+                if (mode === 'detected') {
+                  mState.targets.forEach(function (item) { if (item && item.detected) nextSel[item.id] = true; });
+                } else if (mode === 'all') {
+                  mState.targets.forEach(function (item) { if (item && item.id) nextSel[item.id] = true; });
+                }
+                mState.selectedTargets = nextSel;
+                renderModal();
+                return;
+              }
+              var actBtn = t.closest('[data-plc-act]');
+              if (actBtn) {
+                var act = actBtn.getAttribute('data-plc-act');
+                if (act === 'probe') runProbe();
+                else if (act === 'sync') executeProfileProvision();
+                else if (act === 'close') closeModal();
+              }
+            });
+
+            renderModal();
+            runProbe();
+
+            return function onCleanup() {
+              mState.disposed = true;
+              mState.probeSeq++;
+            };
+          }
+        });
+      }
+
       /* ---------------- Container Event Delegation ---------------- */
 
       function onContainerInput(ev) {
@@ -2488,6 +3517,22 @@
               ctx.ui.toast('已删除规则「' + (rule.name || rule.targetFile) + '」', 'info');
               renderAll();
             });
+          }
+          return;
+        }
+
+        // Local + WSL 1-click sync actions (must run BEFORE [data-select-profile] card click!)
+        var localSyncBtn = t.closest('[data-action="sync-rule-local"], [data-action="apply-profile-local"]');
+        if (localSyncBtn) {
+          ev.stopPropagation();
+          var lsAct = localSyncBtn.getAttribute('data-action');
+          var lsId = localSyncBtn.getAttribute('data-id');
+          if (lsAct === 'sync-rule-local') {
+            var targetRule = (getState().agentRules || []).find(function (r) { return r && r.id === lsId; });
+            if (targetRule) openSyncRuleLocalClientsModal(targetRule);
+          } else if (lsAct === 'apply-profile-local') {
+            var targetProf = (getState().agentProfiles || []).find(function (p) { return p && p.id === lsId; }) || resolveActiveProfile(getState());
+            if (targetProf) openApplyProfileLocalClientsModal(targetProf);
           }
           return;
         }
@@ -2623,25 +3668,43 @@
             content: aggPush.json + '\n'
           });
         } else if (action === 'copy-companion-script' && activeProfile) {
-          var scriptCopy = generateProfileSyncScript(
-            activeProfile,
-            curState,
-            uiState.activeClient,
-            uiState.companionShell,
-            uiState.companionIncludeMcpJson
-          );
-          ctx.ui.copyText(scriptCopy, '配置档一键同步脚本已复制');
+          var boundForCopy = (activeProfile.skillSlugs || [])
+            .map(function (slug) { return (curState.skills || []).find(function (s) { return s.slug === slug || s.id === slug; }); })
+            .filter(Boolean);
+          actBtn.disabled = true;
+          ensureSkillsBatchHydratedForProfile(boundForCopy).then(function () {
+            actBtn.disabled = false;
+            var scriptCopy = generateProfileSyncScript(
+              activeProfile,
+              getState(),
+              uiState.activeClient,
+              uiState.companionShell,
+              uiState.companionIncludeMcpJson
+            );
+            ctx.ui.copyText(scriptCopy, '配置档一键同步脚本已复制');
+          }).catch(function () {
+            actBtn.disabled = false;
+          });
         } else if (action === 'download-companion-script' && activeProfile) {
-          var scriptDl = generateProfileSyncScript(
-            activeProfile,
-            curState,
-            uiState.activeClient,
-            uiState.companionShell,
-            uiState.companionIncludeMcpJson
-          );
-          var ext = uiState.companionShell === 'powershell' ? '.ps1' : '.sh';
-          downloadTextFile('sync-profile-' + sanitizeSlug(activeProfile.name) + ext, scriptDl + '\n');
-          ctx.ui.toast('已下载配置档同步脚本', 'success');
+          var boundForDl = (activeProfile.skillSlugs || [])
+            .map(function (slug) { return (curState.skills || []).find(function (s) { return s.slug === slug || s.id === slug; }); })
+            .filter(Boolean);
+          actBtn.disabled = true;
+          ensureSkillsBatchHydratedForProfile(boundForDl).then(function () {
+            actBtn.disabled = false;
+            var scriptDl = generateProfileSyncScript(
+              activeProfile,
+              getState(),
+              uiState.activeClient,
+              uiState.companionShell,
+              uiState.companionIncludeMcpJson
+            );
+            var ext = uiState.companionShell === 'powershell' ? '.ps1' : '.sh';
+            downloadTextFile('sync-profile-' + sanitizeSlug(activeProfile.name) + ext, scriptDl + '\n');
+            ctx.ui.toast('已下载配置档同步脚本', 'success');
+          }).catch(function () {
+            actBtn.disabled = false;
+          });
         }
       }
 

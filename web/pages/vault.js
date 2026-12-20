@@ -678,7 +678,41 @@
       '.vt-rot-summary.is-ok { background: var(--emerald-soft); border: 1px solid var(--emerald-border); color: var(--emerald); }',
       '.vt-rot-summary.is-warn { background: var(--amber-soft); border: 1px solid var(--amber-border); color: var(--amber); }',
       '.vt-spin { animation: vtSpin 1s linear infinite; }',
-      '@keyframes vtSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }'
+      '@keyframes vtSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
+
+      /* Scoped Client API Tokens View & Modals */
+      '.vt-tok-callout { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 20px; border-radius: 10px; background: var(--bg-card); border: 1px solid var(--emerald-border); border-left: 3px solid var(--emerald); }',
+      'html[data-theme="light"] .vt-tok-callout, html[data-theme="light"] .vt-tok-table-card { box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }',
+      '.vt-tok-callout-icon { width: 32px; height: 32px; border-radius: 8px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); color: var(--emerald); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; }',
+      '.vt-tok-table-card { background: var(--bg-card); border: 1px solid var(--border-default); border-radius: 12px; overflow: hidden; }',
+      '.vt-tok-table-head { padding: 14px 20px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }',
+      '.vt-tok-prefix { font-family: var(--font-mono); font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--bg-inset); border: 1px solid var(--border-default); color: var(--accent); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }',
+      '.vt-tok-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }',
+      '.vt-tok-row-disabled td { opacity: 0.62; }',
+      '.vt-tok-row-disabled td:last-child, .vt-tok-row-disabled td:nth-last-child(2) { opacity: 1; }',
+      '.vt-scope-checks { display: flex; flex-direction: column; gap: 8px; }',
+      '.vt-scope-check-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-inset); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 130ms ease, background 130ms ease; }',
+      '.vt-scope-check-item:hover { border-color: var(--border-strong); }',
+      '.vt-scope-check-item.is-checked { border-color: var(--accent-border); background: var(--accent-soft); }',
+      '.vt-scope-check-item input[type="checkbox"] { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }',
+      '.vt-mcp-scope-mode { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 8px; background: var(--bg-inset); border: 1px solid var(--border-default); }',
+      '.vt-mcp-scope-btn { height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--text-secondary); transition: background 130ms ease, color 130ms ease; }',
+      '.vt-mcp-scope-btn.is-active { background: var(--bg-card); color: var(--accent); border: 1px solid var(--accent-border); }',
+      '.vt-mcp-slug-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: 176px; overflow-y: auto; padding: 10px; border-radius: 8px; background: var(--bg-inset); border: 1px solid var(--border-default); margin-top: 8px; }',
+      '@media (max-width: 560px) { .vt-mcp-slug-grid { grid-template-columns: 1fr; } }',
+      '.vt-mcp-slug-opt { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border-subtle); font-size: 12px; cursor: pointer; min-width: 0; }',
+      '.vt-mcp-slug-opt:hover { border-color: var(--accent-border); }',
+      '.vt-mcp-slug-opt input[type="checkbox"] { accent-color: var(--accent); flex-shrink: 0; }',
+      '.vt-exp-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.vt-exp-pill { height: 32px; padding: 0 13px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--text-secondary); background: var(--bg-inset); border: 1px solid var(--border-default); transition: all 130ms ease; }',
+      '.vt-exp-pill:hover { border-color: var(--border-strong); color: var(--text-primary); }',
+      '.vt-exp-pill.is-active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }',
+      '.vt-reveal-warn { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 9px; background: var(--amber-soft); border: 1px solid var(--amber-border); color: var(--amber); font-size: 12.5px; line-height: 1.55; }',
+      '.vt-raw-token-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 9px; background: var(--bg-inset); border: 1px solid var(--emerald-border); }',
+      '.vt-raw-token-val { font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--emerald); word-break: break-all; flex: 1; min-width: 0; user-select: all; }',
+      '.vt-snippet-card { border-radius: 9px; border: 1px solid var(--border-default); background: var(--bg-inset); overflow: hidden; }',
+      '.vt-snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 14px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary); }',
+      '.vt-snippet-pre { margin: 0; padding: 12px 14px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--text-primary); overflow-x: auto; white-space: pre; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -727,6 +761,15 @@
           }
         },
         {
+          id: 'vault-issue-scoped-token',
+          label: '签发客户端令牌',
+          icon: 'vpn_key',
+          variant: 'ghost',
+          onClick: function () {
+            if (activeApi) activeApi.openCreateScopedTokenModal();
+          }
+        },
+        {
           id: 'vault-add-secret',
           label: '新增密钥',
           icon: 'add',
@@ -743,18 +786,148 @@
 
       var isUnmounted = false;
       var routeParams = (ctx && ctx.routeParams) || {};
+      var initialTab = routeParams.tab === 'deps'
+        ? 'deps'
+        : ((routeParams.tab === 'tokens' || routeParams.tab === 'scoped-tokens') ? 'tokens' : 'secrets');
+      var fallbackScopedTokens = [];
       var uiState = {
-        activeView: routeParams.tab === 'deps' ? 'deps' : 'secrets', // 'secrets' | 'deps'
+        activeView: initialTab, // 'secrets' | 'deps' | 'tokens'
         search: '',
         category: 'all',
         filterMode: 'all', // 'all' | 'expiring' | 'referenced' | 'unused'
         depsOnlyVaultOrIssue: false,
         revealedIds: {},
-        calloutDismissed: false
+        calloutDismissed: false,
+        scopedTokens: [],
+        tokensLoading: false,
+        tokensLoadedOnce: false,
+        tokensError: null,
+        tokenSearch: '',
+        tokenServerId: '',
+        busyTokenIds: {}
       };
 
       function getState() {
         return ctx.store.getState();
+      }
+
+      function resolveTargetServer(stateOpt) {
+        var st = stateOpt || getState();
+        var servers = Array.isArray(st.servers) ? st.servers : [];
+        if (uiState.tokenServerId) {
+          var picked = servers.find(function (s) { return s.id === uiState.tokenServerId; });
+          if (picked) return picked;
+        }
+        var active = (ctx.store && typeof ctx.store.getActiveServer === 'function')
+          ? ctx.store.getActiveServer()
+          : null;
+        if (active) return active;
+        var byId = servers.find(function (s) { return s.id === st.activeServerId; });
+        if (byId) return byId;
+        var selfSrv = servers.find(function (s) { return s.isSelfHost || s.id === 'srv-self-host'; });
+        return selfSrv || servers[0] || null;
+      }
+
+      function normalizeScopedTokenItem(raw) {
+        var t = raw && typeof raw === 'object' ? raw : {};
+        var scopes = [];
+        if (Array.isArray(t.scopes)) {
+          scopes = t.scopes.map(function (s) { return String(s || '').trim(); }).filter(Boolean);
+        } else if (typeof t.scopes === 'string' && t.scopes.trim()) {
+          scopes = t.scopes.split(/[\s,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+        }
+        if (!scopes.length) scopes = ['mcp:call'];
+
+        var allowed = t.allowedMcps !== undefined
+          ? t.allowedMcps
+          : (t.mcpScopes !== undefined ? t.mcpScopes : (t.mcps !== undefined ? t.mcps : ['*']));
+        var allowedArr = [];
+        if (allowed === '*' || !allowed) {
+          allowedArr = ['*'];
+        } else if (Array.isArray(allowed)) {
+          allowedArr = allowed.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+          if (!allowedArr.length || allowedArr.indexOf('*') >= 0) allowedArr = ['*'];
+        } else if (typeof allowed === 'string') {
+          allowedArr = allowed.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+          if (!allowedArr.length || allowedArr.indexOf('*') >= 0) allowedArr = ['*'];
+        } else {
+          allowedArr = ['*'];
+        }
+
+        var rawTokStr = typeof t.rawToken === 'string' ? t.rawToken : (typeof t.token === 'string' ? t.token : '');
+        var prefix = t.prefix || t.tokenPrefix || t.maskedToken || '';
+        if (!prefix) {
+          prefix = rawTokStr
+            ? (rawTokStr.slice(0, 16) + '...')
+            : 'anx_client_••••';
+        } else if (prefix.length > 22 && prefix.indexOf('...') === -1) {
+          prefix = prefix.slice(0, 18) + '...';
+        }
+
+        var enabled = true;
+        if (t.enabled !== undefined) enabled = Boolean(t.enabled);
+        else if (t.disabled !== undefined) enabled = !t.disabled;
+        else if (typeof t.status === 'string') enabled = (t.status !== 'disabled' && t.status !== 'revoked');
+
+        return {
+          id: String(t.id || t.tokenId || ('sct-' + Math.random().toString(36).slice(2, 9))),
+          name: String(t.name || t.clientName || t.deviceName || t.label || '未命名客户端'),
+          prefix: String(prefix),
+          scopes: scopes,
+          allowedMcps: allowedArr,
+          callCount: Number(t.callCount !== undefined ? t.callCount : (t.usageCount !== undefined ? t.usageCount : (t.calls || 0))) || 0,
+          lastUsedAt: t.lastUsedAt || t.lastCallAt || null,
+          lastIp: String(t.lastIp || t.lastClientIp || ''),
+          createdAt: t.createdAt || null,
+          expiresAt: t.expiresAt || null,
+          enabled: enabled
+        };
+      }
+
+      function extractTokensArrayFromResponse(res) {
+        if (Array.isArray(res)) return res;
+        if (!res || typeof res !== 'object') return [];
+        if (Array.isArray(res.tokens)) return res.tokens;
+        if (Array.isArray(res.scopedTokens)) return res.scopedTokens;
+        if (Array.isArray(res.items)) return res.items;
+        if (res.data && Array.isArray(res.data.tokens)) return res.data.tokens;
+        return [];
+      }
+
+      function loadScopedTokens(silent) {
+        var srv = resolveTargetServer();
+        if (srv) uiState.tokenServerId = srv.id;
+        uiState.tokensLoading = true;
+        if (!silent) uiState.tokensError = null;
+        if (!silent && uiState.activeView === 'tokens') renderAll();
+
+        var fetchPromise;
+        if (ctx.adapter && typeof ctx.adapter.listScopedTokens === 'function') {
+          fetchPromise = Promise.resolve().then(function () {
+            return ctx.adapter.listScopedTokens(srv);
+          });
+        } else {
+          fetchPromise = Promise.resolve({ ok: true, tokens: fallbackScopedTokens.slice() });
+        }
+
+        return fetchPromise.then(function (res) {
+          if (isUnmounted) return;
+          uiState.tokensLoading = false;
+          uiState.tokensLoadedOnce = true;
+          uiState.tokensError = null;
+          var list = extractTokensArrayFromResponse(res).map(normalizeScopedTokenItem);
+          uiState.scopedTokens = list;
+          renderAll();
+        }).catch(function (err) {
+          if (isUnmounted) return;
+          uiState.tokensLoading = false;
+          uiState.tokensLoadedOnce = true;
+          uiState.tokensError = (err && err.message) ? err.message : '读取客户端受限令牌列表失败';
+          if (!silent) {
+            ctx.ui.toast(uiState.tokensError, 'error', 3400);
+          }
+          renderAll();
+        });
       }
 
       /* ---------------- Render: Top Bar & 4-Metric Strip ---------------- */
@@ -762,6 +935,7 @@
       function renderWorkspaceBar(state, depGraph) {
         var secretsCount = (state.vaultSecrets || []).length;
         var unresolvedCount = depGraph.unresolvedList.length;
+        var tokensCount = uiState.scopedTokens.length;
 
         return (
           '<div class="vt-workspace-bar">' +
@@ -773,10 +947,15 @@
               '</button>' +
               '<button type="button" class="vt-seg-tab' + (uiState.activeView === 'deps' ? ' is-active' : '') + '" data-vt-view="deps" role="tab" aria-selected="' + (uiState.activeView === 'deps' ? 'true' : 'false') + '">' +
                 '<span class="material-symbols-outlined" style="font-size:16px">account_tree</span>' +
-                '<span>引用依赖视图</span>' +
+                '<span>引用依赖拓扑</span>' +
                 (unresolvedCount > 0
                   ? '<span class="vt-seg-count is-rose">' + unresolvedCount + ' 缺失</span>'
                   : '<span class="vt-seg-count">' + depGraph.totalRefCount + '</span>') +
+              '</button>' +
+              '<button type="button" class="vt-seg-tab' + (uiState.activeView === 'tokens' ? ' is-active' : '') + '" data-vt-view="tokens" role="tab" aria-selected="' + (uiState.activeView === 'tokens' ? 'true' : 'false') + '">' +
+                '<span class="material-symbols-outlined" style="font-size:16px">vpn_key</span>' +
+                '<span>客户端受限令牌</span>' +
+                '<span class="vt-seg-count">' + tokensCount + '</span>' +
               '</button>' +
             '</div>' +
             '<div class="vt-bar-meta">' +
@@ -1487,6 +1666,719 @@
         return summaryHtml + unresolvedHtml + '<div class="vt-dep-groups">' + groupsHtml + '</div>';
       }
 
+      /* ---------------- Render: View 3 — Scoped Client API Tokens ---------------- */
+
+      function getScopeBadgeMeta(scope) {
+        if (scope === 'mcp:call') {
+          return { label: 'mcp:call · MCP 网关', tone: 'cyan' };
+        }
+        if (scope === 'webdav:rw') {
+          return { label: 'webdav:rw · WebDAV 读写', tone: 'emerald' };
+        }
+        if (scope === 'webdav:ro') {
+          return { label: 'webdav:ro · WebDAV 只读', tone: 'amber' };
+        }
+        return { label: String(scope || ''), tone: 'neutral' };
+      }
+
+      function getTokenExpiryBadge(expiresAt) {
+        if (!expiresAt) {
+          return { label: '永不过期', tone: 'neutral', dateStr: '' };
+        }
+        var em = getExpiryMeta(expiresAt);
+        if (em.status === 'permanent') {
+          return { label: '永不过期', tone: 'neutral', dateStr: '' };
+        }
+        return { label: em.label, tone: em.tone, dateStr: em.dateStr };
+      }
+
+      function computeGatewayBaseForSnippet(srv) {
+        if (ctx.adapter && typeof ctx.adapter.getServerGatewayBaseUrl === 'function') {
+          var base = ctx.adapter.getServerGatewayBaseUrl(srv);
+          if (base) return String(base).replace(/\/+$/, '');
+        }
+        if (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.publicUrl) {
+          return String(global.MCPRelay.gatewayInfo.publicUrl).replace(/\/+$/, '');
+        }
+        if (global.location && /^https?:$/i.test(global.location.protocol)) {
+          return global.location.origin;
+        }
+        if (srv && srv.host) {
+          var proto = srv.gatewayProtocol === 'http' ? 'http' : 'https';
+          return proto + '://' + String(srv.host).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') + ':' + (Number(srv.gatewayPort) || 8443);
+        }
+        return 'http://127.0.0.1:8443';
+      }
+
+      function renderScopedTokensTableHtml() {
+        var q = uiState.tokenSearch.trim().toLowerCase();
+        var allTokens = uiState.scopedTokens || [];
+        var filtered = allTokens.filter(function (tok) {
+          if (!q) return true;
+          var hay = [
+            tok.name,
+            tok.prefix,
+            (tok.scopes || []).join(' '),
+            (tok.allowedMcps || []).join(' '),
+            tok.lastIp
+          ].join(' ').toLowerCase();
+          return hay.indexOf(q) !== -1;
+        });
+
+        if (uiState.tokensLoading && !uiState.tokensLoadedOnce) {
+          return (
+            '<div class="vt-empty" style="padding:46px 24px">' +
+              '<span class="material-symbols-outlined vt-spin" style="font-size:24px;color:var(--accent)">progress_activity</span>' +
+              '<div class="vt-empty-desc">正在读取服务端客户端受限令牌列表…</div>' +
+            '</div>'
+          );
+        }
+        if (allTokens.length === 0) {
+          return (
+            '<div class="vt-empty">' +
+              '<div class="vt-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">vpn_key</span></div>' +
+              '<div class="vt-empty-title">尚未签发任何客户端受限令牌</div>' +
+              '<div class="vt-empty-desc">为每台工作站单独签发 <code class="vt-code-inline">anx_client_...</code> 受限令牌，按需限制可调用的 MCP 服务范围与过期时间，支持随时单点停用或吊销。</div>' +
+              '<div class="vt-empty-actions">' +
+                '<button type="button" class="wb-btn wb-btn-primary" data-action="open-create-scoped-token">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px">add</span>' +
+                  '<span>+ 签发客户端令牌</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }
+        if (filtered.length === 0) {
+          return (
+            '<div class="vt-empty" style="padding:36px 20px">' +
+              '<div class="vt-empty-title">没有匹配搜索条件的客户端令牌</div>' +
+              '<div class="vt-empty-actions">' +
+                '<button type="button" class="wb-btn wb-btn-sm" data-action="reset-token-search">清除搜索关键词</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }
+
+        var rowsHtml = filtered.map(function (tok) {
+          var isBusy = Boolean(uiState.busyTokenIds[tok.id]);
+          var expBadge = getTokenExpiryBadge(tok.expiresAt);
+          var isWildcardMcp = !tok.allowedMcps.length || tok.allowedMcps.indexOf('*') >= 0;
+
+          var scopesHtml = (tok.scopes || []).map(function (sc) {
+            var sm = getScopeBadgeMeta(sc);
+            return '<span class="wb-badge wb-badge-' + esc(sm.tone) + '">' + esc(sm.label) + '</span>';
+          }).join('');
+
+          var mcpsHtml = isWildcardMcp
+            ? '<span class="wb-badge wb-badge-emerald">全部已托管服务 (*)</span>'
+            : tok.allowedMcps.map(function (slug) {
+                return '<span class="wb-badge wb-badge-neutral">' + esc(slug) + '</span>';
+              }).join('');
+
+          var lastUsedHtml = tok.lastUsedAt
+            ? '<div style="font-size:12px;color:var(--text-primary)">' + esc(ctx.ui.formatRelativeTime(tok.lastUsedAt)) + '</div>' +
+              (tok.lastIp ? '<div class="wb-mono" style="font-size:11px;color:var(--text-muted)">IP: ' + esc(tok.lastIp) + '</div>' : '')
+            : '<span style="font-size:12px;color:var(--text-muted)">尚未使用</span>';
+
+          return (
+            '<tr class="' + (tok.enabled ? '' : 'vt-tok-row-disabled') + '" data-token-row="' + esc(tok.id) + '">' +
+              '<td>' +
+                '<div style="font-weight:600;color:var(--text-primary);display:flex;align-items:center;gap:6px">' +
+                  '<span class="material-symbols-outlined" style="font-size:15px;color:var(--text-muted)">devices</span>' +
+                  '<span>' + esc(tok.name) + '</span>' +
+                '</div>' +
+                (tok.createdAt ? '<div style="font-size:11px;color:var(--text-muted);margin-top:2px">签发于 ' + esc(ctx.ui.formatRelativeTime(tok.createdAt)) + '</div>' : '') +
+              '</td>' +
+              '<td>' +
+                '<span class="vt-tok-prefix">' +
+                  '<span class="material-symbols-outlined" style="font-size:13px">key</span>' +
+                  '<span>' + esc(tok.prefix) + '</span>' +
+                '</span>' +
+              '</td>' +
+              '<td><div class="vt-tok-badges">' + scopesHtml + '</div></td>' +
+              '<td><div class="vt-tok-badges">' + mcpsHtml + '</div></td>' +
+              '<td>' +
+                '<div class="wb-mono" style="font-size:12px;font-weight:600;color:var(--text-primary)">' + tok.callCount + ' 次调用</div>' +
+                lastUsedHtml +
+              '</td>' +
+              '<td>' +
+                '<span class="wb-badge wb-badge-' + esc(expBadge.tone) + '" title="' + esc(expBadge.dateStr ? ('到期日期：' + expBadge.dateStr) : '永久有效') + '">' +
+                  esc(expBadge.label) +
+                '</span>' +
+                (expBadge.dateStr ? '<div class="wb-mono" style="font-size:10.5px;color:var(--text-muted);margin-top:2px">' + esc(expBadge.dateStr) + '</div>' : '') +
+              '</td>' +
+              '<td>' +
+                '<button type="button" class="wb-switch' + (tok.enabled ? ' is-checked' : '') + '" role="switch" aria-checked="' + (tok.enabled ? 'true' : 'false') + '" data-tok-act="toggle" data-tok-id="' + esc(tok.id) + '"' + (isBusy ? ' disabled' : '') + ' title="' + (tok.enabled ? '点击停用此令牌' : '点击启用此令牌') + '"></button>' +
+              '</td>' +
+              '<td style="text-align:right">' +
+                '<button type="button" class="wb-btn wb-btn-sm wb-btn-danger" data-tok-act="delete" data-tok-id="' + esc(tok.id) + '"' + (isBusy ? ' disabled' : '') + ' title="吊销并删除此客户端令牌">' +
+                  '<span class="material-symbols-outlined" style="font-size:14px">delete</span>' +
+                  '<span>吊销</span>' +
+                '</button>' +
+              '</td>' +
+            '</tr>'
+          );
+        }).join('');
+
+        return (
+          '<div class="vt-tok-table-card">' +
+            '<div class="vt-tok-table-head">' +
+              '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+                '<span style="font-family:var(--font-display);font-size:14px;font-weight:600;color:var(--text-primary)">已签发客户端受限令牌</span>' +
+                '<span class="wb-badge wb-badge-neutral">共 ' + filtered.length + ' 项</span>' +
+              '</div>' +
+              '<span style="font-size:12px;color:var(--text-muted)">停用或吊销令牌后，对应工作站的网关调用将立即失效</span>' +
+            '</div>' +
+            '<div class="wb-table-wrap" style="border:none;border-radius:0">' +
+              '<table class="wb-table">' +
+                '<thead>' +
+                  '<tr>' +
+                    '<th>客户端名称</th>' +
+                    '<th>令牌前缀</th>' +
+                    '<th>权限范围</th>' +
+                    '<th>允许访问服务</th>' +
+                    '<th>调用次数与最近活跃</th>' +
+                    '<th>有效期</th>' +
+                    '<th>状态</th>' +
+                    '<th style="text-align:right">操作</th>' +
+                  '</tr>' +
+                '</thead>' +
+                '<tbody>' + rowsHtml + '</tbody>' +
+              '</table>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      function refreshScopedTokensSlot() {
+        if (isUnmounted) return;
+        var slot = container.querySelector('[data-vt-tokens-slot]');
+        if (slot) slot.innerHTML = renderScopedTokensTableHtml();
+      }
+
+      function renderScopedTokensView(state) {
+        var servers = Array.isArray(state.servers) ? state.servers : [];
+        var activeServer = resolveTargetServer(state);
+        if (activeServer && !uiState.tokenServerId) {
+          uiState.tokenServerId = activeServer.id;
+        }
+
+        var whyBannerHtml =
+          '<div class="vt-tok-callout">' +
+            '<div class="vt-callout-main">' +
+              '<div class="vt-tok-callout-icon"><span class="material-symbols-outlined" style="font-size:18px">security</span></div>' +
+              '<div>' +
+                '<div class="vt-callout-title">最小权限安全隔离：客户端受限令牌 <code class="vt-code-inline">anx_client_...</code></div>' +
+                '<div class="vt-callout-desc">' +
+                  '客户端受限令牌仅允许调用 <code class="vt-code-inline">/mcp/*</code> 工具网关与（或）<code class="vt-code-inline">/webdav/*</code> 配置同步接口，对全部 <code class="vt-code-inline">/api/*</code> 管理后台端点严格强制拦截并返回 <code class="vt-code-inline">403</code> 拒绝访问。可放心写入开发机与工作站的 <code class="vt-code-inline">mcp.json</code> 配置文件，绝不暴露服务端主控管理权限。' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        var serverSelectHtml = servers.length > 1
+          ? '<select class="wb-select" data-vt-token-server aria-label="选择目标节点">' +
+              servers.map(function (srv) {
+                var sel = activeServer && srv.id === activeServer.id ? ' selected' : '';
+                return '<option value="' + esc(srv.id) + '"' + sel + '>' + esc(srv.name) + '</option>';
+              }).join('') +
+            '</select>'
+          : (activeServer
+              ? '<span class="wb-badge wb-badge-neutral" style="height:36px;padding:0 12px;font-size:12px"><span class="material-symbols-outlined" style="font-size:14px">dns</span><span>' + esc(activeServer.name) + '</span></span>'
+              : '');
+
+        var toolbarHtml =
+          '<div class="vt-toolbar">' +
+            '<div class="vt-toolbar-left">' +
+              serverSelectHtml +
+              '<div class="vt-search-wrap">' +
+                '<span class="material-symbols-outlined">search</span>' +
+                '<input type="text" class="wb-input" data-vt-token-search placeholder="搜索设备名称、令牌前缀或授权服务..." value="' + esc(uiState.tokenSearch) + '" />' +
+              '</div>' +
+            '</div>' +
+            '<div class="vt-toolbar-right">' +
+              '<button type="button" class="wb-btn" data-action="refresh-scoped-tokens"' + (uiState.tokensLoading ? ' disabled' : '') + '>' +
+                '<span class="material-symbols-outlined' + (uiState.tokensLoading ? ' vt-spin' : '') + '" style="font-size:16px">refresh</span>' +
+                '<span>' + (uiState.tokensLoading ? '刷新中…' : '刷新列表') + '</span>' +
+              '</button>' +
+              '<button type="button" class="wb-btn wb-btn-primary" data-action="open-create-scoped-token">' +
+                '<span class="material-symbols-outlined" style="font-size:16px">add</span>' +
+                '<span>+ 签发客户端令牌</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>';
+
+        var errBannerHtml = uiState.tokensError
+          ? '<div style="padding:12px 16px;border-radius:10px;background:var(--rose-soft);border:1px solid var(--rose-border);color:var(--rose);font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+              '<span style="display:inline-flex;align-items:center;gap:8px"><span class="material-symbols-outlined" style="font-size:16px">error</span><span>' + esc(uiState.tokensError) + '</span></span>' +
+              '<button type="button" class="wb-btn wb-btn-sm" data-action="refresh-scoped-tokens">重试</button>' +
+            '</div>'
+          : '';
+
+        return whyBannerHtml + toolbarHtml + errBannerHtml + '<div data-vt-tokens-slot>' + renderScopedTokensTableHtml() + '</div>';
+      }
+
+      /* ---------------- Modal 3: Create Scoped Client Token & One-Time Reveal ---------------- */
+
+      function openRawTokenRevealModal(rawToken, tokenName, activeServer) {
+        var gwBase = computeGatewayBaseForSnippet(activeServer);
+        var mcpJsonSnippet = JSON.stringify({
+          mcpServers: {
+            'agent-nexus-all': {
+              type: 'streamable-http',
+              url: gwBase + '/mcp/all',
+              headers: {
+                Authorization: 'Bearer ' + rawToken
+              }
+            }
+          }
+        }, null, 2);
+
+        ctx.ui.openModal({
+          title: '客户端受限令牌已签发 · ' + (tokenName || '新客户端'),
+          subtitle: '一次性完整明文展示，关闭窗口后将无法再次查看完整令牌',
+          width: 620,
+          render: function (bodyEl, close) {
+            bodyEl.innerHTML =
+              '<div class="vt-modal-form">' +
+                '<div class="vt-reveal-warn">' +
+                  '<span class="material-symbols-outlined" style="font-size:18px;flex-shrink:0;margin-top:1px">warning</span>' +
+                  '<span>请立即复制并妥善保存下方完整令牌！服务端仅持久化存储单向安全哈希摘要，关闭此弹窗后无法再次恢复明文。</span>' +
+                '</div>' +
+
+                '<div class="wb-field">' +
+                  '<label class="wb-label"><span>一次性完整客户端令牌</span></label>' +
+                  '<div class="vt-raw-token-box">' +
+                    '<span class="vt-raw-token-val">' + esc(rawToken) + '</span>' +
+                    '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" id="vt-copy-raw-tok-btn">' +
+                      '<span class="material-symbols-outlined" style="font-size:15px">content_copy</span>' +
+                      '<span>复制令牌</span>' +
+                    '</button>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div class="wb-field">' +
+                  '<label class="wb-label"><span>工作站即用型 <code class="wb-mono">mcp.json</code> 聚合网关配置 (<code class="wb-mono">/mcp/all</code>)</span></label>' +
+                  '<div class="vt-snippet-card">' +
+                    '<div class="vt-snippet-head">' +
+                      '<span class="wb-mono">mcp.json · /mcp/all</span>' +
+                      '<button type="button" class="wb-btn wb-btn-sm" id="vt-copy-mcp-json-btn">' +
+                        '<span class="material-symbols-outlined" style="font-size:14px">content_copy</span>' +
+                        '<span>一键复制 mcp.json</span>' +
+                      '</button>' +
+                    '</div>' +
+                    '<pre class="vt-snippet-pre">' + esc(mcpJsonSnippet) + '</pre>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div class="vt-modal-footer">' +
+                  '<button type="button" class="wb-btn wb-btn-primary" id="vt-reveal-done-btn">' +
+                    '<span class="material-symbols-outlined" style="font-size:15px">check</span>' +
+                    '<span>我已妥善保存，关闭窗口</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>';
+
+            var copyTokBtn = bodyEl.querySelector('#vt-copy-raw-tok-btn');
+            if (copyTokBtn) {
+              copyTokBtn.addEventListener('click', function () {
+                ctx.ui.copyText(rawToken, '已复制完整客户端受限令牌');
+              });
+            }
+            var copySnippetBtn = bodyEl.querySelector('#vt-copy-mcp-json-btn');
+            if (copySnippetBtn) {
+              copySnippetBtn.addEventListener('click', function () {
+                ctx.ui.copyText(mcpJsonSnippet, '已复制 mcp.json 聚合网关配置');
+              });
+            }
+            var doneBtn = bodyEl.querySelector('#vt-reveal-done-btn');
+            if (doneBtn) {
+              doneBtn.addEventListener('click', close);
+            }
+          }
+        });
+      }
+
+      function openCreateScopedTokenModal() {
+        var state = getState();
+        var activeServer = resolveTargetServer(state);
+        var mcps = Array.isArray(state.mcps) ? state.mcps : [];
+
+        // Build unique MCP slug list (preferring active server's MCPs first, then others)
+        var seenSlugs = {};
+        var mcpOptions = [];
+        mcps.forEach(function (m) {
+          if (!m) return;
+          var slug = String(m.slug || m.name || m.id || '').trim();
+          if (!slug || seenSlugs[slug]) return;
+          if (activeServer && m.serverId && m.serverId !== activeServer.id) return;
+          seenSlugs[slug] = true;
+          mcpOptions.push({ slug: slug, name: m.name || slug });
+        });
+        mcps.forEach(function (m) {
+          if (!m) return;
+          var slug = String(m.slug || m.name || m.id || '').trim();
+          if (!slug || seenSlugs[slug]) return;
+          seenSlugs[slug] = true;
+          mcpOptions.push({ slug: slug, name: m.name || slug });
+        });
+
+        var draft = {
+          name: '',
+          scopes: { 'mcp:call': true, 'webdav:rw': false, 'webdav:ro': false },
+          mcpMode: 'all', // 'all' | 'custom'
+          selectedSlugs: {},
+          expireDays: 0,
+          submitting: false
+        };
+
+        var scopeDefs = [
+          { id: 'mcp:call', title: '允许调用 MCP 网关 (/mcp/*)', desc: '授权调用聚合网关 /mcp/all 或指定 MCP 服务的工具、资源与提示词' },
+          { id: 'webdav:rw', title: '允许读写 WebDAV 配置同步 (/webdav/*)', desc: '授权多设备通过 WebDAV 拉取与推送配置文件快照' },
+          { id: 'webdav:ro', title: '仅允许只读拉取 WebDAV', desc: '仅放行 GET / PROPFIND 只读拉取请求，拦截任何写入与删除修改' }
+        ];
+
+        var expDefs = [
+          { days: 0, label: '永不过期' },
+          { days: 30, label: '30 天' },
+          { days: 90, label: '90 天' },
+          { days: 365, label: '365 天' }
+        ];
+
+        var devicePresets = ['台式机-Win11', 'Rocky-EDA-WSL', 'MacBook-Pro'];
+
+        ctx.ui.openModal({
+          title: '签发客户端受限令牌',
+          subtitle: '生成仅限网关调用与配置同步的工作站专属令牌，严格阻断 /api/* 管理接口',
+          width: 600,
+          render: function (bodyEl, close) {
+            function renderModalBody() {
+              bodyEl.innerHTML =
+                '<form class="vt-modal-form" id="vt-create-scoped-token-form" autocomplete="off">' +
+                  '<div class="wb-field">' +
+                    '<label class="wb-label" for="vt-sct-name"><span>客户端 / 设备名称 *</span></label>' +
+                    '<input type="text" id="vt-sct-name" class="wb-input" placeholder="例如 台式机-Win11、Rocky-EDA-WSL、MacBook-Pro" value="' + esc(draft.name) + '" required />' +
+                    '<div class="vt-preset-chips">' +
+                      '<span style="font-size:11.5px;color:var(--text-muted)">常用设备名：</span>' +
+                      devicePresets.map(function (preset) {
+                        return '<button type="button" class="vt-preset-chip" data-sct-preset="' + esc(preset) + '">' + esc(preset) + '</button>';
+                      }).join('') +
+                    '</div>' +
+                  '</div>' +
+
+                  '<div class="wb-field">' +
+                    '<label class="wb-label"><span>权限范围 *</span></label>' +
+                    '<div class="vt-scope-checks">' +
+                      scopeDefs.map(function (sd) {
+                        var checked = Boolean(draft.scopes[sd.id]);
+                        return (
+                          '<label class="vt-scope-check-item' + (checked ? ' is-checked' : '') + '">' +
+                            '<input type="checkbox" data-sct-scope="' + esc(sd.id) + '"' + (checked ? ' checked' : '') + ' />' +
+                            '<div style="min-width:0">' +
+                              '<div style="font-size:13px;font-weight:500;color:var(--text-primary);display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                                '<span>' + esc(sd.title) + '</span>' +
+                                '<code class="vt-code-inline">' + esc(sd.id) + '</code>' +
+                              '</div>' +
+                              '<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">' + esc(sd.desc) + '</div>' +
+                            '</div>' +
+                          '</label>'
+                        );
+                      }).join('') +
+                    '</div>' +
+                  '</div>' +
+
+                  '<div class="wb-field">' +
+                    '<label class="wb-label">' +
+                      '<span>允许访问的 MCP 服务范围</span>' +
+                      '<div class="vt-mcp-scope-mode">' +
+                        '<button type="button" class="vt-mcp-scope-btn' + (draft.mcpMode === 'all' ? ' is-active' : '') + '" data-sct-mcp-mode="all">全部已托管服务 (*)</button>' +
+                        '<button type="button" class="vt-mcp-scope-btn' + (draft.mcpMode === 'custom' ? ' is-active' : '') + '" data-sct-mcp-mode="custom">指定 MCP 服务</button>' +
+                      '</div>' +
+                    '</label>' +
+                    (draft.mcpMode === 'all'
+                      ? '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-subtle);font-size:12px;color:var(--text-secondary)">当前授权访问节点上全部已托管的 MCP 服务实例（包括未来新部署的服务）。</div>'
+                      : (mcpOptions.length === 0
+                          ? '<div style="padding:12px;border-radius:8px;background:var(--bg-inset);border:1px dashed var(--border-default);font-size:12px;color:var(--text-muted)">当前暂无已托管的 MCP 实例，可先切换为「全部已托管服务 (*)」或部署服务后再指定。</div>'
+                          : '<div class="vt-mcp-slug-grid">' +
+                              mcpOptions.map(function (opt) {
+                                var isSel = Boolean(draft.selectedSlugs[opt.slug]);
+                                return (
+                                  '<label class="vt-mcp-slug-opt">' +
+                                    '<input type="checkbox" data-sct-slug="' + esc(opt.slug) + '"' + (isSel ? ' checked' : '') + ' />' +
+                                    '<span class="wb-mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(opt.name + ' (' + opt.slug + ')') + '">' + esc(opt.slug) + '</span>' +
+                                  '</label>'
+                                );
+                              }).join('') +
+                            '</div>')) +
+                  '</div>' +
+
+                  '<div class="wb-field">' +
+                    '<label class="wb-label"><span>令牌有效期</span></label>' +
+                    '<div class="vt-exp-pills">' +
+                      expDefs.map(function (ed) {
+                        var isAct = draft.expireDays === ed.days;
+                        return (
+                          '<button type="button" class="vt-exp-pill' + (isAct ? ' is-active' : '') + '" data-sct-exp="' + ed.days + '">' +
+                            esc(ed.label) +
+                          '</button>'
+                        );
+                      }).join('') +
+                    '</div>' +
+                  '</div>' +
+
+                  '<div id="vt-sct-error" style="display:none;font-size:12px;color:var(--rose)"></div>' +
+
+                  '<div class="vt-modal-footer">' +
+                    '<button type="button" class="wb-btn wb-btn-ghost" data-sct-cancel' + (draft.submitting ? ' disabled' : '') + '>取消</button>' +
+                    '<button type="submit" class="wb-btn wb-btn-primary"' + (draft.submitting ? ' disabled' : '') + '>' +
+                      '<span class="material-symbols-outlined' + (draft.submitting ? ' vt-spin' : '') + '" style="font-size:15px">' + (draft.submitting ? 'progress_activity' : 'vpn_key') + '</span>' +
+                      '<span>' + (draft.submitting ? '正在签发…' : '立即签发令牌') + '</span>' +
+                    '</button>' +
+                  '</div>' +
+                '</form>';
+
+              var nameInp = bodyEl.querySelector('#vt-sct-name');
+              if (nameInp) {
+                nameInp.addEventListener('input', function () {
+                  draft.name = nameInp.value;
+                });
+              }
+
+              bodyEl.querySelectorAll('[data-sct-preset]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  draft.name = btn.getAttribute('data-sct-preset') || '';
+                  if (nameInp) {
+                    nameInp.value = draft.name;
+                    nameInp.focus();
+                  }
+                });
+              });
+
+              bodyEl.querySelectorAll('[data-sct-scope]').forEach(function (cb) {
+                cb.addEventListener('change', function () {
+                  var sc = cb.getAttribute('data-sct-scope');
+                  draft.scopes[sc] = Boolean(cb.checked);
+                  if (sc === 'webdav:rw' && cb.checked) {
+                    draft.scopes['webdav:ro'] = false;
+                  } else if (sc === 'webdav:ro' && cb.checked) {
+                    draft.scopes['webdav:rw'] = false;
+                  }
+                  renderModalBody();
+                });
+              });
+
+              bodyEl.querySelectorAll('[data-sct-mcp-mode]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  draft.mcpMode = btn.getAttribute('data-sct-mcp-mode') || 'all';
+                  renderModalBody();
+                });
+              });
+
+              bodyEl.querySelectorAll('[data-sct-slug]').forEach(function (cb) {
+                cb.addEventListener('change', function () {
+                  var slug = cb.getAttribute('data-sct-slug');
+                  if (cb.checked) draft.selectedSlugs[slug] = true;
+                  else delete draft.selectedSlugs[slug];
+                });
+              });
+
+              bodyEl.querySelectorAll('[data-sct-exp]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  draft.expireDays = Number(btn.getAttribute('data-sct-exp')) || 0;
+                  renderModalBody();
+                });
+              });
+
+              var cancelBtn = bodyEl.querySelector('[data-sct-cancel]');
+              if (cancelBtn) cancelBtn.addEventListener('click', close);
+
+              var form = bodyEl.querySelector('#vt-create-scoped-token-form');
+              if (form) {
+                form.addEventListener('submit', function (e) {
+                  e.preventDefault();
+                  var errEl = bodyEl.querySelector('#vt-sct-error');
+                  function showErr(msg) {
+                    if (errEl) {
+                      errEl.textContent = msg;
+                      errEl.style.display = 'block';
+                    }
+                  }
+                  var cleanName = String(draft.name || '').trim();
+                  if (!cleanName) {
+                    showErr('请填写客户端或设备名称（例如 台式机-Win11）。');
+                    if (nameInp) nameInp.focus();
+                    return;
+                  }
+                  var chosenScopes = Object.keys(draft.scopes).filter(function (k) { return draft.scopes[k]; });
+                  if (!chosenScopes.length) {
+                    showErr('请至少勾选一项权限范围。');
+                    return;
+                  }
+                  var allowedMcps = ['*'];
+                  if (draft.mcpMode === 'custom') {
+                    var pickedSlugs = Object.keys(draft.selectedSlugs).filter(function (k) { return draft.selectedSlugs[k]; });
+                    if (!pickedSlugs.length) {
+                      showErr('请至少勾选一个允许访问的 MCP 服务，或切换为「全部已托管服务 (*)」。');
+                      return;
+                    }
+                    allowedMcps = pickedSlugs;
+                  }
+
+                  var expiresAtIso = draft.expireDays > 0
+                    ? new Date(Date.now() + draft.expireDays * DAY_MS).toISOString()
+                    : null;
+
+                  var payload = {
+                    name: cleanName,
+                    label: cleanName,
+                    deviceName: cleanName,
+                    scopes: chosenScopes,
+                    allowedMcps: allowedMcps,
+                    expiresInDays: draft.expireDays,
+                    expireDays: draft.expireDays,
+                    ttlDays: draft.expireDays,
+                    expiresAt: expiresAtIso
+                  };
+
+                  draft.submitting = true;
+                  renderModalBody();
+
+                  var targetSrv = resolveTargetServer();
+                  var createPromise;
+                  if (ctx.adapter && typeof ctx.adapter.createScopedToken === 'function') {
+                    createPromise = Promise.resolve().then(function () {
+                      return ctx.adapter.createScopedToken(targetSrv, payload);
+                    });
+                  } else {
+                    var genRaw = ctx.ui.generateToken('anx_client_');
+                    var fallbackRec = normalizeScopedTokenItem({
+                      id: 'sct-' + Date.now().toString(36),
+                      name: cleanName,
+                      prefix: genRaw.slice(0, 16) + '...',
+                      scopes: chosenScopes,
+                      allowedMcps: allowedMcps,
+                      callCount: 0,
+                      createdAt: new Date().toISOString(),
+                      expiresAt: expiresAtIso,
+                      enabled: true
+                    });
+                    fallbackScopedTokens.unshift(fallbackRec);
+                    createPromise = Promise.resolve({ ok: true, rawToken: genRaw, token: fallbackRec });
+                  }
+
+                  createPromise.then(function (res) {
+                    draft.submitting = false;
+                    var rawTok =
+                      (res && typeof res.rawToken === 'string' && res.rawToken) ||
+                      (res && typeof res.plainToken === 'string' && res.plainToken) ||
+                      (res && typeof res.token === 'string' && res.token) ||
+                      (res && res.token && (res.token.rawToken || res.token.token || res.token.value)) ||
+                      (res && res.item && (res.item.rawToken || res.item.token)) ||
+                      '';
+                    uiState.activeView = 'tokens';
+                    close();
+                    loadScopedTokens(true);
+                    if (rawTok) {
+                      openRawTokenRevealModal(rawTok, cleanName, targetSrv);
+                    } else {
+                      ctx.ui.toast('已签发客户端受限令牌：' + cleanName, 'success');
+                    }
+                  }).catch(function (err) {
+                    draft.submitting = false;
+                    renderModalBody();
+                    var errNode = bodyEl.querySelector('#vt-sct-error');
+                    var msg = (err && err.message) ? err.message : '签发客户端受限令牌失败';
+                    if (errNode) {
+                      errNode.textContent = msg;
+                      errNode.style.display = 'block';
+                    }
+                  });
+                });
+              }
+            }
+
+            renderModalBody();
+          }
+        });
+      }
+
+      function handleToggleScopedToken(tokenId) {
+        var tok = (uiState.scopedTokens || []).find(function (t) { return t.id === tokenId; });
+        if (!tok || uiState.busyTokenIds[tokenId]) return;
+        var nextEnabled = !tok.enabled;
+        var srv = resolveTargetServer();
+
+        uiState.busyTokenIds[tokenId] = true;
+        renderAll();
+
+        var updatePromise;
+        if (ctx.adapter && typeof ctx.adapter.updateScopedToken === 'function') {
+          updatePromise = Promise.resolve().then(function () {
+            return ctx.adapter.updateScopedToken(srv, tok.id, { id: tok.id, enabled: nextEnabled });
+          });
+        } else {
+          fallbackScopedTokens = fallbackScopedTokens.map(function (item) {
+            return item.id === tok.id ? Object.assign({}, item, { enabled: nextEnabled }) : item;
+          });
+          updatePromise = Promise.resolve({ ok: true });
+        }
+
+        updatePromise.then(function () {
+          delete uiState.busyTokenIds[tokenId];
+          if (isUnmounted) return;
+          tok.enabled = nextEnabled;
+          ctx.ui.toast((nextEnabled ? '已启用客户端令牌：' : '已停用客户端令牌：') + tok.name, 'success', 2200);
+          loadScopedTokens(true);
+        }).catch(function (err) {
+          delete uiState.busyTokenIds[tokenId];
+          if (isUnmounted) return;
+          ctx.ui.toast('更新令牌状态失败：' + ((err && err.message) || '请求异常'), 'error', 3400);
+          renderAll();
+        });
+      }
+
+      function handleDeleteScopedToken(tokenId) {
+        var tok = (uiState.scopedTokens || []).find(function (t) { return t.id === tokenId; });
+        if (!tok || uiState.busyTokenIds[tokenId]) return;
+        var srv = resolveTargetServer();
+
+        ctx.ui.confirm({
+          title: '确认吊销客户端受限令牌？',
+          subtitle: tok.name + ' · ' + tok.prefix,
+          message: '吊销后，使用该令牌的工作站（' + tok.name + '）将立即失去 /mcp/* 网关调用与 /webdav/* 同步权限，且此操作不可恢复。确定立即吊销并删除吗？',
+          confirmText: '确认吊销',
+          cancelText: '取消',
+          danger: true
+        }).then(function (confirmed) {
+          if (!confirmed || isUnmounted) return;
+          uiState.busyTokenIds[tokenId] = true;
+          renderAll();
+
+          var delPromise;
+          if (ctx.adapter && typeof ctx.adapter.deleteScopedToken === 'function') {
+            delPromise = Promise.resolve().then(function () {
+              return ctx.adapter.deleteScopedToken(srv, tok.id);
+            });
+          } else {
+            fallbackScopedTokens = fallbackScopedTokens.filter(function (item) { return item.id !== tok.id; });
+            delPromise = Promise.resolve({ ok: true });
+          }
+
+          delPromise.then(function () {
+            delete uiState.busyTokenIds[tokenId];
+            if (isUnmounted) return;
+            uiState.scopedTokens = (uiState.scopedTokens || []).filter(function (item) { return item.id !== tok.id; });
+            ctx.ui.toast('已吊销并删除客户端令牌：' + tok.name, 'warning', 2600);
+            loadScopedTokens(true);
+          }).catch(function (err) {
+            delete uiState.busyTokenIds[tokenId];
+            if (isUnmounted) return;
+            ctx.ui.toast('吊销令牌失败：' + ((err && err.message) || '请求异常'), 'error', 3400);
+            renderAll();
+          });
+        });
+      }
+
       /* ---------------- Modal 1: Add / Edit Secret ---------------- */
 
       function openSecretModal(existingSecret, prefill) {
@@ -2191,6 +3083,27 @@
             renderAll();
           });
         }
+
+        var tokenSearchInp = container.querySelector('[data-vt-token-search]');
+        if (tokenSearchInp) {
+          tokenSearchInp.addEventListener('input', function (ev) {
+            uiState.tokenSearch = tokenSearchInp.value;
+            if (ev && ev.isComposing) return;
+            refreshScopedTokensSlot();
+          });
+          tokenSearchInp.addEventListener('compositionend', function () {
+            uiState.tokenSearch = tokenSearchInp.value;
+            refreshScopedTokensSlot();
+          });
+        }
+
+        var tokenServerSel = container.querySelector('[data-vt-token-server]');
+        if (tokenServerSel) {
+          tokenServerSel.addEventListener('change', function () {
+            uiState.tokenServerId = tokenServerSel.value;
+            loadScopedTokens(false);
+          });
+        }
       }
 
       function renderAll() {
@@ -2202,10 +3115,11 @@
           '<div class="vt-page">' +
             renderWorkspaceBar(state, depGraph) +
             renderMetricStrip(state, depGraph) +
-            renderInfoBanner() +
-            (uiState.activeView === 'deps'
-              ? renderDepsView(state, depGraph)
-              : renderSecretsView(state, depGraph)) +
+            (uiState.activeView === 'tokens'
+              ? renderScopedTokensView(state)
+              : (renderInfoBanner() + (uiState.activeView === 'deps'
+                  ? renderDepsView(state, depGraph)
+                  : renderSecretsView(state, depGraph)))) +
           '</div>';
 
         bindDynamicControls();
@@ -2223,6 +3137,21 @@
           if (nextView && nextView !== uiState.activeView) {
             uiState.activeView = nextView;
             renderAll();
+            if (nextView === 'tokens') {
+              loadScopedTokens(true);
+            }
+          }
+          return;
+        }
+
+        var tokActBtn = target.closest('[data-tok-act]');
+        if (tokActBtn) {
+          var tokAct = tokActBtn.getAttribute('data-tok-act');
+          var tokId = tokActBtn.getAttribute('data-tok-id');
+          if (tokAct === 'toggle') {
+            handleToggleScopedToken(tokId);
+          } else if (tokAct === 'delete') {
+            handleDeleteScopedToken(tokId);
           }
           return;
         }
@@ -2335,6 +3264,13 @@
             });
             ctx.ui.toast('已载入 ' + SAMPLE_SECRETS.length + ' 项示例密钥', 'success');
             renderAll();
+          } else if (action === 'open-create-scoped-token') {
+            openCreateScopedTokenModal();
+          } else if (action === 'refresh-scoped-tokens') {
+            loadScopedTokens(false);
+          } else if (action === 'reset-token-search') {
+            uiState.tokenSearch = '';
+            renderAll();
           }
         }
       }
@@ -2370,15 +3306,22 @@
           renderAll();
         },
         openSecretModal: openSecretModal,
-        openRotateModal: openRotateModal
+        openRotateModal: openRotateModal,
+        openCreateScopedTokenModal: openCreateScopedTokenModal,
+        loadScopedTokens: loadScopedTokens
       };
       activeApi = pageApi;
 
       renderAll();
+      loadScopedTokens(true);
 
       // Handle routeParams deep-link actions if provided
       if (routeParams.action === 'add') {
         openSecretModal(null, { key: routeParams.key || '' });
+      } else if (routeParams.action === 'issue-token') {
+        uiState.activeView = 'tokens';
+        renderAll();
+        openCreateScopedTokenModal();
       } else if (routeParams.rotateKey) {
         openRotateModal(routeParams.rotateKey);
       }

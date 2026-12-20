@@ -292,15 +292,25 @@
   var MAX_SKILL_FILE_CHARS = 512 * 1024;
   var SKILL_BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|mp4|webm|mov|mp3|wav|ogg|pdf|zip|tar|gz|tgz|7z|rar|exe|dll|so|dylib|node|wasm|pyc|pyo|whl|jar|bin|pack|idx|sqlite3?|db|woff2?|ttf|eot)$/i;
 
+  function sanitizeSkillSlug(name) {
+    var base = String(name || 'my-skill')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80);
+    return base || 'my-skill';
+  }
+
   function sanitizeSkillFiles(rawFiles) {
     if (!Array.isArray(rawFiles)) return [];
     var cleaned = [];
     for (var i = 0; i < rawFiles.length; i++) {
       var f = rawFiles[i];
-      if (!f) continue;
-      var normPath = String(f.path || 'SKILL.md').trim().replace(/\\/g, '/').replace(/^\/+/, '');
-      if (!normPath) continue;
-      var segs = normPath.split('/');
+      if (!f || typeof f !== 'object') continue;
+      var cleanPath = String(f.path || 'SKILL.md').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!cleanPath || cleanPath.indexOf('\0') >= 0) continue;
+      var segs = cleanPath.split('/');
       var skip = false;
       for (var s = 0; s < segs.length; s++) {
         if (!segs[s] || segs[s] === '.' || segs[s] === '..' || SKILL_IGNORE_SEGMENTS[segs[s]]) {
@@ -309,14 +319,24 @@
         }
       }
       if (skip) continue;
+      var enc = f.encoding === 'base64' ? 'base64' : 'utf8';
+      if (f.offloaded === true) {
+        cleaned.push({
+          path: cleanPath,
+          encoding: enc,
+          bytes: Number(f.bytes !== undefined ? f.bytes : (f.sizeBytes || f.size)) || 0,
+          offloaded: true
+        });
+        continue;
+      }
       if (SKILL_BINARY_EXT_RE.test(segs[segs.length - 1] || '')) continue;
-      var content = String(f.content || '');
+      var content = String(f.content !== undefined && f.content !== null ? f.content : '');
       if (content.length > MAX_SKILL_FILE_CHARS) continue;
       if (content.indexOf('\0') >= 0) continue;
       cleaned.push({
-        path: normPath,
+        path: cleanPath,
         content: content,
-        encoding: f.encoding === 'base64' ? 'base64' : 'utf8'
+        encoding: enc
       });
     }
     return cleaned;
@@ -331,32 +351,70 @@
     return copy;
   }
 
-  function createSkillObject(partial) {
-    var p = partial || {};
-    var slug = sanitizeSlug(p.slug || p.name || 'my-skill');
+  function sanitizeSkill(raw) {
+    var p = (raw && typeof raw === 'object') ? raw : {};
+    var slug = sanitizeSkillSlug(p.slug || p.name || 'my-skill');
     var cleanedFiles = sanitizeSkillFiles(p.files);
-    var files = cleanedFiles.length > 0
+    var explicitOffloadedEmpty = Boolean(p.filesOffloaded === true && Array.isArray(p.files) && cleanedFiles.length === 0 && p.files.length === 0);
+    var files = (cleanedFiles.length > 0 || explicitOffloadedEmpty)
       ? cleanedFiles
       : [{
           path: 'SKILL.md',
           encoding: 'utf8',
           content: '---\nname: ' + slug + '\nversion: ' + (p.version || '1.0.0') + '\ndescription: ' + (p.description || 'Custom AI Skill') + '\n---\n\n# ' + (p.name || slug) + '\n'
         }];
+    var hasOffloadedStub = files.some(function (f) { return Boolean(f && f.offloaded); });
+    var isFilesOffloaded = Boolean(
+      hasOffloadedStub ||
+      explicitOffloadedEmpty ||
+      (p.filesOffloaded === true && Number(p.fileCount) > files.length)
+    );
+
     var totalBytes = 0;
-    for (var i = 0; i < files.length; i++) totalBytes += String(files[i].content || '').length;
-    return {
+    for (var i = 0; i < files.length; i++) {
+      var item = files[i];
+      if (!item) continue;
+      if (item.offloaded) {
+        totalBytes += Number(item.bytes) || 0;
+      } else {
+        totalBytes += String(item.content || '').length;
+      }
+    }
+    if (isFilesOffloaded && totalBytes === 0 && Number(p.totalBytes) > 0) {
+      totalBytes = Number(p.totalBytes);
+    }
+
+    var rawHash = (typeof p.hash === 'string' && p.hash.trim()) ? p.hash.trim() : '';
+    var computedHash = (!hasOffloadedStub && !isFilesOffloaded)
+      ? computeSkillHash(files)
+      : (rawHash || computeSkillHash(files));
+    var fileCount = (isFilesOffloaded && Number(p.fileCount) > files.length)
+      ? Number(p.fileCount)
+      : files.length;
+
+    var sanitized = {
       id: p.id || ('skill-' + slug + '-' + randomId('').slice(1, 5)),
       slug: slug,
       name: String(p.name || slug).trim() || slug,
       version: String(p.version || '1.0.0').trim() || '1.0.0',
       description: String(p.description || '').trim(),
       tags: Array.isArray(p.tags) ? p.tags.map(function (t) { return String(t).trim(); }).filter(Boolean) : [],
+      sourceType: p.sourceType !== undefined && p.sourceType !== null ? String(p.sourceType) : '',
+      sourceLabel: p.sourceLabel !== undefined && p.sourceLabel !== null ? String(p.sourceLabel) : '',
+      agents: Array.isArray(p.agents) ? p.agents.map(function (a) { return String(a).trim(); }).filter(Boolean) : [],
       files: files,
-      hash: computeSkillHash(files),
+      fileCount: fileCount,
+      filesOffloaded: isFilesOffloaded,
+      hash: computedHash,
       totalBytes: totalBytes,
       updatedAt: p.updatedAt || new Date().toISOString(),
       syncMap: p.syncMap && typeof p.syncMap === 'object' ? deepClone(p.syncMap) : {}
     };
+    return sanitized;
+  }
+
+  function createSkillObject(partial) {
+    return sanitizeSkill(partial);
   }
 
   function createCleanState() {
@@ -436,7 +494,9 @@
       activeServerId: raw.activeServerId || null,
       servers: Array.isArray(raw.servers) ? raw.servers : base.servers,
       mcps: Array.isArray(raw.mcps) ? raw.mcps : base.mcps,
-      skills: Array.isArray(raw.skills) ? raw.skills : (base.skills || []),
+      skills: Array.isArray(raw.skills)
+        ? raw.skills.filter(function (sk) { return Boolean(sk && typeof sk === 'object'); }).map(sanitizeSkill)
+        : (base.skills || []),
       agentRules: Array.isArray(raw.agentRules) ? raw.agentRules : (base.agentRules || []),
       agentProfiles: Array.isArray(raw.agentProfiles) ? raw.agentProfiles : (base.agentProfiles || []),
       vaultSecrets: Array.isArray(raw.vaultSecrets) ? raw.vaultSecrets : (base.vaultSecrets || []),
@@ -500,13 +560,13 @@
     for (var i = 0; i < skills.length; i++) {
       var sk = skills[i];
       if (!sk) continue;
-      if (typeof sk.totalBytes === 'number' && sk.totalBytes > 0) {
-        total += sk.totalBytes;
-      } else if (Array.isArray(sk.files)) {
+      if (Array.isArray(sk.files)) {
         for (var j = 0; j < sk.files.length; j++) {
           var f = sk.files[j];
-          if (f && f.content) total += String(f.content).length;
+          if (f && !f.offloaded && f.content) total += String(f.content).length;
         }
+      } else if (typeof sk.totalBytes === 'number' && sk.totalBytes > 0 && !sk.filesOffloaded) {
+        total += sk.totalBytes;
       }
       if (total > LOCAL_SKILLS_SLIM_THRESHOLD) return total;
     }
@@ -519,10 +579,34 @@
       mcps: (targetState.mcps || []).map(stripTransientMcpPayloads),
       skills: (targetState.skills || []).map(function (sk) {
         if (!sk || typeof sk !== 'object') return sk;
-        var mdOnly = (sk.files || []).filter(function (f) {
-          return String((f && f.path) || '').toLowerCase() === 'skill.md';
+        var hasOffloaded = false;
+        var slimFiles = (sk.files || []).map(function (f) {
+          if (!f || typeof f !== 'object') return f;
+          if (f.offloaded) {
+            hasOffloaded = true;
+            return {
+              path: f.path,
+              encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+              bytes: Number(f.bytes) || 0,
+              offloaded: true
+            };
+          }
+          var isSkillMd = String(f.path || '').toLowerCase() === 'skill.md';
+          if (isSkillMd && String(f.content || '').length <= 32 * 1024) {
+            return f;
+          }
+          hasOffloaded = true;
+          return {
+            path: f.path,
+            encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+            bytes: String(f.content || '').length,
+            offloaded: true
+          };
         });
-        return Object.assign({}, sk, { files: mdOnly });
+        return Object.assign({}, sk, {
+          files: slimFiles,
+          filesOffloaded: Boolean(sk.filesOffloaded || hasOffloaded)
+        });
       })
     });
   }
@@ -575,6 +659,24 @@
 
   /* ---- Native Server-Side State Persistence (/api/workbench/state) ---- */
 
+  var CLIENT_ID = randomId('client');
+  var PATCHABLE_DOMAINS = [
+    'settings',
+    'activeServerId',
+    'servers',
+    'mcps',
+    'skills',
+    'agentRules',
+    'agentProfiles',
+    'vaultSecrets',
+    'cronJobs',
+    'playgroundHistory',
+    'alertWebhooks',
+    'catalogCustom',
+    'aiConfig',
+    'aiReports'
+  ];
+
   var state = loadInitialState();
   var listeners = [];
   var cloudCompatListeners = [];
@@ -582,6 +684,10 @@
   var isHydrating = false;
   var autoSaveTimer = null;
   var lastSyncedPayloadJson = '';
+  var serverRevision = 0;
+  var dirtyDomains = {};
+  var saveInFlightPromise = null;
+  var skillLoadInFlight = {};
   var serverSyncStatus = {
     state: isHttpOrigin() ? 'synced' : 'offline',
     lastSavedAt: null,
@@ -589,6 +695,23 @@
   };
 
   applyAppearance(state.settings);
+
+  function markDomainDirty(domainKey) {
+    if (!domainKey || isHydrating || global.__mcpRelaySkipNextCloudAutoPush) return;
+    if (domainKey === '__full__') {
+      dirtyDomains = { __full__: true };
+      return;
+    }
+    dirtyDomains[domainKey] = true;
+  }
+
+  function hasAnyDirtyDomain(mapObj) {
+    var m = mapObj || dirtyDomains;
+    for (var k in m) {
+      if (Object.prototype.hasOwnProperty.call(m, k) && m[k]) return true;
+    }
+    return false;
+  }
 
   function setServerSyncStatus(patch) {
     serverSyncStatus = Object.assign({}, serverSyncStatus, patch || {});
@@ -616,95 +739,167 @@
     return '';
   }
 
-  function extractPersistableState() {
-    var cleanMcps = (state.mcps || []).map(stripTransientMcpPayloads);
-    var cleanSkills = (state.skills || []).map(function (sk) {
-      if (!sk || typeof sk !== 'object') return sk;
-      var cleanedFiles = sanitizeSkillFiles(sk.files);
-      if (cleanedFiles.length === (Array.isArray(sk.files) ? sk.files.length : 0)) {
-        return deepClone(sk);
-      }
-      var filesToKeep = cleanedFiles.length > 0 ? cleanedFiles : [{
-        path: 'SKILL.md',
-        encoding: 'utf8',
-        content: '---\nname: ' + (sk.slug || 'skill') + '\nversion: ' + (sk.version || '1.0.0') + '\n---\n'
-      }];
-      var totalBytes = 0;
-      for (var i = 0; i < filesToKeep.length; i++) totalBytes += String(filesToKeep[i].content || '').length;
-      return Object.assign({}, deepClone(sk), {
-        files: filesToKeep,
-        hash: computeSkillHash(filesToKeep),
-        totalBytes: totalBytes
-      });
-    });
+  function getAuthToken() {
+    return getAuthSessionToken();
+  }
 
+  function findSkillInState(idOrSlug) {
+    if (idOrSlug === undefined || idOrSlug === null) return null;
+    var key = String(idOrSlug).trim();
+    if (!key || !Array.isArray(state.skills)) return null;
+    var exact = state.skills.find(function (s) {
+      return Boolean(s && (s.id === key || s.slug === key));
+    });
+    if (exact) return exact;
+    var normSlug = sanitizeSkillSlug(key);
+    return state.skills.find(function (s) {
+      return Boolean(s && s.slug === normSlug);
+    }) || null;
+  }
+
+  function skillHasOffloadedFiles(skill) {
+    if (!skill || typeof skill !== 'object') return false;
+    if (Array.isArray(skill.files) && skill.files.some(function (f) { return Boolean(f && f.offloaded); })) {
+      return true;
+    }
+    if (skill.filesOffloaded === true && (!Array.isArray(skill.files) || skill.files.length === 0 || Number(skill.fileCount) > skill.files.length)) {
+      return true;
+    }
+    return false;
+  }
+
+  function hydrateSkillFilesInMemory(skill, loadedFiles, loadedHash) {
+    if (!skill || !Array.isArray(loadedFiles)) return skill;
+    var hydrated = [];
+    var totalBytes = 0;
+    for (var i = 0; i < loadedFiles.length; i++) {
+      var f = loadedFiles[i];
+      if (!f || typeof f !== 'object') continue;
+      var cleanPath = String(f.path || 'SKILL.md').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!cleanPath) continue;
+      var content = String(f.content !== undefined && f.content !== null ? f.content : '');
+      hydrated.push({
+        path: cleanPath,
+        content: content,
+        encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+        offloaded: false
+      });
+      totalBytes += content.length;
+    }
+    var resolvedHash = (typeof loadedHash === 'string' && loadedHash.trim())
+      ? loadedHash.trim()
+      : (hydrated.length > 0 ? computeSkillHash(hydrated) : (skill.hash || ''));
+
+    function applyToTarget(target) {
+      if (!target || typeof target !== 'object') return;
+      target.files = hydrated;
+      target.filesOffloaded = false;
+      target.fileCount = hydrated.length;
+      target.totalBytes = totalBytes;
+      if (resolvedHash) target.hash = resolvedHash;
+    }
+
+    applyToTarget(skill);
+    var currentInState = findSkillInState(skill.id || skill.slug);
+    if (currentInState && currentInState !== skill) {
+      applyToTarget(currentInState);
+      return currentInState;
+    }
+    return skill;
+  }
+
+  function extractPersistableDomain(targetState, domainKey) {
+    var s = targetState || state;
+    switch (domainKey) {
+      case 'activeServerId':
+        return s.activeServerId || null;
+      case 'servers':
+        return deepClone(s.servers || []);
+      case 'mcps':
+        return (s.mcps || []).map(stripTransientMcpPayloads);
+      case 'skills':
+        return (s.skills || []).map(function (sk) {
+          if (!sk || typeof sk !== 'object') return sk;
+          return sanitizeSkill(sk);
+        });
+      case 'agentRules':
+        return deepClone(s.agentRules || []);
+      case 'agentProfiles':
+        return deepClone(s.agentProfiles || []);
+      case 'vaultSecrets':
+        return deepClone(s.vaultSecrets || []);
+      case 'cronJobs':
+        return deepClone(s.cronJobs || []);
+      case 'playgroundHistory':
+        return deepClone((s.playgroundHistory || []).slice(0, 50));
+      case 'auditEvents':
+        return deepClone((s.auditEvents || []).slice(0, 250));
+      case 'alertWebhooks':
+        return deepClone(s.alertWebhooks || []);
+      case 'catalogCustom':
+        return deepClone(s.catalogCustom || []);
+      case 'aiConfig':
+        return deepClone(s.aiConfig || {
+          activeProviderId: '',
+          providers: [],
+          autoRedactSecrets: true,
+          defaultIncludeOps: true,
+          defaultIncludeLogs: true,
+          defaultIncludeAudit: true
+        });
+      case 'aiReports':
+        return deepClone((s.aiReports || []).slice(0, 40));
+      case 'console':
+        return {
+          activeTab: (s.console && s.console.activeTab) || 'logs',
+          collapsed: s.console ? Boolean(s.console.collapsed) : true,
+          logs: deepClone(((s.console && s.console.logs) || []).slice(-100)),
+          transfers: [],
+          diagnostics: deepClone(((s.console && s.console.diagnostics) || []).slice(-100))
+        };
+      case 'settings':
+        return deepClone(s.settings || {});
+      default:
+        return s[domainKey] !== undefined ? deepClone(s[domainKey]) : undefined;
+    }
+  }
+
+  function buildPersistableSnapshot(targetState) {
+    var s = targetState || state;
     return {
       version: 2,
-      activeServerId: state.activeServerId,
-      servers: deepClone(state.servers || []),
-      mcps: cleanMcps,
-      skills: cleanSkills,
-      agentRules: deepClone(state.agentRules || []),
-      agentProfiles: deepClone(state.agentProfiles || []),
-      vaultSecrets: deepClone(state.vaultSecrets || []),
-      cronJobs: deepClone(state.cronJobs || []),
-      playgroundHistory: deepClone((state.playgroundHistory || []).slice(0, 50)),
-      auditEvents: deepClone((state.auditEvents || []).slice(0, 250)),
-      alertWebhooks: deepClone(state.alertWebhooks || []),
-      catalogCustom: deepClone(state.catalogCustom || []),
-      aiConfig: deepClone(state.aiConfig || { activeProviderId: '', providers: [], autoRedactSecrets: true, defaultIncludeOps: true, defaultIncludeLogs: true, defaultIncludeAudit: true }),
-      aiReports: deepClone((state.aiReports || []).slice(0, 40)),
-      console: {
-        activeTab: (state.console && state.console.activeTab) || 'logs',
-        collapsed: state.console ? Boolean(state.console.collapsed) : true,
-        logs: deepClone(((state.console && state.console.logs) || []).slice(-100)),
-        transfers: [],
-        diagnostics: deepClone(((state.console && state.console.diagnostics) || []).slice(-100))
-      },
-      settings: deepClone(state.settings || {})
+      activeServerId: extractPersistableDomain(s, 'activeServerId'),
+      servers: extractPersistableDomain(s, 'servers'),
+      mcps: extractPersistableDomain(s, 'mcps'),
+      skills: extractPersistableDomain(s, 'skills'),
+      agentRules: extractPersistableDomain(s, 'agentRules'),
+      agentProfiles: extractPersistableDomain(s, 'agentProfiles'),
+      vaultSecrets: extractPersistableDomain(s, 'vaultSecrets'),
+      cronJobs: extractPersistableDomain(s, 'cronJobs'),
+      playgroundHistory: extractPersistableDomain(s, 'playgroundHistory'),
+      auditEvents: extractPersistableDomain(s, 'auditEvents'),
+      alertWebhooks: extractPersistableDomain(s, 'alertWebhooks'),
+      catalogCustom: extractPersistableDomain(s, 'catalogCustom'),
+      aiConfig: extractPersistableDomain(s, 'aiConfig'),
+      aiReports: extractPersistableDomain(s, 'aiReports'),
+      console: extractPersistableDomain(s, 'console'),
+      settings: extractPersistableDomain(s, 'settings')
     };
   }
 
-  function performServerPut(payloadObj, payloadJsonOpt) {
-    if (!isHttpOrigin() || typeof global.fetch !== 'function') {
-      setServerSyncStatus({ state: 'offline', error: null });
-      return Promise.resolve({ ok: false, offline: true });
-    }
-    var snapObj = payloadObj || extractPersistableState();
-    var snapJson = payloadJsonOpt || JSON.stringify(snapObj);
-    var bodyStr = '{"state":' + snapJson + '}';
-    var token = getAuthSessionToken();
-    var baseHeaders = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    };
-    if (token) {
-      baseHeaders['Authorization'] = 'Bearer ' + token;
-      baseHeaders['X-MCP-Relay-Token'] = token;
-    }
+  function extractPersistableState() {
+    return buildPersistableSnapshot(state);
+  }
 
-    setServerSyncStatus({ state: 'saving', error: null });
-
-    var sendPut = function (reqBody, isGzipped) {
-      var reqHeaders = Object.assign({}, baseHeaders);
-      if (isGzipped) {
-        reqHeaders['Content-Encoding'] = 'gzip';
-      }
-      return global.fetch('/api/workbench/state', {
-        method: 'PUT',
-        headers: reqHeaders,
-        body: reqBody
-      });
-    };
-
-    var prepareBodyPromise;
+  function prepareJsonBodyMaybeGzip(bodyStr, thresholdBytes) {
+    var limit = typeof thresholdBytes === 'number' ? thresholdBytes : (128 * 1024);
     if (
-      snapJson.length > 128 * 1024 &&
+      bodyStr.length > limit &&
       typeof global.CompressionStream === 'function' &&
       typeof global.Response === 'function' &&
       typeof global.Blob === 'function'
     ) {
-      prepareBodyPromise = Promise.resolve().then(function () {
+      return Promise.resolve().then(function () {
         var rawBlob = new global.Blob([bodyStr]);
         if (typeof rawBlob.stream !== 'function') {
           return { body: bodyStr, gzipped: false };
@@ -716,32 +911,254 @@
       }).catch(function () {
         return { body: bodyStr, gzipped: false };
       });
-    } else {
-      prepareBodyPromise = Promise.resolve({ body: bodyStr, gzipped: false });
     }
+    return Promise.resolve({ body: bodyStr, gzipped: false });
+  }
 
-    return prepareBodyPromise.then(function (prepared) {
-      return sendPut(prepared.body, prepared.gzipped).then(function (res) {
+  function sendWorkbenchStateHttp(method, bodyStr, baseHeaders) {
+    var doRequest = function (reqBody, isGzipped) {
+      var reqHeaders = Object.assign({}, baseHeaders);
+      if (isGzipped) {
+        reqHeaders['Content-Encoding'] = 'gzip';
+      }
+      return global.fetch('/api/workbench/state', {
+        method: method,
+        headers: reqHeaders,
+        body: reqBody
+      });
+    };
+
+    return prepareJsonBodyMaybeGzip(bodyStr, 128 * 1024).then(function (prepared) {
+      return doRequest(prepared.body, prepared.gzipped).then(function (res) {
         if (!res.ok && prepared.gzipped && (res.status === 400 || res.status === 415)) {
-          return sendPut(bodyStr, false);
+          return doRequest(bodyStr, false);
         }
         return res;
       });
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok || (data && data.ok === false)) {
-          throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+    });
+  }
+
+  function executeServerPutInternal(payloadObj, payloadJsonOpt) {
+    if (!isHttpOrigin() || typeof global.fetch !== 'function') {
+      setServerSyncStatus({ state: 'offline', error: null });
+      return Promise.resolve({ ok: false, offline: true });
+    }
+
+    var domainsSnapshot = Object.assign({}, dirtyDomains);
+    dirtyDomains = {};
+
+    var token = getAuthToken();
+    var baseHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    };
+    if (token) {
+      baseHeaders['Authorization'] = 'Bearer ' + token;
+      baseHeaders['X-MCP-Relay-Token'] = token;
+    }
+
+    setServerSyncStatus({ state: 'saving', error: null });
+
+    var snapshotKeys = Object.keys(domainsSnapshot).filter(function (k) {
+      return Boolean(domainsSnapshot[k]);
+    });
+    var canUsePatch = Boolean(
+      !payloadObj &&
+      !domainsSnapshot.__full__ &&
+      snapshotKeys.length > 0 &&
+      serverRevision > 0
+    );
+
+    function applyConflictMergeAndForcePut(conflictData) {
+      var currentRev = Number(conflictData && (conflictData.currentRevision !== undefined ? conflictData.currentRevision : conflictData.revision)) || serverRevision;
+      serverRevision = currentRev;
+
+      var combinedDirty = Object.assign({}, domainsSnapshot, dirtyDomains);
+      dirtyDomains = {};
+
+      var localSnap = payloadObj || buildPersistableSnapshot(state);
+      var mergedSnap = localSnap;
+
+      if (conflictData && conflictData.state && typeof conflictData.state === 'object') {
+        var normalizedRemote = normalizeState(conflictData.state);
+        normalizedRemote.servers = (normalizedRemote.servers || []).map(createServerObject);
+        ensureSelfHostInState(normalizedRemote, global.MCPRelay.gatewayInfo || {});
+
+        if (!combinedDirty.__full__) {
+          var remotePersistable = buildPersistableSnapshot(normalizedRemote);
+          Object.keys(combinedDirty).forEach(function (dk) {
+            if (dk !== '__full__' && combinedDirty[dk] && Object.prototype.hasOwnProperty.call(localSnap, dk)) {
+              remotePersistable[dk] = localSnap[dk];
+            }
+          });
+          mergedSnap = remotePersistable;
+
+          // Sync non-dirty remote domains into local state without losing local dirty domains
+          var wasHydrating = isHydrating;
+          isHydrating = true;
+          try {
+            var nextLocal = normalizeState(remotePersistable);
+            nextLocal.servers = (nextLocal.servers || []).map(createServerObject);
+            ensureSelfHostInState(nextLocal, global.MCPRelay.gatewayInfo || {});
+            nextLocal.console = state.console;
+            state = nextLocal;
+            applyAppearance(state.settings);
+            saveState(state);
+          } finally {
+            isHydrating = wasHydrating;
+          }
         }
-        lastSyncedPayloadJson = snapJson;
-        var savedAt = (data && data.updatedAt) || new Date().toISOString();
-        setServerSyncStatus({ state: 'synced', lastSavedAt: savedAt, error: null });
-        return { ok: true, updatedAt: savedAt };
+      }
+
+      var retryEnvelope = {
+        baseRevision: serverRevision,
+        force: true,
+        clientId: CLIENT_ID,
+        updatedAt: new Date().toISOString(),
+        state: mergedSnap
+      };
+      var retryStr = JSON.stringify(retryEnvelope);
+      return sendWorkbenchStateHttp('PUT', retryStr, baseHeaders).then(function (retryRes) {
+        return retryRes.json().catch(function () { return {}; }).then(function (retryData) {
+          if (!retryRes.ok || (retryData && retryData.ok === false)) {
+            throw new Error((retryData && (retryData.error || retryData.message)) || ('HTTP ' + retryRes.status));
+          }
+          if (retryData && typeof retryData.revision === 'number' && retryData.revision > 0) {
+            serverRevision = retryData.revision;
+          } else if (retryData && Number(retryData.revision) > 0) {
+            serverRevision = Number(retryData.revision);
+          }
+          lastSyncedPayloadJson = JSON.stringify(mergedSnap);
+          var savedAt = (retryData && retryData.updatedAt) || new Date().toISOString();
+          setServerSyncStatus({ state: 'synced', lastSavedAt: savedAt, error: null });
+          if (hasAnyDirtyDomain()) {
+            scheduleServerAutoSave();
+          }
+          return { ok: true, revision: serverRevision, updatedAt: savedAt, conflictResolved: true };
+        });
       });
-    }).catch(function (err) {
+    }
+
+    function performFullPut() {
+      var snapObj = payloadObj || buildPersistableSnapshot(state);
+      var snapJson = payloadJsonOpt || JSON.stringify(snapObj);
+      var putBodyStr = (
+        '{"baseRevision":' + JSON.stringify(serverRevision) +
+        ',"clientId":' + JSON.stringify(CLIENT_ID) +
+        ',"updatedAt":' + JSON.stringify(new Date().toISOString()) +
+        ',"state":' + snapJson + '}'
+      );
+
+      return sendWorkbenchStateHttp('PUT', putBodyStr, baseHeaders).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (res.status === 409 || (data && data.code === 'REVISION_CONFLICT')) {
+            return applyConflictMergeAndForcePut(data || {});
+          }
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+          }
+          if (data && typeof data.revision === 'number' && data.revision > 0) {
+            serverRevision = data.revision;
+          } else if (data && Number(data.revision) > 0) {
+            serverRevision = Number(data.revision);
+          }
+          lastSyncedPayloadJson = snapJson;
+          var savedAt = (data && data.updatedAt) || new Date().toISOString();
+          setServerSyncStatus({ state: 'synced', lastSavedAt: savedAt, error: null });
+          if (hasAnyDirtyDomain()) {
+            scheduleServerAutoSave();
+          }
+          return { ok: true, revision: serverRevision, updatedAt: savedAt, mode: 'put' };
+        });
+      });
+    }
+
+    var requestChain;
+    if (canUsePatch) {
+      var domainsPayload = {};
+      var patchDomainCount = 0;
+      for (var i = 0; i < snapshotKeys.length; i++) {
+        var dk = snapshotKeys[i];
+        if (dk !== '__full__') {
+          var domVal = extractPersistableDomain(state, dk);
+          if (domVal !== undefined) {
+            domainsPayload[dk] = domVal;
+            patchDomainCount++;
+          }
+        }
+      }
+
+      if (patchDomainCount === 0) {
+        setServerSyncStatus({ state: 'synced', error: null });
+        return Promise.resolve({ ok: true, revision: serverRevision, noop: true });
+      }
+
+      var patchEnvelope = {
+        baseRevision: serverRevision,
+        clientId: CLIENT_ID,
+        updatedAt: new Date().toISOString(),
+        domains: domainsPayload
+      };
+      var patchBodyStr = JSON.stringify(patchEnvelope);
+
+      requestChain = sendWorkbenchStateHttp('PATCH', patchBodyStr, baseHeaders).then(function (res) {
+        if (res.status === 404 || res.status === 405) {
+          return performFullPut();
+        }
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (res.status === 409 || (data && data.code === 'REVISION_CONFLICT')) {
+            return applyConflictMergeAndForcePut(data || {});
+          }
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+          }
+          if (data && typeof data.revision === 'number' && data.revision > 0) {
+            serverRevision = data.revision;
+          } else if (data && Number(data.revision) > 0) {
+            serverRevision = Number(data.revision);
+          }
+          var savedAt = (data && data.updatedAt) || new Date().toISOString();
+          setServerSyncStatus({ state: 'synced', lastSavedAt: savedAt, error: null });
+          if (hasAnyDirtyDomain()) {
+            scheduleServerAutoSave();
+          }
+          return { ok: true, revision: serverRevision, updatedAt: savedAt, mode: 'patch', domains: Object.keys(domainsPayload) };
+        });
+      });
+    } else {
+      requestChain = performFullPut();
+    }
+
+    return requestChain.catch(function (err) {
+      // Re-queue domains from failed request so subsequent saves don't drop changes
+      dirtyDomains = Object.assign({}, domainsSnapshot, dirtyDomains);
       var msg = (err && err.message) || '服务端状态保存失败';
       setServerSyncStatus({ state: 'error', error: msg });
       return { ok: false, error: msg };
     });
+  }
+
+  function performServerPut(payloadObj, payloadJsonOpt) {
+    if (saveInFlightPromise) {
+      return saveInFlightPromise.then(function () {
+        if (!payloadObj && !hasAnyDirtyDomain()) {
+          return { ok: true, revision: serverRevision, coalesced: true };
+        }
+        return performServerPut(payloadObj, payloadJsonOpt);
+      });
+    }
+    var p = executeServerPutInternal(payloadObj, payloadJsonOpt);
+    saveInFlightPromise = p.then(
+      function (res) {
+        saveInFlightPromise = null;
+        return res;
+      },
+      function (err) {
+        saveInFlightPromise = null;
+        throw err;
+      }
+    );
+    return saveInFlightPromise;
   }
 
   function scheduleServerAutoSave() {
@@ -749,26 +1166,22 @@
     if (!isHttpOrigin() || typeof global.fetch !== 'function') return;
     if (global.__mcpRelaySkipNextCloudAutoPush) return;
     if (state.settings && state.settings.connectionMode === 'mock') return;
-
-    var snapObj = extractPersistableState();
-    var snapJson = JSON.stringify(snapObj);
-    if (snapJson === lastSyncedPayloadJson) return;
+    if (!hasAnyDirtyDomain()) return;
 
     setServerSyncStatus({ state: 'saving', error: null });
     if (autoSaveTimer) {
       global.clearTimeout(autoSaveTimer);
     }
+    var delayMs = dirtyDomains.__full__ ? 600 : 250;
     autoSaveTimer = global.setTimeout(function () {
       autoSaveTimer = null;
       if (state.settings && state.settings.connectionMode === 'mock') return;
-      var latestObj = extractPersistableState();
-      var latestJson = JSON.stringify(latestObj);
-      if (latestJson === lastSyncedPayloadJson) {
+      if (!hasAnyDirtyDomain()) {
         setServerSyncStatus({ state: 'synced', error: null });
         return;
       }
-      performServerPut(latestObj, latestJson);
-    }, 800);
+      performServerPut();
+    }, delayMs);
   }
 
   function notify(opts) {
@@ -1006,11 +1419,13 @@
       if (!exists) return null;
       if (state.activeServerId === serverId) return store.getServerById(serverId);
       state.activeServerId = serverId;
+      markDomainDirty('activeServerId');
       notify();
       return store.getServerById(serverId);
     },
 
     addServer: function (serverPartial) {
+      var prevActive = state.activeServerId;
       var created = createServerObject(serverPartial);
       if (created.isDefault || state.servers.length === 0) {
         created.isDefault = true;
@@ -1019,6 +1434,10 @@
       state.servers.push(created);
       if (!state.activeServerId) {
         state.activeServerId = created.id;
+      }
+      markDomainDirty('servers');
+      if (state.activeServerId !== prevActive) {
+        markDomainDirty('activeServerId');
       }
       notify();
       return created;
@@ -1050,14 +1469,20 @@
         prev.host !== updated.host ||
         prev.gatewayPort !== updated.gatewayPort ||
         prev.gatewayProtocol !== updated.gatewayProtocol;
+      var anyMcpUpdated = false;
       if (endpointChanged) {
         state.mcps.forEach(function (m) {
           if (m.serverId === updated.id) {
             m.endpointUrl = buildEndpointUrl(updated, m.slug || m.name);
+            anyMcpUpdated = true;
           }
         });
       }
 
+      markDomainDirty('servers');
+      if (anyMcpUpdated) {
+        markDomainDirty('mcps');
+      }
       notify();
       return updated;
     },
@@ -1084,6 +1509,7 @@
       cloned.lastCheckedAt = null;
       cloned.lastDiagnostics = [];
       state.servers.push(cloned);
+      markDomainDirty('servers');
       notify();
       return cloned;
     },
@@ -1094,6 +1520,8 @@
       if (isSelfHostServer(state.servers[idx])) {
         return false;
       }
+      var prevActive = state.activeServerId;
+      var beforeMcpsLen = state.mcps.length;
       var removed = state.servers.splice(idx, 1)[0];
       state.mcps = state.mcps.filter(function (m) { return m.serverId !== serverId; });
 
@@ -1104,13 +1532,25 @@
       if (removed && removed.isDefault && state.servers.length > 0) {
         state.servers[0].isDefault = true;
       }
+      markDomainDirty('servers');
+      if (state.mcps.length !== beforeMcpsLen) {
+        markDomainDirty('mcps');
+      }
+      if (state.activeServerId !== prevActive) {
+        markDomainDirty('activeServerId');
+      }
       notify();
       return true;
+    },
+
+    removeServer: function (serverId) {
+      return store.deleteServer(serverId);
     },
 
     addMcp: function (mcpPartial) {
       var created = createMcpObject(mcpPartial);
       state.mcps.unshift(created);
+      markDomainDirty('mcps');
       notify();
       return created;
     },
@@ -1133,6 +1573,7 @@
       delete updated.archiveBase64;
       delete updated.archiveBuffer;
       state.mcps[idx] = updated;
+      markDomainDirty('mcps');
       notify();
       return updated;
     },
@@ -1141,8 +1582,13 @@
       var idx = state.mcps.findIndex(function (m) { return m.id === mcpId; });
       if (idx < 0) return false;
       state.mcps.splice(idx, 1);
+      markDomainDirty('mcps');
       notify();
       return true;
+    },
+
+    removeMcp: function (mcpId) {
+      return store.deleteMcp(mcpId);
     },
 
     syncServerMcpsBatch: function (serverId, normalizedList, opts) {
@@ -1276,7 +1722,11 @@
       }
       state.mcps = nextMcps;
 
-      notify({ silentPersist: Boolean(silent && !structuralChange) });
+      var skipPersistBatch = Boolean(silent && !structuralChange);
+      if (!skipPersistBatch) {
+        markDomainDirty('mcps');
+      }
+      notify({ silentPersist: skipPersistBatch });
       return { changed: true, structuralChange: structuralChange, instances: resultInstances };
     },
 
@@ -1294,6 +1744,7 @@
       if (mcp.logs.length > MAX_MCP_LOGS) {
         mcp.logs = mcp.logs.slice(mcp.logs.length - MAX_MCP_LOGS);
       }
+      markDomainDirty('mcps');
       notify();
       return logEntry;
     },
@@ -1370,6 +1821,7 @@
       if (!patch || typeof patch !== 'object') return state.settings;
       state.settings = Object.assign({}, state.settings, patch);
       applyAppearance(state.settings);
+      markDomainDirty('settings');
       notify();
       return state.settings;
     },
@@ -1610,6 +2062,7 @@
 
       state = next;
       applyAppearance(state.settings);
+      markDomainDirty('__full__');
       notify();
       return {
         ok: true,
@@ -1647,6 +2100,7 @@
           ensureSelfHostInState(state, global.MCPRelay.gatewayInfo);
         }
         applyAppearance(state.settings);
+        markDomainDirty('__full__');
         notify();
         return {
           ok: true,
@@ -1761,6 +2215,7 @@
         state.activeServerId = defSrv ? defSrv.id : null;
       }
       applyAppearance(state.settings);
+      markDomainDirty('__full__');
       notify();
       return { ok: true, removedCount: removed, remainingServers: state.servers.length, restoredPreDemo: restoredPreDemo };
     },
@@ -1847,6 +2302,7 @@
       } else {
         state.skills.unshift(created);
       }
+      markDomainDirty('skills');
       notify();
       return created;
     },
@@ -1918,7 +2374,12 @@
         state.skills = prependedNew.concat(state.skills);
       }
 
-      if (addedCount > 0 || updatedCount > 0 || !(opts && opts.skipNotifyWhenUnchanged)) {
+      if (addedCount > 0 || updatedCount > 0) {
+        if (!(opts && opts.silentPersist)) {
+          markDomainDirty('skills');
+        }
+        notify(opts);
+      } else if (!(opts && opts.skipNotifyWhenUnchanged)) {
         notify(opts);
       }
 
@@ -1941,17 +2402,30 @@
         var total = 0;
         for (var i = 0; i < patch.files.length; i++) total += String(patch.files[i].content || '').length;
         merged.totalBytes = total;
+        merged.fileCount = patch.files.length;
+        merged.filesOffloaded = patch.files.some(function (f) { return Boolean(f && f.offloaded); });
       }
       merged.updatedAt = new Date().toISOString();
       state.skills[idx] = merged;
+      markDomainDirty('skills');
       notify();
       return merged;
     },
 
     deleteSkill: function (skillId) {
-      if (!Array.isArray(state.skills)) return;
+      if (!Array.isArray(state.skills)) return false;
+      var before = state.skills.length;
       state.skills = state.skills.filter(function (s) { return s.id !== skillId && s.slug !== skillId; });
-      notify();
+      if (state.skills.length !== before) {
+        markDomainDirty('skills');
+        notify();
+        return true;
+      }
+      return false;
+    },
+
+    removeSkill: function (skillId) {
+      return store.deleteSkill(skillId);
     },
 
     upsertSkillSync: function (skillId, machineId, syncEntry) {
@@ -1966,8 +2440,149 @@
         nextMap[machineId] = Object.assign({}, nextMap[machineId] || {}, syncEntry);
       }
       state.skills[idx] = Object.assign({}, cur, { syncMap: nextMap });
+      markDomainDirty('skills');
       notify();
       return state.skills[idx];
+    },
+
+    ensureSkillFilesLoaded: function (idOrSlug) {
+      var skill = findSkillInState(idOrSlug);
+      if (!skill || !skillHasOffloadedFiles(skill)) {
+        return Promise.resolve(skill);
+      }
+      if (!isHttpOrigin() || typeof global.fetch !== 'function' || (state.settings && state.settings.connectionMode === 'mock')) {
+        return Promise.resolve(skill);
+      }
+      var slugKey = skill.slug;
+      if (skillLoadInFlight[slugKey]) {
+        return skillLoadInFlight[slugKey];
+      }
+      var token = getAuthToken();
+      var headers = { Accept: 'application/json' };
+      if (token) {
+        headers['Authorization'] = 'Bearer ' + token;
+        headers['X-MCP-Relay-Token'] = token;
+      }
+      var reqPromise = global.fetch('/api/workbench/skill-files/' + encodeURIComponent(slugKey), {
+        method: 'GET',
+        headers: headers,
+        cache: 'no-store'
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+          }
+          var filesArr = Array.isArray(data && data.files) ? data.files : [];
+          return hydrateSkillFilesInMemory(skill, filesArr, data && data.hash);
+        });
+      });
+
+      skillLoadInFlight[slugKey] = reqPromise.then(
+        function (hydratedSkill) {
+          delete skillLoadInFlight[slugKey];
+          return hydratedSkill;
+        },
+        function (err) {
+          delete skillLoadInFlight[slugKey];
+          throw err;
+        }
+      );
+      return skillLoadInFlight[slugKey];
+    },
+
+    ensureSkillsBatchLoaded: function (slugsOrIds) {
+      var matched = [];
+      if (slugsOrIds === undefined || slugsOrIds === null) {
+        matched = Array.isArray(state.skills) ? state.skills.slice() : [];
+      } else if (Array.isArray(slugsOrIds)) {
+        var seen = {};
+        for (var i = 0; i < slugsOrIds.length; i++) {
+          var item = slugsOrIds[i];
+          var lookupKey = (item && typeof item === 'object') ? (item.slug || item.id) : item;
+          var found = findSkillInState(lookupKey);
+          if (found) {
+            var uid = found.id || found.slug;
+            if (!seen[uid]) {
+              seen[uid] = 1;
+              matched.push(found);
+            }
+          }
+        }
+      }
+      if (matched.length === 0) {
+        return Promise.resolve([]);
+      }
+      if (!isHttpOrigin() || typeof global.fetch !== 'function' || (state.settings && state.settings.connectionMode === 'mock')) {
+        return Promise.resolve(matched);
+      }
+
+      var needHydration = matched.filter(skillHasOffloadedFiles);
+      if (needHydration.length === 0) {
+        return Promise.resolve(matched);
+      }
+
+      var slugsToFetch = [];
+      var slugSeen = {};
+      for (var j = 0; j < needHydration.length; j++) {
+        var skSlug = needHydration[j].slug;
+        if (skSlug && !slugSeen[skSlug]) {
+          slugSeen[skSlug] = 1;
+          slugsToFetch.push(skSlug);
+        }
+      }
+
+      var token = getAuthToken();
+      var headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      };
+      if (token) {
+        headers['Authorization'] = 'Bearer ' + token;
+        headers['X-MCP-Relay-Token'] = token;
+      }
+
+      return global.fetch('/api/workbench/skill-files/batch', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ slugs: slugsToFetch })
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+          }
+          var packages = (data && data.packages && typeof data.packages === 'object') ? data.packages : {};
+          var unresolved = [];
+          for (var k = 0; k < needHydration.length; k++) {
+            var targetSk = needHydration[k];
+            var pkg = packages[targetSk.slug] || packages[sanitizeSkillSlug(targetSk.slug)];
+            if (pkg && Array.isArray(pkg.files)) {
+              hydrateSkillFilesInMemory(targetSk, pkg.files, pkg.hash);
+            } else {
+              unresolved.push(targetSk);
+            }
+          }
+          if (unresolved.length > 0) {
+            return Promise.all(unresolved.map(function (uSk) {
+              return store.ensureSkillFilesLoaded(uSk.slug || uSk.id);
+            })).then(function () {
+              return matched.map(function (mSk) {
+                return findSkillInState(mSk.id || mSk.slug) || mSk;
+              });
+            });
+          }
+          return matched.map(function (mSk) {
+            return findSkillInState(mSk.id || mSk.slug) || mSk;
+          });
+        });
+      }).catch(function () {
+        return Promise.all(needHydration.map(function (sk) {
+          return store.ensureSkillFilesLoaded(sk.slug || sk.id);
+        })).then(function () {
+          return matched.map(function (mSk) {
+            return findSkillInState(mSk.id || mSk.slug) || mSk;
+          });
+        });
+      });
     },
 
     computeSkillHash: computeSkillHash,
@@ -1992,6 +2607,7 @@
       };
       if (!Array.isArray(state.agentRules)) state.agentRules = [];
       state.agentRules.unshift(item);
+      markDomainDirty('agentRules');
       notify();
       return item;
     },
@@ -2006,6 +2622,7 @@
         merged.syncMap = Object.assign({}, cur.syncMap || {}, patch.syncMap);
       }
       state.agentRules[idx] = merged;
+      markDomainDirty('agentRules');
       notify();
       return merged;
     },
@@ -2015,10 +2632,15 @@
       var before = state.agentRules.length;
       state.agentRules = state.agentRules.filter(function (r) { return r.id !== ruleId; });
       if (state.agentRules.length !== before) {
+        markDomainDirty('agentRules');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeAgentRule: function (ruleId) {
+      return store.deleteAgentRule(ruleId);
     },
 
     addAgentProfile: function (profilePartial) {
@@ -2039,6 +2661,7 @@
         state.agentProfiles.forEach(function (pr) { pr.isDefault = false; });
       }
       state.agentProfiles.unshift(item);
+      markDomainDirty('agentProfiles');
       notify();
       return item;
     },
@@ -2053,6 +2676,7 @@
       var cur = state.agentProfiles[idx];
       var merged = Object.assign({}, cur, patch || {}, { id: cur.id, updatedAt: new Date().toISOString() });
       state.agentProfiles[idx] = merged;
+      markDomainDirty('agentProfiles');
       notify();
       return merged;
     },
@@ -2062,10 +2686,15 @@
       var before = state.agentProfiles.length;
       state.agentProfiles = state.agentProfiles.filter(function (pr) { return pr.id !== profileId; });
       if (state.agentProfiles.length !== before) {
+        markDomainDirty('agentProfiles');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeAgentProfile: function (profileId) {
+      return store.deleteAgentProfile(profileId);
     },
 
     /* ---- 2.2 Secret Vault ---- */
@@ -2091,6 +2720,7 @@
       } else {
         state.vaultSecrets.unshift(item);
       }
+      markDomainDirty('vaultSecrets');
       notify();
       return item;
     },
@@ -2109,6 +2739,7 @@
       }
       var merged = Object.assign({}, cur, nextPatch, { id: cur.id });
       state.vaultSecrets[idx] = merged;
+      markDomainDirty('vaultSecrets');
       notify();
       return merged;
     },
@@ -2118,10 +2749,15 @@
       var before = state.vaultSecrets.length;
       state.vaultSecrets = state.vaultSecrets.filter(function (s) { return s.id !== secretIdOrKey && s.key !== secretIdOrKey; });
       if (state.vaultSecrets.length !== before) {
+        markDomainDirty('vaultSecrets');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeVaultSecret: function (secretIdOrKey) {
+      return store.deleteVaultSecret(secretIdOrKey);
     },
 
     resolveVaultReferences: function (envInput) {
@@ -2171,6 +2807,7 @@
       } else {
         state.cronJobs.unshift(item);
       }
+      markDomainDirty('cronJobs');
       notify();
       return item;
     },
@@ -2182,6 +2819,7 @@
       var cur = state.cronJobs[idx];
       var merged = Object.assign({}, cur, patch || {}, { id: cur.id });
       state.cronJobs[idx] = merged;
+      markDomainDirty('cronJobs');
       notify();
       return merged;
     },
@@ -2191,10 +2829,15 @@
       var before = state.cronJobs.length;
       state.cronJobs = state.cronJobs.filter(function (j) { return j.id !== jobId; });
       if (state.cronJobs.length !== before) {
+        markDomainDirty('cronJobs');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeCronJob: function (jobId) {
+      return store.deleteCronJob(jobId);
     },
 
     appendPlaygroundHistory: function (item) {
@@ -2218,12 +2861,14 @@
       if (state.playgroundHistory.length > 100) {
         state.playgroundHistory = state.playgroundHistory.slice(0, 100);
       }
+      markDomainDirty('playgroundHistory');
       notify();
       return entry;
     },
 
     clearPlaygroundHistory: function () {
       state.playgroundHistory = [];
+      markDomainDirty('playgroundHistory');
       notify();
     },
 
@@ -2247,6 +2892,7 @@
       if (state.auditEvents.length > 500) {
         state.auditEvents = state.auditEvents.slice(0, 500);
       }
+      markDomainDirty('auditEvents');
       notify();
       return item;
     },
@@ -2275,6 +2921,7 @@
         lastStatus: p.lastStatus || null
       };
       state.alertWebhooks.unshift(item);
+      markDomainDirty('alertWebhooks');
       notify();
       return item;
     },
@@ -2286,6 +2933,7 @@
       var cur = state.alertWebhooks[idx];
       var merged = Object.assign({}, cur, patch || {}, { id: cur.id });
       state.alertWebhooks[idx] = merged;
+      markDomainDirty('alertWebhooks');
       notify();
       return merged;
     },
@@ -2295,10 +2943,15 @@
       var before = state.alertWebhooks.length;
       state.alertWebhooks = state.alertWebhooks.filter(function (w) { return w.id !== hookId; });
       if (state.alertWebhooks.length !== before) {
+        markDomainDirty('alertWebhooks');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeAlertWebhook: function (hookId) {
+      return store.deleteAlertWebhook(hookId);
     },
 
     /* ---- 2.5 Custom Catalog Templates ---- */
@@ -2330,6 +2983,7 @@
       } else {
         state.catalogCustom.unshift(item);
       }
+      markDomainDirty('catalogCustom');
       notify();
       return item;
     },
@@ -2339,10 +2993,15 @@
       var before = state.catalogCustom.length;
       state.catalogCustom = state.catalogCustom.filter(function (c) { return c.id !== itemId; });
       if (state.catalogCustom.length !== before) {
+        markDomainDirty('catalogCustom');
         notify();
         return true;
       }
       return false;
+    },
+
+    removeCatalogItem: function (itemId) {
+      return store.deleteCatalogItem(itemId);
     },
 
     /* ---- 2.6 AI Diagnostics Providers & Reports ---- */
@@ -2353,6 +3012,7 @@
       var p = patch || {};
       var nextProviders = Array.isArray(p.providers) ? deepClone(p.providers) : state.aiConfig.providers;
       state.aiConfig = Object.assign({}, state.aiConfig, p, { providers: nextProviders });
+      markDomainDirty('aiConfig');
       notify();
       return state.aiConfig;
     },
@@ -2391,6 +3051,7 @@
       if (!state.aiConfig.activeProviderId || p.setActive === true) {
         state.aiConfig.activeProviderId = item.id;
       }
+      markDomainDirty('aiConfig');
       notify();
       return item;
     },
@@ -2403,6 +3064,7 @@
         state.aiConfig.activeProviderId = (state.aiConfig.providers[0] && state.aiConfig.providers[0].id) || '';
       }
       if (state.aiConfig.providers.length !== before) {
+        markDomainDirty('aiConfig');
         notify();
         return true;
       }
@@ -2412,6 +3074,7 @@
     setActiveAiProvider: function (providerId) {
       if (!state.aiConfig) return false;
       state.aiConfig.activeProviderId = String(providerId || '');
+      markDomainDirty('aiConfig');
       notify();
       return true;
     },
@@ -2439,6 +3102,7 @@
       if (state.aiReports.length > 40) {
         state.aiReports = state.aiReports.slice(0, 40);
       }
+      markDomainDirty('aiReports');
       notify();
       return item;
     },
@@ -2448,6 +3112,7 @@
       var before = state.aiReports.length;
       state.aiReports = state.aiReports.filter(function (x) { return x.id !== reportId; });
       if (state.aiReports.length !== before) {
+        markDomainDirty('aiReports');
         notify();
         return true;
       }
@@ -2456,6 +3121,7 @@
 
     clearAiReports: function () {
       state.aiReports = [];
+      markDomainDirty('aiReports');
       notify();
     },
 
@@ -2550,6 +3216,10 @@
         isHydrating = true;
         state = nextState;
         hasHydratedFromServer = true;
+        if (wbPayload && Number(wbPayload.revision) > 0) {
+          serverRevision = Number(wbPayload.revision);
+        }
+        dirtyDomains = {};
         lastSyncedPayloadJson = JSON.stringify(extractPersistableState());
         applyAppearance(state.settings);
         var syncedTime = wbPayload.updatedAt || new Date().toISOString();

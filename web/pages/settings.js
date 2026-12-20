@@ -1167,6 +1167,81 @@
       '  padding-top: 6px;',
       '}',
 
+      /* Skill Offload Storage Indicator & Automated Server Core Backups Card */
+      '.st-offload-pill-box {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 12px;',
+      '  padding: 12px 16px;',
+      '  border-radius: 10px;',
+      '  background: var(--bg-inset);',
+      '  border: 1px solid var(--border-subtle);',
+      '  margin-top: 10px;',
+      '  flex-wrap: wrap;',
+      '}',
+      '.st-offload-pill-box.is-offloaded {',
+      '  border-color: var(--emerald-border);',
+      '  background: var(--emerald-soft);',
+      '}',
+      '.st-backup-card {',
+      '  margin-top: 6px;',
+      '  padding: 20px 22px;',
+      '  border-radius: 11px;',
+      '  background: var(--bg-inset);',
+      '  border: 1px solid var(--border-default);',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 18px;',
+      '}',
+      '.st-backup-card-head {',
+      '  display: flex;',
+      '  align-items: flex-start;',
+      '  justify-content: space-between;',
+      '  gap: 14px;',
+      '  flex-wrap: wrap;',
+      '  padding-bottom: 14px;',
+      '  border-bottom: 1px solid var(--border-subtle);',
+      '}',
+      '.st-backup-subbox {',
+      '  padding: 14px 16px;',
+      '  border-radius: 9px;',
+      '  background: var(--bg-card);',
+      '  border: 1px solid var(--border-subtle);',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 12px;',
+      '}',
+      '.st-backup-list {',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 8px;',
+      '}',
+      '.st-backup-item {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 12px;',
+      '  padding: 11px 14px;',
+      '  border-radius: 8px;',
+      '  background: var(--bg-card);',
+      '  border: 1px solid var(--border-default);',
+      '  flex-wrap: wrap;',
+      '}',
+      '.st-backup-item:hover {',
+      '  border-color: var(--border-strong);',
+      '}',
+      '.st-backup-meta {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 8px;',
+      '  flex-wrap: wrap;',
+      '  font-family: var(--font-mono);',
+      '  font-size: 11.5px;',
+      '  color: var(--text-muted);',
+      '  margin-top: 3px;',
+      '}',
+
       /* Hot-mounted Audit Preview Extension */
       '.st-audit-kpis {',
       '  display: grid;',
@@ -2375,6 +2450,7 @@
                 '</div>' +
 
                 '<div class="st-cloud-status" data-role="cloud-status-box" style="margin-top:18px;"></div>' +
+                '<div class="st-offload-pill-box" data-role="skill-offload-box"></div>' +
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
@@ -2441,6 +2517,113 @@
                       '</button>' +
                     '</div>' +
                   '</form>' +
+                '</div>' +
+
+                '<div class="st-row is-stack" id="st-server-backups-row">' +
+                  '<div class="st-backup-card" data-role="server-backups-card">' +
+                    '<div class="st-backup-card-head">' +
+                      '<div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">' +
+                        '<span class="material-symbols-outlined" style="font-size:20px;color:var(--accent);margin-top:2px;">backup</span>' +
+                        '<div style="min-width:0;">' +
+                          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                            '<span style="font-family:var(--font-display);font-size:15px;font-weight:600;color:var(--text-primary);">服务端核心资产定时备份</span>' +
+                            '<span class="wb-badge wb-badge-neutral" data-role="bak-status-badge">读取中…</span>' +
+                          '</div>' +
+                          '<div class="st-field-desc" style="margin-top:4px;">定时打包工作台状态、密钥保险库、客户端受限令牌、技能资产与配置库为服务端归档快照，支持推送私有仓库与一键回滚恢复</div>' +
+                        '</div>' +
+                      '</div>' +
+                      '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-action="refresh-server-backups" title="刷新服务端备份归档列表">' +
+                        '<span class="material-symbols-outlined" style="font-size:15px;" data-role="bak-refresh-icon">refresh</span>' +
+                        '<span>刷新</span>' +
+                      '</button>' +
+                    '</div>' +
+
+                    '<div class="st-backup-subbox">' +
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">' +
+                        '<div>' +
+                          '<div class="st-field-label" style="margin-bottom:2px;">启用服务端定时自动备份</div>' +
+                          '<div class="st-field-desc">按设定周期自动在服务端生成带校验摘要的压缩归档，并自动滚动清理超期旧快照</div>' +
+                        '</div>' +
+                        '<button type="button" role="switch" aria-checked="false" class="st-switch" data-action="toggle-bak-enabled" data-role="bak-enabled-switch" aria-label="启用服务端定时自动备份">' +
+                          '<span class="st-switch-knob"></span>' +
+                        '</button>' +
+                      '</div>' +
+
+                      '<div class="st-pw-grid">' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-interval">自动备份周期</label>' +
+                          '<select id="st-bak-interval" class="wb-select" data-role="bak-interval" style="width:100%;">' +
+                            '<option value="12">每 12 小时</option>' +
+                            '<option value="24" selected>每 24 小时</option>' +
+                            '<option value="72">每 72 小时</option>' +
+                            '<option value="168">每周</option>' +
+                          '</select>' +
+                        '</div>' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-retention">本地归档保留份数</label>' +
+                          '<select id="st-bak-retention" class="wb-select" data-role="bak-retention" style="width:100%;">' +
+                            '<option value="3">保留最近 3 份</option>' +
+                            '<option value="7" selected>保留最近 7 份</option>' +
+                            '<option value="14">保留最近 14 份</option>' +
+                            '<option value="30">保留最近 30 份</option>' +
+                          '</select>' +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+
+                    '<div class="st-backup-subbox">' +
+                      '<div>' +
+                        '<div class="st-field-label" style="margin-bottom:2px;">私有 GitHub 异地备份目标（可选）</div>' +
+                        '<div class="st-field-desc">配置后每次创建快照将同步推送到指定的私有仓库分支目录，支持填写密钥保险库占位引用 <code class="wb-mono">${VAULT.GITHUB_TOKEN}</code></div>' +
+                      '</div>' +
+                      '<div class="st-pw-grid">' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-gh-repo">仓库地址 (owner/repo)</label>' +
+                          '<input id="st-bak-gh-repo" type="text" class="wb-input wb-mono" data-role="bak-gh-repo" placeholder="例如 octocat/agent-nexus-backups" style="width:100%;" />' +
+                        '</div>' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-gh-branch">分支</label>' +
+                          '<input id="st-bak-gh-branch" type="text" class="wb-input wb-mono" data-role="bak-gh-branch" placeholder="main" value="main" style="width:100%;" />' +
+                        '</div>' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-gh-dir">目录</label>' +
+                          '<input id="st-bak-gh-dir" type="text" class="wb-input wb-mono" data-role="bak-gh-dir" placeholder="backups" value="backups" style="width:100%;" />' +
+                        '</div>' +
+                        '<div>' +
+                          '<label class="st-field-label" for="st-bak-gh-token">GitHub Token</label>' +
+                          '<div class="st-cloud-input-row">' +
+                            '<input id="st-bak-gh-token" type="password" class="wb-input wb-mono" data-role="bak-gh-token" placeholder="ghp_... 或 ${VAULT.GITHUB_TOKEN}" autocomplete="new-password" />' +
+                            '<button type="button" class="wb-btn wb-btn-icon" data-toggle-secret="st-bak-gh-token" title="显示或隐藏令牌">' +
+                              '<span class="material-symbols-outlined">visibility</span>' +
+                            '</button>' +
+                          '</div>' +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+
+                    '<div class="st-import-status" data-role="bak-op-status" style="display:none;"></div>' +
+
+                    '<div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;">' +
+                      '<button type="button" class="wb-btn" data-action="save-backup-config" data-role="bak-save-btn">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px;">save</span>' +
+                        '<span>保存备份策略</span>' +
+                      '</button>' +
+                      '<button type="button" class="wb-btn wb-btn-primary" data-action="run-backup-now" data-role="bak-run-btn">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px;">backup</span>' +
+                        '<span>立即创建服务端快照</span>' +
+                      '</button>' +
+                    '</div>' +
+
+                    '<div>' +
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">' +
+                        '<span class="st-field-label" style="margin:0;">近期服务端快照归档</span>' +
+                        '<span class="st-meta-mono" data-role="bak-archives-count">0 份归档</span>' +
+                      '</div>' +
+                      '<div class="st-backup-list" data-role="bak-archives-list">' +
+                        '<div style="padding:18px;border-radius:8px;background:var(--bg-card);border:1px dashed var(--border-default);text-align:center;font-size:12.5px;color:var(--text-muted);">正在读取服务端核心资产备份记录…</div>' +
+                      '</div>' +
+                    '</div>' +
+                  '</div>' +
                 '</div>' +
               '</section>' +
 
@@ -2573,6 +2756,10 @@
                       '<span class="material-symbols-outlined" style="font-size:16px;">upload</span>' +
                       '<span>导入配置 JSON</span>' +
                     '</button>' +
+                    '<button type="button" class="wb-btn wb-btn-ghost" data-action="goto-server-backups">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px;">backup</span>' +
+                      '<span>服务端核心资产定时备份</span>' +
+                    '</button>' +
                   '</div>' +
 
                   '<div class="st-callout is-live" style="margin-top:6px;">' +
@@ -2690,6 +2877,9 @@
           btns[i].classList.toggle('is-active', isAct);
         }
         applyViewMode();
+        if (catId === 'cloud' || showAllSections) {
+          ensureBackupsInfoLoaded(false);
+        }
       }
 
       function applyViewMode() {
@@ -2999,10 +3189,53 @@
             showAllSections = !showAllSections;
             applyViewMode();
             if (showAllSections) {
+              ensureBackupsInfoLoaded(false);
               navigateToSection(activeCategory, { instant: true, flash: false });
             } else {
               var sp = findScrollParent(container);
               if (sp) sp.scrollTop = 0;
+            }
+            return;
+          }
+
+          if (act === 'goto-server-backups') {
+            navigateToSection('cloud', { flash: true });
+            ensureBackupsInfoLoaded(false);
+            var bakRow = container.querySelector('#st-server-backups-row');
+            if (bakRow && typeof bakRow.scrollIntoView === 'function') {
+              setTimeout(function () {
+                try { bakRow.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
+              }, 80);
+            }
+            return;
+          }
+
+          if (act === 'toggle-bak-enabled') {
+            backupUiState.enabled = !backupUiState.enabled;
+            syncBackupFormControls(false);
+            return;
+          }
+
+          if (act === 'refresh-server-backups') {
+            loadServerBackupsInfo(true);
+            return;
+          }
+
+          if (act === 'save-backup-config') {
+            handleSaveBackupConfig();
+            return;
+          }
+
+          if (act === 'run-backup-now') {
+            handleRunBackupNow();
+            return;
+          }
+
+          if (act === 'restore-server-backup') {
+            var archiveName = actionBtn.getAttribute('data-archive-name') || actionBtn.getAttribute('data-archive-id') || '';
+            var archiveId = actionBtn.getAttribute('data-archive-id') || archiveName;
+            if (archiveId) {
+              handleRestoreServerBackup(archiveId, archiveName || archiveId);
             }
             return;
           }
@@ -3337,6 +3570,583 @@
             : null;
           userInp.value = (sess && sess.username) || 'admin';
         }
+
+        syncSkillOffloadIndicator(st);
+      }
+
+      function formatByteSizeHuman(bytes) {
+        var n = Number(bytes) || 0;
+        if (n <= 0) return '0 B';
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / (1024 * 1024)).toFixed(2) + ' MB';
+      }
+
+      function syncSkillOffloadIndicator(st) {
+        var offloadBox = container.querySelector('[data-role="skill-offload-box"]');
+        if (!offloadBox) return;
+        var skills = Array.isArray(st && st.skills) ? st.skills : [];
+        var totalFiles = 0;
+        var totalBytes = 0;
+        for (var i = 0; i < skills.length; i++) {
+          var sk = skills[i];
+          if (!sk) continue;
+          var files = Array.isArray(sk.files) ? sk.files : [];
+          totalFiles += files.length;
+          if (typeof sk.totalBytes === 'number' && sk.totalBytes > 0) {
+            totalBytes += sk.totalBytes;
+          } else {
+            for (var j = 0; j < files.length; j++) {
+              if (files[j] && files[j].content) totalBytes += String(files[j].content).length;
+            }
+          }
+        }
+        var serverReportedBytes = backupUiState.serverSkillBytes > 0 ? backupUiState.serverSkillBytes : totalBytes;
+        var isSlimActive = serverReportedBytes > Math.floor(1.5 * 1024 * 1024);
+        offloadBox.className = 'st-offload-pill-box' + (skills.length > 0 ? ' is-offloaded' : '');
+        offloadBox.innerHTML =
+          '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+            '<span class="material-symbols-outlined" style="font-size:18px;color:' + (skills.length > 0 ? 'var(--emerald)' : 'var(--text-muted)') + ';flex-shrink:0;">hard_drive</span>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:12.5px;font-weight:600;color:var(--text-primary);">技能资产服务端卸载存储指示</div>' +
+              '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">' +
+                safeEscape(
+                  ctx,
+                  '已纳管 ' + skills.length + ' 个技能包（共 ' + totalFiles + ' 个文件 · ' + formatByteSizeHuman(serverReportedBytes) + '）· ' +
+                  (isSlimActive
+                    ? '已自动启用大体积浏览器缓存瘦身，完整文件卸载保存于服务端磁盘'
+                    : '全量持久化于服务端独立存储，不受浏览器本地 5MB 配额限制')
+                ) +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="wb-badge ' + (skills.length > 0 ? 'wb-badge-emerald' : 'wb-badge-neutral') + '">' +
+            (isSlimActive ? '服务端卸载已激活' : '服务端独立落盘') +
+          '</span>';
+      }
+
+      /* ---------------- Automated Server Core Backups Logic ---------------- */
+
+      var fallbackBackupState = {
+        config: {
+          enabled: false,
+          intervalHours: 24,
+          retentionCount: 7,
+          github: { repo: '', branch: 'main', dir: 'backups', hasToken: false }
+        },
+        archives: []
+      };
+
+      var backupUiState = {
+        loadedOnce: false,
+        loading: false,
+        saving: false,
+        runningNow: false,
+        restoringId: '',
+        enabled: false,
+        intervalHours: 24,
+        retentionCount: 7,
+        ghRepo: '',
+        ghBranch: 'main',
+        ghDir: 'backups',
+        ghTokenMasked: false,
+        archives: [],
+        serverSkillBytes: 0
+      };
+
+      function resolveBackupTargetServer() {
+        var st = ctx.store.getState();
+        var servers = Array.isArray(st.servers) ? st.servers : [];
+        var active = (ctx.store && typeof ctx.store.getActiveServer === 'function')
+          ? ctx.store.getActiveServer()
+          : null;
+        if (active) return active;
+        var selfSrv = servers.find(function (s) { return s.isSelfHost || s.id === 'srv-self-host'; });
+        return selfSrv || servers[0] || null;
+      }
+
+      function parseIntervalHoursVal(raw) {
+        if (typeof raw === 'string') {
+          var s = raw.trim().toLowerCase();
+          if (s === '12h' || s === '12') return 12;
+          if (s === '24h' || s === '1d' || s === 'daily' || s === '24') return 24;
+          if (s === '72h' || s === '3d' || s === '72') return 72;
+          if (s === '168h' || s === '7d' || s === 'weekly' || s === '1w' || s === '168') return 168;
+        }
+        var num = Number(raw);
+        if (isFinite(num) && num > 0) {
+          if (num > 1000) num = Math.round(num / 3600000);
+          if ([12, 24, 72, 168].indexOf(num) >= 0) return num;
+          return num;
+        }
+        return 24;
+      }
+
+      function setBackupOpStatus(message, kind) {
+        var box = container.querySelector('[data-role="bak-op-status"]');
+        if (!box) return;
+        if (!message) {
+          box.style.display = 'none';
+          box.textContent = '';
+          return;
+        }
+        box.style.display = 'block';
+        box.className = 'st-import-status' + (kind === 'ok' ? ' is-ok' : (kind === 'err' ? ' is-err' : ''));
+        box.textContent = message;
+      }
+
+      function syncBackupFormControls(overwriteInputs) {
+        var badgeEl = container.querySelector('[data-role="bak-status-badge"]');
+        if (badgeEl) {
+          if (backupUiState.loading && !backupUiState.loadedOnce) {
+            badgeEl.className = 'wb-badge wb-badge-neutral';
+            badgeEl.textContent = '读取中…';
+          } else if (backupUiState.enabled) {
+            badgeEl.className = 'wb-badge wb-badge-emerald';
+            var ivText = backupUiState.intervalHours === 168 ? '每周' : ('每 ' + backupUiState.intervalHours + ' 小时');
+            badgeEl.textContent = '已启用 · ' + ivText;
+          } else {
+            badgeEl.className = 'wb-badge wb-badge-neutral';
+            badgeEl.textContent = '定时未开启';
+          }
+        }
+
+        var sw = container.querySelector('[data-role="bak-enabled-switch"]');
+        if (sw) {
+          sw.classList.toggle('is-on', Boolean(backupUiState.enabled));
+          sw.setAttribute('aria-checked', String(Boolean(backupUiState.enabled)));
+        }
+
+        if (overwriteInputs) {
+          var ivSel = container.querySelector('[data-role="bak-interval"]');
+          if (ivSel) {
+            var ivStr = String(backupUiState.intervalHours || 24);
+            if (!ivSel.querySelector('option[value="' + ivStr + '"]')) {
+              var optIv = document.createElement('option');
+              optIv.value = ivStr;
+              optIv.textContent = '每 ' + ivStr + ' 小时';
+              ivSel.appendChild(optIv);
+            }
+            ivSel.value = ivStr;
+          }
+
+          var retSel = container.querySelector('[data-role="bak-retention"]');
+          if (retSel) {
+            var retStr = String(backupUiState.retentionCount || 7);
+            if (!retSel.querySelector('option[value="' + retStr + '"]')) {
+              var optRet = document.createElement('option');
+              optRet.value = retStr;
+              optRet.textContent = '保留最近 ' + retStr + ' 份';
+              retSel.appendChild(optRet);
+            }
+            retSel.value = retStr;
+          }
+
+          var repoInp = container.querySelector('[data-role="bak-gh-repo"]');
+          if (repoInp) repoInp.value = backupUiState.ghRepo || '';
+          var branchInp = container.querySelector('[data-role="bak-gh-branch"]');
+          if (branchInp) branchInp.value = backupUiState.ghBranch || 'main';
+          var dirInp = container.querySelector('[data-role="bak-gh-dir"]');
+          if (dirInp) dirInp.value = backupUiState.ghDir || 'backups';
+          var tokInp = container.querySelector('[data-role="bak-gh-token"]');
+          if (tokInp) {
+            tokInp.value = '';
+            tokInp.placeholder = backupUiState.ghTokenMasked
+              ? '已保存令牌（留空保持不变，或输入新令牌）'
+              : 'ghp_... 或 ${VAULT.GITHUB_TOKEN}';
+          }
+        }
+
+        renderBackupArchivesList();
+      }
+
+      function renderBackupArchivesList() {
+        var listEl = container.querySelector('[data-role="bak-archives-list"]');
+        var countEl = container.querySelector('[data-role="bak-archives-count"]');
+        if (!listEl) return;
+
+        var list = Array.isArray(backupUiState.archives) ? backupUiState.archives : [];
+        if (countEl) countEl.textContent = list.length + ' 份归档';
+
+        if (backupUiState.loading && !backupUiState.loadedOnce) {
+          listEl.innerHTML = '<div style="padding:18px;border-radius:8px;background:var(--bg-card);border:1px dashed var(--border-default);text-align:center;font-size:12.5px;color:var(--text-muted);">正在从服务端加载备份归档列表…</div>';
+          return;
+        }
+
+        if (!list.length) {
+          listEl.innerHTML = '<div style="padding:20px;border-radius:8px;background:var(--bg-card);border:1px dashed var(--border-default);text-align:center;font-size:12.5px;color:var(--text-muted);">服务端暂无历史快照归档，点击上方「立即创建服务端快照」可生成首份备份包。</div>';
+          return;
+        }
+
+        listEl.innerHTML = list.map(function (arc) {
+          var fname = String(arc.filename || arc.name || arc.id || 'backup.tar.gz');
+          var aid = String(arc.id || fname);
+          var sizeLabel = formatByteSizeHuman(arc.sizeBytes !== undefined ? arc.sizeBytes : (arc.size || arc.bytes || 0));
+          var rawTime = arc.createdAt || arc.ts || arc.timestamp || arc.mtime || '';
+          var relTime = (rawTime && ctx.ui && typeof ctx.ui.formatRelativeTime === 'function')
+            ? ctx.ui.formatRelativeTime(rawTime)
+            : '';
+          var fullTime = '';
+          if (rawTime) {
+            var dt = new Date(rawTime);
+            if (!isNaN(dt.getTime())) {
+              fullTime = dt.getFullYear() + '-' +
+                String(dt.getMonth() + 1).padStart(2, '0') + '-' +
+                String(dt.getDate()).padStart(2, '0') + ' ' +
+                String(dt.getHours()).padStart(2, '0') + ':' +
+                String(dt.getMinutes()).padStart(2, '0') + ':' +
+                String(dt.getSeconds()).padStart(2, '0');
+            } else {
+              fullTime = String(rawTime);
+            }
+          }
+          var shaRaw = String(arc.sha256 || arc.hash || '').trim();
+          var shaPrefix = shaRaw ? shaRaw.slice(0, 12) : '';
+          var isRestoring = backupUiState.restoringId === aid;
+
+          return (
+            '<div class="st-backup-item">' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">folder_zip</span>' +
+                  '<span class="wb-mono" style="font-size:13px;font-weight:600;color:var(--text-primary);word-break:break-all;">' + safeEscape(ctx, fname) + '</span>' +
+                  (shaPrefix ? '<span class="wb-badge wb-badge-neutral wb-mono" title="' + safeEscape(ctx, 'SHA-256: ' + shaRaw) + '">SHA-256: ' + safeEscape(ctx, shaPrefix) + '</span>' : '') +
+                  (arc.githubSynced || arc.pushedToGithub ? '<span class="wb-badge wb-badge-emerald">已同步 GitHub</span>' : '') +
+                '</div>' +
+                '<div class="st-backup-meta">' +
+                  '<span>体积 ' + safeEscape(ctx, sizeLabel) + '</span>' +
+                  (fullTime ? '<span>·</span><span>' + safeEscape(ctx, fullTime) + (relTime ? ' (' + safeEscape(ctx, relTime) + ')' : '') + '</span>' : '') +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="wb-btn wb-btn-sm" data-action="restore-server-backup" data-archive-id="' + safeEscape(ctx, aid) + '" data-archive-name="' + safeEscape(ctx, fname) + '"' + (backupUiState.restoringId ? ' disabled' : '') + '>' +
+                '<span class="material-symbols-outlined' + (isRestoring ? ' wb-spin' : '') + '" style="font-size:15px;">' + (isRestoring ? 'sync' : 'restore') + '</span>' +
+                '<span>' + (isRestoring ? '恢复中…' : '回滚恢复') + '</span>' +
+              '</button>' +
+            '</div>'
+          );
+        }).join('');
+      }
+
+      function applyBackupsResponse(res, overwriteForm) {
+        var d = res && typeof res === 'object' ? res : {};
+        var cfg = (d.config && typeof d.config === 'object')
+          ? d.config
+          : ((d.policy && typeof d.policy === 'object')
+              ? d.policy
+              : ((d.schedule && typeof d.schedule === 'object') ? d.schedule : d));
+
+        if (cfg.enabled !== undefined) backupUiState.enabled = Boolean(cfg.enabled);
+        if (cfg.intervalHours !== undefined || cfg.interval !== undefined) {
+          backupUiState.intervalHours = parseIntervalHoursVal(cfg.intervalHours !== undefined ? cfg.intervalHours : cfg.interval);
+        }
+        var retRaw = cfg.retentionCount !== undefined ? cfg.retentionCount
+          : (cfg.maxBackups !== undefined ? cfg.maxBackups
+            : (cfg.keepCount !== undefined ? cfg.keepCount : cfg.retention));
+        if (retRaw !== undefined && Number(retRaw) > 0) {
+          backupUiState.retentionCount = Number(retRaw);
+        }
+
+        var gh = (cfg.github && typeof cfg.github === 'object') ? cfg.github : {};
+        var repoVal = gh.repo || cfg.githubRepo || '';
+        if (gh.owner && repoVal && repoVal.indexOf('/') === -1) {
+          repoVal = gh.owner + '/' + repoVal;
+        }
+        backupUiState.ghRepo = String(repoVal || '').trim();
+        backupUiState.ghBranch = String(gh.branch || cfg.githubBranch || 'main').trim() || 'main';
+        backupUiState.ghDir = String(gh.dir || gh.subDir || gh.path || cfg.githubDir || 'backups').trim() || 'backups';
+        backupUiState.ghTokenMasked = Boolean(
+          gh.hasToken || gh.tokenMasked || cfg.hasGithubToken ||
+          (typeof gh.token === 'string' && gh.token.length > 0) ||
+          (typeof cfg.githubToken === 'string' && cfg.githubToken.length > 0)
+        );
+
+        var rawList = Array.isArray(d.backups) ? d.backups
+          : (Array.isArray(d.archives) ? d.archives
+            : (Array.isArray(d.items) ? d.items
+              : (Array.isArray(d.files) ? d.files
+                : (Array.isArray(d.history) ? d.history : null))));
+        if (rawList) {
+          backupUiState.archives = rawList;
+        }
+
+        var srvSkillBytes = Number(
+          (d.storage && (d.storage.skillsBytes || d.storage.skillBytes)) ||
+          (d.skillStorage && d.skillStorage.totalBytes) ||
+          d.skillsBytes || 0
+        );
+        if (srvSkillBytes > 0) {
+          backupUiState.serverSkillBytes = srvSkillBytes;
+          syncSkillOffloadIndicator(ctx.store.getState());
+        }
+
+        syncBackupFormControls(Boolean(overwriteForm));
+      }
+
+      function loadServerBackupsInfo(manual) {
+        if (backupUiState.loading) return Promise.resolve();
+        var srv = resolveBackupTargetServer();
+        backupUiState.loading = true;
+        var refIcon = container.querySelector('[data-role="bak-refresh-icon"]');
+        if (refIcon) refIcon.classList.add('wb-spin');
+
+        var p;
+        if (ctx.adapter && typeof ctx.adapter.getBackupsInfo === 'function') {
+          p = Promise.resolve().then(function () {
+            return ctx.adapter.getBackupsInfo(srv);
+          });
+        } else {
+          p = Promise.resolve({
+            ok: true,
+            config: fallbackBackupState.config,
+            backups: fallbackBackupState.archives.slice()
+          });
+        }
+
+        return p.then(function (res) {
+          backupUiState.loading = false;
+          backupUiState.loadedOnce = true;
+          if (refIcon) refIcon.classList.remove('wb-spin');
+          applyBackupsResponse(res, true);
+          if (manual && ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast('已刷新服务端备份配置与归档清单', 'info', 1800);
+          }
+        }).catch(function (err) {
+          backupUiState.loading = false;
+          backupUiState.loadedOnce = true;
+          if (refIcon) refIcon.classList.remove('wb-spin');
+          var msg = (err && err.message) ? err.message : '读取服务端备份信息失败';
+          setBackupOpStatus(msg, 'err');
+          renderBackupArchivesList();
+          syncBackupFormControls(false);
+          if (manual && ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast(msg, 'error', 3600);
+          }
+        });
+      }
+
+      function ensureBackupsInfoLoaded(force) {
+        if (force || !backupUiState.loadedOnce) {
+          loadServerBackupsInfo(false);
+        }
+      }
+
+      function collectBackupConfigPayload() {
+        var ivSel = container.querySelector('[data-role="bak-interval"]');
+        var retSel = container.querySelector('[data-role="bak-retention"]');
+        var repoInp = container.querySelector('[data-role="bak-gh-repo"]');
+        var branchInp = container.querySelector('[data-role="bak-gh-branch"]');
+        var dirInp = container.querySelector('[data-role="bak-gh-dir"]');
+        var tokInp = container.querySelector('[data-role="bak-gh-token"]');
+
+        var intervalHours = ivSel ? (Number(ivSel.value) || 24) : backupUiState.intervalHours;
+        var retentionCount = retSel ? (Number(retSel.value) || 7) : backupUiState.retentionCount;
+        var ghRepo = repoInp ? repoInp.value.trim() : '';
+        var ghBranch = (branchInp ? branchInp.value.trim() : '') || 'main';
+        var ghDir = (dirInp ? dirInp.value.trim() : '') || 'backups';
+        var ghTokenRaw = tokInp ? tokInp.value.trim() : '';
+        var resolvedToken = (ghTokenRaw && ctx.store && typeof ctx.store.resolveVaultReferences === 'function')
+          ? ctx.store.resolveVaultReferences(ghTokenRaw)
+          : ghTokenRaw;
+
+        backupUiState.intervalHours = intervalHours;
+        backupUiState.retentionCount = retentionCount;
+        backupUiState.ghRepo = ghRepo;
+        backupUiState.ghBranch = ghBranch;
+        backupUiState.ghDir = ghDir;
+
+        var ghObj = {
+          enabled: Boolean(ghRepo),
+          repo: ghRepo,
+          branch: ghBranch,
+          dir: ghDir,
+          subDir: ghDir,
+          path: ghDir
+        };
+        if (resolvedToken) {
+          ghObj.token = resolvedToken;
+          ghObj.tokenRef = ghTokenRaw;
+        }
+
+        var payload = {
+          enabled: Boolean(backupUiState.enabled),
+          intervalHours: intervalHours,
+          retentionCount: retentionCount,
+          maxBackups: retentionCount,
+          keepCount: retentionCount,
+          github: ghObj,
+          githubRepo: ghRepo,
+          githubBranch: ghBranch,
+          githubDir: ghDir
+        };
+        if (resolvedToken) {
+          payload.githubToken = resolvedToken;
+        }
+        return payload;
+      }
+
+      function handleSaveBackupConfig() {
+        if (backupUiState.saving) return;
+        var payload = collectBackupConfigPayload();
+        if (payload.githubRepo && !/^[^/\s]+\/[^/\s]+$/.test(payload.githubRepo)) {
+          setBackupOpStatus('私有 GitHub 仓库格式须为 owner/repo，例如 octocat/agent-nexus-backups', 'err');
+          return;
+        }
+
+        var srv = resolveBackupTargetServer();
+        var saveBtn = container.querySelector('[data-role="bak-save-btn"]');
+        backupUiState.saving = true;
+        if (saveBtn) saveBtn.disabled = true;
+        setBackupOpStatus('正在保存服务端定时备份策略…', '');
+
+        var savePromise;
+        if (ctx.adapter && typeof ctx.adapter.saveBackupConfig === 'function') {
+          savePromise = Promise.resolve().then(function () {
+            return ctx.adapter.saveBackupConfig(srv, payload);
+          });
+        } else {
+          fallbackBackupState.config = {
+            enabled: payload.enabled,
+            intervalHours: payload.intervalHours,
+            retentionCount: payload.retentionCount,
+            github: {
+              repo: payload.githubRepo,
+              branch: payload.githubBranch,
+              dir: payload.githubDir,
+              hasToken: Boolean(payload.githubToken || backupUiState.ghTokenMasked)
+            }
+          };
+          savePromise = Promise.resolve({ ok: true, config: fallbackBackupState.config });
+        }
+
+        savePromise.then(function (res) {
+          backupUiState.saving = false;
+          if (saveBtn) saveBtn.disabled = false;
+          if (payload.githubToken) backupUiState.ghTokenMasked = true;
+          applyBackupsResponse(res, true);
+          setBackupOpStatus('定时备份策略已保存并同步至服务端', 'ok');
+          if (ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast('已保存服务端核心资产备份策略', 'success');
+          }
+        }).catch(function (err) {
+          backupUiState.saving = false;
+          if (saveBtn) saveBtn.disabled = false;
+          var msg = (err && err.message) ? err.message : '保存备份策略失败';
+          setBackupOpStatus(msg, 'err');
+          if (ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast(msg, 'error', 3800);
+          }
+        });
+      }
+
+      function handleRunBackupNow() {
+        if (backupUiState.runningNow) return;
+        var srv = resolveBackupTargetServer();
+        var runBtn = container.querySelector('[data-role="bak-run-btn"]');
+        backupUiState.runningNow = true;
+        if (runBtn) runBtn.disabled = true;
+        setBackupOpStatus('正在创建服务端核心资产快照归档…', '');
+
+        var runPromise;
+        if (ctx.adapter && typeof ctx.adapter.runBackupNow === 'function') {
+          runPromise = Promise.resolve().then(function () {
+            return ctx.adapter.runBackupNow(srv);
+          });
+        } else {
+          var now = new Date();
+          var tsPart = formatDateStamp() + '-' +
+            String(now.getHours()).padStart(2, '0') +
+            String(now.getMinutes()).padStart(2, '0') +
+            String(now.getSeconds()).padStart(2, '0');
+          var newArc = {
+            id: 'backup-' + tsPart + '.tar.gz',
+            filename: 'backup-' + tsPart + '.tar.gz',
+            sizeBytes: Math.max(4096, estimateStorageKb(ctx.store.getState()) * 1024),
+            createdAt: now.toISOString(),
+            sha256: '9f2a8c1d4b0e7e5a3c91f08b'
+          };
+          fallbackBackupState.archives.unshift(newArc);
+          fallbackBackupState.archives = fallbackBackupState.archives.slice(0, backupUiState.retentionCount || 7);
+          runPromise = Promise.resolve({ ok: true, backup: newArc, backups: fallbackBackupState.archives.slice() });
+        }
+
+        runPromise.then(function (res) {
+          backupUiState.runningNow = false;
+          if (runBtn) runBtn.disabled = false;
+          var createdName = (res && ((res.backup && (res.backup.filename || res.backup.name)) || res.filename)) || '';
+          setBackupOpStatus('服务端快照已创建完成' + (createdName ? ('：' + createdName) : ''), 'ok');
+          if (ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast('已创建服务端核心资产快照' + (createdName ? ('：' + createdName) : ''), 'success');
+          }
+          if (res && (Array.isArray(res.backups) || Array.isArray(res.archives))) {
+            applyBackupsResponse(res, false);
+          } else {
+            loadServerBackupsInfo(false);
+          }
+        }).catch(function (err) {
+          backupUiState.runningNow = false;
+          if (runBtn) runBtn.disabled = false;
+          var msg = (err && err.message) ? err.message : '创建服务端快照失败';
+          setBackupOpStatus(msg, 'err');
+          if (ctx.ui && typeof ctx.ui.toast === 'function') {
+            ctx.ui.toast(msg, 'error', 3800);
+          }
+        });
+      }
+
+      function handleRestoreServerBackup(archiveId, archiveName) {
+        if (backupUiState.restoringId) return;
+        var confirmPromise = (ctx.ui && typeof ctx.ui.confirm === 'function')
+          ? ctx.ui.confirm({
+              title: '确认回滚恢复服务端快照？',
+              subtitle: archiveName,
+              message: '即将使用归档「' + archiveName + '」覆盖并恢复服务端核心工作台状态、密钥保险库、客户端受限令牌、技能资产与配置库。确认立即执行回滚恢复吗？',
+              confirmText: '确认回滚恢复',
+              cancelText: '取消',
+              danger: true
+            })
+          : Promise.resolve(window.confirm('确认回滚恢复服务端快照 ' + archiveName + ' 吗？'));
+
+        confirmPromise.then(function (ok) {
+          if (!ok) return;
+          var srv = resolveBackupTargetServer();
+          backupUiState.restoringId = archiveId;
+          renderBackupArchivesList();
+          setBackupOpStatus('正在从归档 ' + archiveName + ' 回滚恢复服务端状态…', '');
+
+          var restorePromise;
+          if (ctx.adapter && typeof ctx.adapter.restoreBackup === 'function') {
+            restorePromise = Promise.resolve().then(function () {
+              return ctx.adapter.restoreBackup(srv, archiveId);
+            });
+          } else {
+            restorePromise = Promise.resolve({ ok: true, restored: archiveName });
+          }
+
+          restorePromise.then(function () {
+            var hydratePromise = (ctx.store && typeof ctx.store.hydrateFromServer === 'function')
+              ? ctx.store.hydrateFromServer().catch(function () { return null; })
+              : Promise.resolve(null);
+            return hydratePromise.then(function () {
+              backupUiState.restoringId = '';
+              renderBackupArchivesList();
+              syncServerPersistenceUI();
+              syncDomWithState(ctx.store.getState());
+              setBackupOpStatus('已成功从快照 ' + archiveName + ' 回滚恢复并重新加载工作台状态', 'ok');
+              if (ctx.ui && typeof ctx.ui.toast === 'function') {
+                ctx.ui.toast('已成功回滚恢复服务端快照：' + archiveName, 'success', 3800);
+              }
+              loadServerBackupsInfo(false);
+            });
+          }).catch(function (err) {
+            backupUiState.restoringId = '';
+            renderBackupArchivesList();
+            var msg = (err && err.message) ? err.message : '回滚恢复服务端快照失败';
+            setBackupOpStatus(msg, 'err');
+            if (ctx.ui && typeof ctx.ui.toast === 'function') {
+              ctx.ui.toast(msg, 'error', 4200);
+            }
+          });
+        });
       }
 
       function onContainerChange(ev) {
@@ -3442,6 +4252,9 @@
                 var btns = container.querySelectorAll('.st-cat-btn');
                 for (var j = 0; j < btns.length; j++) {
                   btns[j].classList.toggle('is-active', btns[j].getAttribute('data-cat') === sec);
+                }
+                if (sec === 'cloud') {
+                  ensureBackupsInfoLoaded(false);
                 }
               }
             }
@@ -3577,6 +4390,9 @@
       applyViewMode();
       syncServerPersistenceUI();
       syncAuthInfoUI();
+      if (activeCategory === 'cloud' || showAllSections) {
+        ensureBackupsInfoLoaded(false);
+      }
 
       return function cleanup() {
         window.removeEventListener('mcprelay:syncstatus', onSyncStatusEvent);

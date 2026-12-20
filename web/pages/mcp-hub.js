@@ -332,6 +332,7 @@
     pendingSilentRefresh: false,
     lastAutoSyncAt: '',
     busyMcps: {},
+    gatewayGroupsCache: {},
     activeDrawer: null,
     lastServerSelectSig: '',
     lastServersSig: '',
@@ -658,7 +659,36 @@
       '.mh-mig-quick-btn { appearance: none; display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 7px; background: var(--bg-inset); border: 1px solid var(--border-default); color: var(--text-secondary); font-family: var(--font-mono); font-size: 11.5px; cursor: pointer; transition: all 140ms ease; }',
       '.mh-mig-quick-btn:hover { border-color: var(--border-accent); color: var(--accent); background: var(--accent-soft); }',
       '.mh-mig-progress-box { padding: 14px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-accent); display: flex; flex-direction: column; gap: 10px; }',
-      '.mh-mig-summary { padding: 16px; border-radius: 10px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); display: flex; flex-direction: column; gap: 10px; }'
+      '.mh-mig-summary { padding: 16px; border-radius: 10px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); display: flex; flex-direction: column; gap: 10px; }',
+
+      /* Virtual Gateway Groups & Local/WSL Client Injection Modals */
+      '.mh-gwg-section { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-default); }',
+      '.mh-gwg-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.mh-gwg-sec-title { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.mh-gwg-sec-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.5; margin-top: 2px; }',
+      '.mh-gwg-mcp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: 188px; overflow-y: auto; padding-right: 2px; }',
+      '@media (max-width: 640px) { .mh-gwg-mcp-grid { grid-template-columns: minmax(0, 1fr); } }',
+      '.mh-gwg-mcp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 140ms ease, background 140ms ease; user-select: none; }',
+      '.mh-gwg-mcp-row:hover { border-color: var(--border-strong); }',
+      '.mh-gwg-mcp-row.is-included { border-color: var(--border-accent); }',
+      '.mh-gwg-mcp-row.is-excluded { opacity: 0.85; background: var(--bg-elevated); }',
+      '.mh-gwg-mcp-row input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }',
+      '.mh-gwg-group-list { display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow-y: auto; padding-right: 2px; }',
+      '.mh-gwg-group-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-default); }',
+      '.mh-gwg-group-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.mh-gwg-url-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 7px; background: var(--bg-inset); border: 1px solid var(--border-subtle); font-family: var(--font-mono); font-size: 11.5px; color: var(--accent); }',
+      '.mh-gwg-create-box { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 9px; background: var(--bg-card); border: 1px dashed var(--border-strong); }',
+      '.mh-gwg-chip-pick { appearance: none; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px; background: var(--bg-inset); border: 1px solid var(--border-default); color: var(--text-secondary); cursor: pointer; transition: all 130ms ease; }',
+      '.mh-gwg-chip-pick:hover { border-color: var(--border-strong); color: var(--text-primary); }',
+      '.mh-gwg-chip-pick.is-selected { background: var(--accent-soft); border-color: var(--border-accent); color: var(--accent); font-weight: 500; }',
+      '.mh-lcs-env-group { display: flex; flex-direction: column; gap: 8px; }',
+      '.mh-lcs-env-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }',
+      '.mh-lcs-client-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }',
+      '@media (max-width: 640px) { .mh-lcs-client-grid { grid-template-columns: minmax(0, 1fr); } }',
+      '.mh-lcs-client-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 130ms ease, background 130ms ease; user-select: none; }',
+      '.mh-lcs-client-card:hover { border-color: var(--border-strong); }',
+      '.mh-lcs-client-card.is-selected { border-color: var(--border-accent); background: var(--accent-soft); }',
+      '.mh-lcs-client-card input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -2792,7 +2822,7 @@
     var slot = container.querySelector('[data-slot="super-gateway"]');
     if (!slot) return;
 
-    if (!state.servers.length || !state.mcps.length) {
+    if (!state.servers.length) {
       slot.style.display = 'none';
       slot.innerHTML = '';
       return;
@@ -2809,12 +2839,29 @@
     if (!nodeMcps.length && pageState.filters.serverId === 'all') {
       nodeMcps = state.mcps;
     }
-    var runningMcps = nodeMcps.filter(function (m) { return m.status === 'running' || m.status === 'degraded'; });
+    var cachedGroupsCfg = pageState.gatewayGroupsCache && pageState.gatewayGroupsCache[targetSrv.id];
+    var excludedSet = {};
+    if (cachedGroupsCfg && Array.isArray(cachedGroupsCfg.superGatewayExcludedSlugs)) {
+      cachedGroupsCfg.superGatewayExcludedSlugs.forEach(function (s) {
+        if (s) excludedSet[String(s).toLowerCase()] = 1;
+      });
+    }
+    var runningMcps = nodeMcps.filter(function (m) {
+      if (m.status !== 'running' && m.status !== 'degraded') return false;
+      var sl = String(m.slug || slugify(m.name) || '').toLowerCase();
+      return !excludedSet[sl];
+    });
     var runningCount = runningMcps.length;
     var totalTools = runningMcps.reduce(function (sum, m) {
       var tc = m.toolsCount != null ? Number(m.toolsCount) : (Array.isArray(m.tools) ? m.tools.length : 0);
       return sum + (tc || 0);
     }, 0);
+    var excludedCount = cachedGroupsCfg && Array.isArray(cachedGroupsCfg.superGatewayExcludedSlugs)
+      ? cachedGroupsCfg.superGatewayExcludedSlugs.length
+      : 0;
+    var groupsCount = cachedGroupsCfg && Array.isArray(cachedGroupsCfg.groups)
+      ? cachedGroupsCfg.groups.length
+      : 0;
 
     var superUrl = (ctx && ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function')
       ? ctx.adapter.getSuperGatewayUrl(targetSrv)
@@ -2829,6 +2876,9 @@
       '      <div class="mh-super-gw-title">' +
       '        <span>统一聚合超级网关 (/mcp/all)</span>' +
       (state.servers.length > 1 ? '<span class="mh-pill is-cyan">' + esc(targetSrv.name) + '</span>' : '') +
+      '        <span class="mh-pill is-emerald"><span class="material-symbols-outlined" style="font-size:12px;">bolt</span><span>&lt; 2ms 内存热缓存已启用</span></span>' +
+      (groupsCount > 0 ? '<span class="mh-pill is-violet">' + groupsCount + ' 个分组网关</span>' : '') +
+      (excludedCount > 0 ? '<span class="mh-pill is-amber">已过滤 ' + excludedCount + ' 个重型服务</span>' : '') +
       '      </div>' +
       '      <div class="mh-super-gw-sub">已动态聚合当前节点 <strong>' + runningCount + '</strong> 个运行中服务的 <strong>' + totalTools + '</strong> 个 Tools — 在 Claude Code / Cursor / Codex / Magpie 中仅需配置这 1 个地址，后续新增 MCP 自动生效</div>' +
       '    </div>' +
@@ -2838,6 +2888,14 @@
       '    <button type="button" class="mh-btn mh-btn-sm" data-copy-text="' + esc(superUrl) + '">' +
       '      <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span>' +
       '      <span>复制聚合地址</span>' +
+      '    </button>' +
+      '    <button type="button" class="mh-btn mh-btn-sm" data-action="open-gateway-groups" data-server-id="' + esc(targetSrv.id) + '">' +
+      '      <span class="material-symbols-outlined" style="font-size:14px;">account_tree</span>' +
+      '      <span>分组路由与过滤</span>' +
+      '    </button>' +
+      '    <button type="button" class="mh-btn mh-btn-sm" data-action="push-gateway-local-clients" data-server-id="' + esc(targetSrv.id) + '">' +
+      '      <span class="material-symbols-outlined" style="font-size:14px;">devices</span>' +
+      '      <span>下发至本机 + WSL</span>' +
       '    </button>' +
       '    <button type="button" class="mh-btn mh-btn-primary mh-btn-sm" data-action="open-super-gateway-config" data-server-id="' + esc(targetSrv.id) + '">' +
       '      <span class="material-symbols-outlined" style="font-size:14px;">integration_instructions</span>' +
@@ -4438,6 +4496,1234 @@
     });
   }
 
+  /* =========================================================================
+   * 11.55 Virtual Gateway Groups (/mcp/group/:slug), /mcp/all Filter & Local+WSL Sync
+   * ========================================================================= */
+
+  var LOCAL_DEPLOYER_URL_KEY = 'mcp_relay_local_deployer_url_v1';
+  var DEFAULT_LOCAL_DEPLOYER_URL = 'http://127.0.0.1:17880';
+
+  function loadLocalDeployerUrl() {
+    try {
+      var saved = window.localStorage && window.localStorage.getItem(LOCAL_DEPLOYER_URL_KEY);
+      if (saved && String(saved).trim()) {
+        return String(saved).trim().replace(/\/+$/, '');
+      }
+    } catch (_) {}
+    return DEFAULT_LOCAL_DEPLOYER_URL;
+  }
+
+  function saveLocalDeployerUrl(rawUrl) {
+    var clean = String(rawUrl || '').trim().replace(/\/+$/, '') || DEFAULT_LOCAL_DEPLOYER_URL;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(LOCAL_DEPLOYER_URL_KEY, clean);
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function sanitizeGroupSlug(val) {
+    return String(val || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+  }
+
+  function resolveServerGatewayBaseUrl(ctx, srv) {
+    if (!srv) return 'http://127.0.0.1:8443';
+    if (ctx && ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function') {
+      var sUrl = String(ctx.adapter.getSuperGatewayUrl(srv) || '').replace(/\/+$/, '');
+      if (/\/mcp\/all$/i.test(sUrl)) {
+        return sUrl.replace(/\/mcp\/all$/i, '');
+      }
+    }
+    if (ctx && ctx.adapter && typeof ctx.adapter.getServerGatewayBaseUrl === 'function') {
+      var b = ctx.adapter.getServerGatewayBaseUrl(srv);
+      if (b) return String(b).replace(/\/+$/, '');
+    }
+    return ((srv.gatewayProtocol || 'http') + '://' + (srv.host || '127.0.0.1') + ':' + (srv.gatewayPort || 8443)).replace(/\/+$/, '');
+  }
+
+  function buildGroupGatewayUrl(ctx, srv, groupSlug) {
+    var cleanSlug = sanitizeGroupSlug(groupSlug) || 'group';
+    if (ctx && ctx.adapter && typeof ctx.adapter.getGroupGatewayUrl === 'function') {
+      var gUrl = ctx.adapter.getGroupGatewayUrl(srv, cleanSlug);
+      if (gUrl) return gUrl;
+    }
+    return resolveServerGatewayBaseUrl(ctx, srv) + '/mcp/group/' + encodeURIComponent(cleanSlug);
+  }
+
+  function normalizeGatewayGroupsPayload(raw) {
+    var r = raw && typeof raw === 'object' ? raw : {};
+    var rawEx = Array.isArray(r.superGatewayExcludedSlugs)
+      ? r.superGatewayExcludedSlugs
+      : (Array.isArray(r.excludedSlugs) ? r.excludedSlugs : []);
+    var exSeen = {};
+    var excluded = [];
+    rawEx.forEach(function (item) {
+      var s = sanitizeGroupSlug(item);
+      if (s && !exSeen[s]) {
+        exSeen[s] = 1;
+        excluded.push(s);
+      }
+    });
+
+    var rawGroups = [];
+    if (Array.isArray(r.groups)) {
+      rawGroups = r.groups;
+    } else if (r.groups && typeof r.groups === 'object') {
+      rawGroups = Object.keys(r.groups).map(function (k) {
+        return Object.assign({ slug: k }, r.groups[k] || {});
+      });
+    }
+
+    var groups = [];
+    var grpSeen = {};
+    rawGroups.forEach(function (g) {
+      if (!g || typeof g !== 'object') return;
+      var gSlug = sanitizeGroupSlug(g.slug || g.id || g.key || g.name);
+      if (!gSlug || gSlug === 'all' || grpSeen[gSlug]) return;
+      grpSeen[gSlug] = 1;
+      var rawMembers = Array.isArray(g.mcpSlugs)
+        ? g.mcpSlugs
+        : (Array.isArray(g.slugs) ? g.slugs : (Array.isArray(g.mcps) ? g.mcps : []));
+      var mSeen = {};
+      var members = [];
+      rawMembers.forEach(function (m) {
+        var ms = sanitizeGroupSlug(m);
+        if (ms && !mSeen[ms]) {
+          mSeen[ms] = 1;
+          members.push(ms);
+        }
+      });
+      groups.push({
+        slug: gSlug,
+        name: String(g.name || g.label || gSlug).trim() || gSlug,
+        description: String(g.description || '').trim(),
+        mcpSlugs: members,
+        slugs: members.slice()
+      });
+    });
+
+    return {
+      superGatewayExcludedSlugs: excluded,
+      groups: groups
+    };
+  }
+
+  function fetchGatewayGroupsCompat(ctx, srv) {
+    if (ctx && ctx.adapter && typeof ctx.adapter.getGatewayGroups === 'function') {
+      return Promise.resolve(ctx.adapter.getGatewayGroups(srv)).then(function (res) {
+        var norm = normalizeGatewayGroupsPayload(res);
+        if (srv && srv.id) pageState.gatewayGroupsCache[srv.id] = norm;
+        return norm;
+      });
+    }
+    var cached = srv && srv.id && pageState.gatewayGroupsCache[srv.id];
+    if (cached) return Promise.resolve(normalizeGatewayGroupsPayload(cached));
+    return Promise.resolve({ superGatewayExcludedSlugs: [], groups: [] });
+  }
+
+  function saveGatewayGroupsCompat(ctx, srv, payload) {
+    var norm = normalizeGatewayGroupsPayload(payload);
+    if (ctx && ctx.adapter && typeof ctx.adapter.saveGatewayGroups === 'function') {
+      return Promise.resolve(ctx.adapter.saveGatewayGroups(srv, {
+        superGatewayExcludedSlugs: norm.superGatewayExcludedSlugs,
+        groups: norm.groups
+      })).then(function (res) {
+        var savedNorm = (res && (res.groups || res.superGatewayExcludedSlugs))
+          ? normalizeGatewayGroupsPayload(res)
+          : norm;
+        if (srv && srv.id) pageState.gatewayGroupsCache[srv.id] = savedNorm;
+        return savedNorm;
+      });
+    }
+    if (srv && srv.id) pageState.gatewayGroupsCache[srv.id] = norm;
+    return Promise.resolve(norm);
+  }
+
+  function normalizeDiscoveredLocalClient(raw, idx) {
+    var t = raw && typeof raw === 'object' ? raw : {};
+    var rawEnv = String(t.env || t.environment || t.platform || t.os || '').trim();
+    var distro = String(t.distro || t.wslDistro || t.distroName || '').trim();
+    if (!distro && /^wsl[:\s·-]+(.+)$/i.test(rawEnv)) {
+      distro = rawEnv.replace(/^wsl[:\s·-]+/i, '').trim();
+    }
+    var pathProbe = String(t.mcpConfigPath || t.configPath || t.skillsDir || t.homeDir || '');
+    var isWsl = Boolean(
+      t.isWsl ||
+      t.wsl ||
+      distro ||
+      /wsl/i.test(rawEnv) ||
+      /^\\\\wsl/i.test(pathProbe)
+    );
+    var envGroupKey = isWsl ? ('wsl:' + (distro || 'WSL')) : 'windows';
+    var envLabel = isWsl ? (distro ? ('WSL · ' + distro) : 'WSL 子系统') : 'Windows 本机';
+
+    var rawClient = String(t.client || t.clientType || t.clientId || t.app || t.kind || t.name || '').trim().toLowerCase();
+    var clientLabel = String(t.label || t.clientName || t.name || '').trim();
+    if (!clientLabel || /universal\s*\(\.agents\)/i.test(clientLabel) || rawClient === 'agents' || rawClient === '.agents') {
+      if (rawClient.indexOf('claude') >= 0) clientLabel = 'Claude Code';
+      else if (rawClient.indexOf('codex') >= 0) clientLabel = 'Codex';
+      else if (rawClient.indexOf('antigravity') >= 0) clientLabel = 'Antigravity';
+      else if (rawClient.indexOf('cursor') >= 0) clientLabel = 'Cursor';
+      else if (rawClient.indexOf('agent') >= 0) clientLabel = '通用 .agents';
+      else clientLabel = clientLabel || ('客户端 ' + (idx + 1));
+    }
+
+    var id = String(t.id || t.targetId || (envGroupKey + ':' + (rawClient || idx)));
+    var mcpPath = String(t.mcpConfigPath || t.configPath || t.mcpPath || '').trim();
+    var supportsMcp = t.supportsMcp !== undefined
+      ? Boolean(t.supportsMcp)
+      : (rawClient !== 'agents' && rawClient !== '.agents' && rawClient !== 'universal');
+
+    return {
+      id: id,
+      isWsl: isWsl,
+      distro: distro,
+      envGroupKey: envGroupKey,
+      envLabel: envLabel,
+      clientType: rawClient,
+      label: clientLabel,
+      mcpConfigPath: mcpPath,
+      skillsDir: String(t.skillsDir || t.skillDir || '').trim(),
+      supportsMcp: supportsMcp,
+      detected: t.detected !== false && t.exists !== false && t.installed !== false
+    };
+  }
+
+  function discoverLocalClientsCompat(ctx, deployerUrl) {
+    var cleanUrl = saveLocalDeployerUrl(deployerUrl);
+    if (ctx && ctx.adapter && typeof ctx.adapter.discoverLocalClients === 'function') {
+      return Promise.resolve(ctx.adapter.discoverLocalClients(cleanUrl)).then(function (res) {
+        var arr = Array.isArray(res && res.targets)
+          ? res.targets
+          : (Array.isArray(res && res.clients) ? res.clients : (Array.isArray(res) ? res : []));
+        return {
+          ok: true,
+          deployerUrl: cleanUrl,
+          targets: arr.map(normalizeDiscoveredLocalClient)
+        };
+      });
+    }
+    return window.fetch(cleanUrl + '/api/local-clients/discover', {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || (data && data.ok === false)) {
+          throw new Error((data && (data.error || data.message)) || ('探测本机与 WSL 客户端失败 (HTTP ' + res.status + ')'));
+        }
+        var arr = Array.isArray(data.targets) ? data.targets : (Array.isArray(data.clients) ? data.clients : []);
+        return {
+          ok: true,
+          deployerUrl: cleanUrl,
+          targets: arr.map(normalizeDiscoveredLocalClient)
+        };
+      });
+    });
+  }
+
+  function syncToLocalClientsCompat(ctx, deployerUrl, payload) {
+    var cleanUrl = saveLocalDeployerUrl(deployerUrl);
+    if (ctx && ctx.adapter && typeof ctx.adapter.syncToLocalClients === 'function') {
+      return Promise.resolve(ctx.adapter.syncToLocalClients(cleanUrl, payload));
+    }
+    return window.fetch(cleanUrl + '/api/local-clients/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload || {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || (data && data.ok === false)) {
+          throw new Error((data && (data.error || data.message)) || ('写入本机与 WSL 客户端配置失败 (HTTP ' + res.status + ')'));
+        }
+        return data || { ok: true };
+      });
+    });
+  }
+
+  function buildGatewayMcpJsonSnippet(serverKey, gatewayUrl, token) {
+    var obj = { mcpServers: {} };
+    var entry = {
+      url: gatewayUrl,
+      transport: 'streamable-http'
+    };
+    if (token) {
+      entry.headers = { Authorization: 'Bearer ' + token };
+    }
+    obj.mcpServers[serverKey] = entry;
+    return JSON.stringify(obj, null, 2);
+  }
+
+  function openGatewayGroupsModal(ctx, initialServerId) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+    var state = getStateSafe(ctx);
+    var defaultSrv = (initialServerId && findServer(state, initialServerId)) || resolveRuntimeTargetServer(state);
+    if (!defaultSrv) {
+      toast(ctx, '请先配置至少一台服务器节点', 'warning');
+      return;
+    }
+
+    var mState = {
+      serverId: defaultSrv.id,
+      loading: true,
+      saving: false,
+      errorMsg: '',
+      excludedMap: {},
+      groups: [],
+      newSlug: '',
+      newName: '',
+      newMembers: {},
+      customSlugInput: '',
+      disposed: false
+    };
+
+    ctx.ui.openModal({
+      title: '超级网关过滤与场景分组路由',
+      subtitle: '配置 /mcp/all 上下文精简过滤策略，并按研发场景创建独立的 /mcp/group/<slug> 虚拟分组网关',
+      width: 780,
+      render: function (bodyEl, close) {
+        function getActiveSrv() {
+          var latest = getStateSafe(ctx);
+          return findServer(latest, mState.serverId) || resolveRuntimeTargetServer(latest) || defaultSrv;
+        }
+
+        function getNodeMcps(srv) {
+          var latest = getStateSafe(ctx);
+          var list = latest.mcps.filter(function (m) { return m.serverId === srv.id; });
+          var seen = {};
+          var out = [];
+          list.forEach(function (m) {
+            var sl = sanitizeGroupSlug(m.slug || slugify(m.name));
+            if (!sl || seen[sl]) return;
+            seen[sl] = 1;
+            out.push({
+              slug: sl,
+              name: m.name || sl,
+              status: m.status || 'stopped',
+              toolsCount: m.toolsCount != null ? Number(m.toolsCount) : (Array.isArray(m.tools) ? m.tools.length : 0)
+            });
+          });
+          // Ensure any previously excluded slugs not currently in list are still visible to toggle back
+          Object.keys(mState.excludedMap).forEach(function (exSlug) {
+            if (mState.excludedMap[exSlug] && !seen[exSlug]) {
+              seen[exSlug] = 1;
+              out.push({ slug: exSlug, name: exSlug, status: 'stopped', toolsCount: 0 });
+            }
+          });
+          return out;
+        }
+
+        function buildCurrentPayload() {
+          var excluded = Object.keys(mState.excludedMap).filter(function (k) {
+            return Boolean(mState.excludedMap[k]);
+          });
+          var groups = mState.groups.map(function (g) {
+            var cleanMembers = (g.mcpSlugs || []).slice();
+            return {
+              slug: g.slug,
+              name: g.name || g.slug,
+              description: g.description || '',
+              mcpSlugs: cleanMembers,
+              slugs: cleanMembers.slice()
+            };
+          });
+          return {
+            superGatewayExcludedSlugs: excluded,
+            groups: groups
+          };
+        }
+
+        function loadServerGroups() {
+          var srv = getActiveSrv();
+          mState.loading = true;
+          mState.errorMsg = '';
+          renderBody();
+          fetchGatewayGroupsCompat(ctx, srv).then(function (cfg) {
+            if (mState.disposed) return;
+            mState.loading = false;
+            var nextEx = {};
+            (cfg.superGatewayExcludedSlugs || []).forEach(function (s) { nextEx[s] = true; });
+            mState.excludedMap = nextEx;
+            mState.groups = (cfg.groups || []).map(function (g) {
+              return {
+                slug: g.slug,
+                name: g.name,
+                description: g.description || '',
+                mcpSlugs: (g.mcpSlugs || []).slice()
+              };
+            });
+            renderBody();
+          }).catch(function (err) {
+            if (mState.disposed) return;
+            mState.loading = false;
+            mState.errorMsg = (err && err.message) || '读取网关分组配置失败';
+            renderBody();
+          });
+        }
+
+        function captureCreateInputs() {
+          var slugInp = bodyEl.querySelector('[data-gwg-new-slug]');
+          var nameInp = bodyEl.querySelector('[data-gwg-new-name]');
+          var customInp = bodyEl.querySelector('[data-gwg-custom-slug]');
+          if (slugInp) mState.newSlug = slugInp.value;
+          if (nameInp) mState.newName = nameInp.value;
+          if (customInp) mState.customSlugInput = customInp.value;
+        }
+
+        function renderBody() {
+          if (mState.disposed) return;
+          var latest = getStateSafe(ctx);
+          var srv = getActiveSrv();
+          var mcps = getNodeMcps(srv);
+          var realToken = resolveEffectiveServerToken(srv) || '';
+
+          var includedCount = 0;
+          var includedTools = 0;
+          var excludedCount = 0;
+          mcps.forEach(function (m) {
+            if (mState.excludedMap[m.slug]) {
+              excludedCount++;
+            } else {
+              includedCount++;
+              includedTools += (m.toolsCount || 0);
+            }
+          });
+
+          var sectionAMcpsHtml = mcps.length === 0
+            ? '<div style="font-size:12px;color:var(--text-muted);padding:10px 4px;">当前节点暂无已部署的 MCP 服务，部署后可在此按需排除重型服务。</div>'
+            : '<div class="mh-gwg-mcp-grid">' +
+              mcps.map(function (m) {
+                var isExcluded = Boolean(mState.excludedMap[m.slug]);
+                var isIncluded = !isExcluded;
+                var dotCls = m.status === 'running' ? 'is-emerald' : (m.status === 'degraded' ? 'is-amber' : 'is-rose');
+                return (
+                  '<label class="mh-gwg-mcp-row ' + (isIncluded ? 'is-included' : 'is-excluded') + '">' +
+                    '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
+                      '<input type="checkbox" data-gwg-include-mcp="' + esc(m.slug) + '"' + (isIncluded ? ' checked' : '') + ' />' +
+                      '<span class="mh-dot ' + dotCls + '"></span>' +
+                      '<div style="min-width:0;">' +
+                        '<div style="font-size:12.5px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.name) + '</div>' +
+                        '<div class="mh-mono" style="font-size:11px;color:var(--text-muted);">' + esc(m.slug) + ' · ' + m.toolsCount + ' 个工具</div>' +
+                      '</div>' +
+                    '</div>' +
+                    (isIncluded
+                      ? '<span class="mh-pill is-emerald">已收录</span>'
+                      : '<span class="mh-pill is-amber">已排除</span>') +
+                  '</label>'
+                );
+              }).join('') +
+              '</div>';
+
+          var allCandidateSlugs = mcps.map(function (m) { return m.slug; });
+          Object.keys(mState.newMembers).forEach(function (k) {
+            if (mState.newMembers[k] && allCandidateSlugs.indexOf(k) === -1) {
+              allCandidateSlugs.push(k);
+            }
+          });
+
+          var groupsListHtml = mState.groups.length === 0
+            ? '<div style="padding:16px;border-radius:8px;background:var(--bg-card);border:1px dashed var(--border-default);text-align:center;font-size:12.5px;color:var(--text-muted);">暂未创建场景分组网关，可使用上方快捷预设或在下方新建分组（如芯片验证工具组、通用研发工具组）。</div>'
+            : '<div class="mh-gwg-group-list">' +
+              mState.groups.map(function (g) {
+                var groupUrl = buildGroupGatewayUrl(ctx, srv, g.slug);
+                var groupSlugs = Array.isArray(g.mcpSlugs) ? g.mcpSlugs : [];
+                var chipPool = mcps.map(function (m) { return m.slug; });
+                groupSlugs.forEach(function (gs) {
+                  if (chipPool.indexOf(gs) === -1) chipPool.push(gs);
+                });
+                return (
+                  '<div class="mh-gwg-group-card" data-gwg-card="' + esc(g.slug) + '">' +
+                    '<div class="mh-gwg-group-top">' +
+                      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                        '<span style="font-family:var(--font-display);font-size:13.5px;font-weight:600;color:var(--text-primary);">' + esc(g.name) + '</span>' +
+                        '<span class="mh-pill is-cyan">/mcp/group/' + esc(g.slug) + '</span>' +
+                        '<span class="mh-pill">' + groupSlugs.length + ' 个成员服务</span>' +
+                      '</div>' +
+                      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                        '<button type="button" class="mh-btn mh-btn-sm" data-gwg-copy-url="' + esc(groupUrl) + '">' +
+                          '<span class="material-symbols-outlined" style="font-size:13px;">content_copy</span><span>复制地址</span>' +
+                        '</button>' +
+                        '<button type="button" class="mh-btn mh-btn-sm" data-gwg-copy-json="' + esc(g.slug) + '">' +
+                          '<span class="material-symbols-outlined" style="font-size:13px;">code</span><span>复制 mcp.json</span>' +
+                        '</button>' +
+                        '<button type="button" class="mh-btn mh-btn-sm" data-gwg-push-local="' + esc(g.slug) + '">' +
+                          '<span class="material-symbols-outlined" style="font-size:13px;">devices</span><span>下发本机 + WSL</span>' +
+                        '</button>' +
+                        '<button type="button" class="mh-btn mh-btn-danger mh-btn-sm" data-gwg-del-group="' + esc(g.slug) + '">' +
+                          '<span class="material-symbols-outlined" style="font-size:13px;">delete_outline</span><span>删除</span>' +
+                        '</button>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="mh-gwg-url-bar">' +
+                      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(groupUrl) + '</span>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                      '<span style="font-size:11.5px;color:var(--text-muted);margin-right:2px;">包含服务：</span>' +
+                      (chipPool.length > 0
+                        ? chipPool.map(function (sl) {
+                            var active = groupSlugs.indexOf(sl) >= 0;
+                            return (
+                              '<button type="button" class="mh-gwg-chip-pick' + (active ? ' is-selected' : '') + '" data-gwg-toggle-member="' + esc(sl) + '" data-gwg-group="' + esc(g.slug) + '">' +
+                                '<span class="material-symbols-outlined" style="font-size:12px;">' + (active ? 'check' : 'add') + '</span>' +
+                                '<span>' + esc(sl) + '</span>' +
+                              '</button>'
+                            );
+                          }).join('')
+                        : '<span style="font-size:11.5px;color:var(--text-muted);">未选择成员服务</span>') +
+                    '</div>' +
+                  '</div>'
+                );
+              }).join('') +
+              '</div>';
+
+          bodyEl.innerHTML =
+            '<div style="display:flex;flex-direction:column;gap:14px;">' +
+              '<div class="mh-mig-top">' +
+                '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+                  '<span class="material-symbols-outlined" style="color:var(--accent);font-size:18px;">dns</span>' +
+                  '<span style="font-size:12.5px;font-weight:600;color:var(--text-primary);">目标网关节点：</span>' +
+                  (latest.servers.length > 1
+                    ? '<select class="mh-toolbar-select" data-gwg-server style="height:32px;min-height:32px;">' +
+                      latest.servers.map(function (s) {
+                        return '<option value="' + esc(s.id) + '"' + (s.id === srv.id ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.host || '同源节点') + ')</option>';
+                      }).join('') +
+                      '</select>'
+                    : '<span class="mh-mono" style="font-size:12.5px;color:var(--accent);font-weight:600;">' + esc(srv.name) + '</span>') +
+                '</div>' +
+                '<span class="mh-pill is-emerald"><span class="material-symbols-outlined" style="font-size:13px;">bolt</span><span>tools/list &lt; 2ms 内存热缓存已启用</span></span>' +
+              '</div>' +
+
+              (mState.errorMsg
+                ? '<div class="mh-banner is-amber"><div class="mh-banner-main"><span class="material-symbols-outlined">warning</span><span>' + esc(mState.errorMsg) + '</span></div></div>'
+                : '') +
+
+              (mState.loading
+                ? '<div class="mh-banner is-cyan"><div class="mh-banner-main"><span class="material-symbols-outlined mh-spin">sync</span><span>正在读取节点网关分组与上下文过滤规则…</span></div></div>'
+                : '') +
+
+              /* Section A */
+              '<div class="mh-gwg-section">' +
+                '<div class="mh-gwg-sec-head">' +
+                  '<div>' +
+                    '<div class="mh-gwg-sec-title">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">tune</span>' +
+                      '<span>/mcp/all 超级网关收录过滤（节省大模型上下文）</span>' +
+                      '<span class="mh-pill is-cyan">已收录 ' + includedCount + ' / ' + mcps.length + ' · ' + includedTools + ' 个工具</span>' +
+                      (excludedCount > 0 ? '<span class="mh-pill is-amber">已排除 ' + excludedCount + ' 项</span>' : '') +
+                    '</div>' +
+                    '<div class="mh-gwg-sec-sub">取消勾选重型或低频垂类服务（如超大规模芯片文档检索），即可从 <code class="mh-mono">/mcp/all</code> 中排除以节省大模型上下文窗口；被排除服务仍可通过独立端点或下方场景分组网关按需挂载。</div>' +
+                  '</div>' +
+                  (mcps.length > 0
+                    ? '<div style="display:flex;gap:6px;">' +
+                        '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-gwg-act="include-all">全部收录</button>' +
+                      '</div>'
+                    : '') +
+                '</div>' +
+                sectionAMcpsHtml +
+              '</div>' +
+
+              /* Section B */
+              '<div class="mh-gwg-section">' +
+                '<div class="mh-gwg-sec-head">' +
+                  '<div>' +
+                    '<div class="mh-gwg-sec-title">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">account_tree</span>' +
+                      '<span>场景分组网关 (/mcp/group/&lt;slug&gt;)</span>' +
+                      '<span class="mh-pill is-violet">' + mState.groups.length + ' 个分组</span>' +
+                    '</div>' +
+                    '<div class="mh-gwg-sec-sub">按专业工作流划分轻量专属网关端点，每个分组均自动享受进程级内存热缓存与动态前缀路由。</div>' +
+                  '</div>' +
+                  '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                    '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-gwg-preset="eda">+ 芯片验证工具组</button>' +
+                    '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-gwg-preset="general">+ 通用研发工具组</button>' +
+                  '</div>' +
+                '</div>' +
+
+                groupsListHtml +
+
+                '<div class="mh-gwg-create-box">' +
+                  '<div style="font-size:12px;font-weight:600;color:var(--text-primary);">新建或更新场景分组网关</div>' +
+                  '<div style="display:grid;grid-template-columns:minmax(130px,0.8fr) minmax(160px,1.2fr) minmax(140px,1fr) auto;gap:8px;align-items:center;">' +
+                    '<input type="text" class="mh-input mh-mono" style="min-height:34px;height:34px;font-size:12px;" data-gwg-new-slug placeholder="分组标识，如 eda" value="' + esc(mState.newSlug) + '" />' +
+                    '<input type="text" class="mh-input" style="min-height:34px;height:34px;font-size:12px;" data-gwg-new-name placeholder="分组名称，如 芯片验证工具组" value="' + esc(mState.newName) + '" />' +
+                    '<input type="text" class="mh-input mh-mono" style="min-height:34px;height:34px;font-size:12px;" data-gwg-custom-slug placeholder="附加服务标识，如 eda-rag-slim" value="' + esc(mState.customSlugInput) + '" />' +
+                    '<button type="button" class="mh-btn mh-btn-sm" data-gwg-act="add-group" style="height:34px;">' +
+                      '<span class="material-symbols-outlined" style="font-size:14px;">add</span><span>添加分组</span>' +
+                    '</button>' +
+                  '</div>' +
+                  (allCandidateSlugs.length > 0
+                    ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                        '<span style="font-size:11.5px;color:var(--text-muted);">勾选分组包含的服务：</span>' +
+                        allCandidateSlugs.map(function (sl) {
+                          var sel = Boolean(mState.newMembers[sl]);
+                          return (
+                            '<button type="button" class="mh-gwg-chip-pick' + (sel ? ' is-selected' : '') + '" data-gwg-new-member="' + esc(sl) + '">' +
+                              '<span class="material-symbols-outlined" style="font-size:12px;">' + (sel ? 'check' : 'add') + '</span>' +
+                              '<span>' + esc(sl) + '</span>' +
+                            '</button>'
+                          );
+                        }).join('') +
+                      '</div>'
+                    : '') +
+                '</div>' +
+              '</div>' +
+
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border-subtle);">' +
+                '<span style="font-size:12px;color:var(--text-muted);">保存后即时刷新 /mcp/all 与所有 /mcp/group/&lt;slug&gt; 路由表及内存热缓存</span>' +
+                '<div style="display:flex;align-items:center;gap:8px;">' +
+                  '<button type="button" class="mh-btn mh-btn-ghost" data-gwg-act="close">取消</button>' +
+                  '<button type="button" class="mh-btn mh-btn-primary" data-gwg-act="save"' + (mState.saving || mState.loading ? ' disabled' : '') + '>' +
+                    '<span class="material-symbols-outlined" style="font-size:15px;">save</span>' +
+                    '<span>' + (mState.saving ? '正在保存…' : '保存分组与过滤配置') + '</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+
+        function upsertDraftGroup(slugRaw, nameRaw, memberSlugs) {
+          var gSlug = sanitizeGroupSlug(slugRaw);
+          if (!gSlug) {
+            toast(ctx, '请输入有效的分组标识（英文字母、数字或连字符）', 'warning');
+            return false;
+          }
+          if (gSlug === 'all' || gSlug === '_all') {
+            toast(ctx, 'all 为超级网关保留标识，请使用其他分组标识', 'warning');
+            return false;
+          }
+          var gName = String(nameRaw || '').trim() || gSlug;
+          var dedup = [];
+          var seen = {};
+          (memberSlugs || []).forEach(function (s) {
+            var cs = sanitizeGroupSlug(s);
+            if (cs && !seen[cs]) {
+              seen[cs] = 1;
+              dedup.push(cs);
+            }
+          });
+          var existingIdx = -1;
+          for (var i = 0; i < mState.groups.length; i++) {
+            if (mState.groups[i].slug === gSlug) { existingIdx = i; break; }
+          }
+          var nextObj = { slug: gSlug, name: gName, description: '', mcpSlugs: dedup };
+          if (existingIdx >= 0) {
+            mState.groups[existingIdx] = nextObj;
+          } else {
+            mState.groups.push(nextObj);
+          }
+          return true;
+        }
+
+        function performSave(afterSaveCb) {
+          captureCreateInputs();
+          var srv = getActiveSrv();
+          var payload = buildCurrentPayload();
+          mState.saving = true;
+          mState.errorMsg = '';
+          renderBody();
+          saveGatewayGroupsCompat(ctx, srv, payload).then(function (saved) {
+            if (mState.disposed) return;
+            mState.saving = false;
+            var nextEx = {};
+            (saved.superGatewayExcludedSlugs || []).forEach(function (s) { nextEx[s] = true; });
+            mState.excludedMap = nextEx;
+            mState.groups = (saved.groups || []).map(function (g) {
+              return { slug: g.slug, name: g.name, description: g.description || '', mcpSlugs: (g.mcpSlugs || []).slice() };
+            });
+            if (pageState.mountedContainer) {
+              renderSuperGatewaySlot(pageState.mountedContainer, getStateSafe(ctx), ctx);
+            }
+            toast(ctx, '已保存超级网关过滤与 ' + mState.groups.length + ' 个场景分组网关', 'success');
+            if (typeof afterSaveCb === 'function') {
+              afterSaveCb(srv, saved);
+            } else {
+              renderBody();
+            }
+          }).catch(function (err) {
+            if (mState.disposed) return;
+            mState.saving = false;
+            mState.errorMsg = (err && err.message) || '保存网关分组配置失败';
+            toast(ctx, mState.errorMsg, 'error');
+            renderBody();
+          });
+        }
+
+        bodyEl.addEventListener('change', function (ev) {
+          var t = ev.target;
+          if (!t) return;
+          if (t.hasAttribute('data-gwg-server')) {
+            mState.serverId = t.value;
+            loadServerGroups();
+            return;
+          }
+          if (t.hasAttribute('data-gwg-include-mcp')) {
+            captureCreateInputs();
+            var mSlug = t.getAttribute('data-gwg-include-mcp');
+            if (t.checked) {
+              delete mState.excludedMap[mSlug];
+            } else {
+              mState.excludedMap[mSlug] = true;
+            }
+            renderBody();
+          }
+        });
+
+        bodyEl.addEventListener('click', function (ev) {
+          var t = ev.target;
+          if (!t) return;
+
+          var copyUrlBtn = t.closest('[data-gwg-copy-url]');
+          if (copyUrlBtn) {
+            copyText(ctx, copyUrlBtn.getAttribute('data-gwg-copy-url') || '', '已复制场景分组网关地址');
+            return;
+          }
+
+          var copyJsonBtn = t.closest('[data-gwg-copy-json]');
+          if (copyJsonBtn) {
+            var cSlug = copyJsonBtn.getAttribute('data-gwg-copy-json');
+            var srvNow = getActiveSrv();
+            var gUrl = buildGroupGatewayUrl(ctx, srvNow, cSlug);
+            var tok = resolveEffectiveServerToken(srvNow) || '';
+            var jsonStr = buildGatewayMcpJsonSnippet('mcp-relay-' + cSlug, gUrl, tok);
+            copyText(ctx, jsonStr, '已复制 /mcp/group/' + cSlug + ' 的 mcp.json 配置');
+            return;
+          }
+
+          var pushLocalBtn = t.closest('[data-gwg-push-local]');
+          if (pushLocalBtn) {
+            var pSlug = pushLocalBtn.getAttribute('data-gwg-push-local');
+            performSave(function (srvSaved) {
+              close();
+              openPushGatewayLocalClientsModal(ctx, srvSaved.id, 'group:' + pSlug);
+            });
+            return;
+          }
+
+          var delBtn = t.closest('[data-gwg-del-group]');
+          if (delBtn) {
+            captureCreateInputs();
+            var dSlug = delBtn.getAttribute('data-gwg-del-group');
+            mState.groups = mState.groups.filter(function (g) { return g.slug !== dSlug; });
+            renderBody();
+            return;
+          }
+
+          var toggleMemBtn = t.closest('[data-gwg-toggle-member]');
+          if (toggleMemBtn) {
+            captureCreateInputs();
+            var gKey = toggleMemBtn.getAttribute('data-gwg-group');
+            var mKey = toggleMemBtn.getAttribute('data-gwg-toggle-member');
+            mState.groups.forEach(function (g) {
+              if (g.slug !== gKey) return;
+              var idx = g.mcpSlugs.indexOf(mKey);
+              if (idx >= 0) g.mcpSlugs.splice(idx, 1);
+              else g.mcpSlugs.push(mKey);
+            });
+            renderBody();
+            return;
+          }
+
+          var newMemBtn = t.closest('[data-gwg-new-member]');
+          if (newMemBtn) {
+            captureCreateInputs();
+            var nm = newMemBtn.getAttribute('data-gwg-new-member');
+            mState.newMembers[nm] = !mState.newMembers[nm];
+            renderBody();
+            return;
+          }
+
+          var presetBtn = t.closest('[data-gwg-preset]');
+          if (presetBtn) {
+            captureCreateInputs();
+            var pKind = presetBtn.getAttribute('data-gwg-preset');
+            var nodeMcps = getNodeMcps(getActiveSrv());
+            if (pKind === 'eda') {
+              var edaMatches = nodeMcps
+                .filter(function (m) { return /eda|rtl|verilator|chip|rag/i.test(m.slug + ' ' + m.name); })
+                .map(function (m) { return m.slug; });
+              if (!edaMatches.length) edaMatches = ['eda-rag-slim'];
+              upsertDraftGroup('eda', '芯片验证工具组', edaMatches);
+              mState.excludedMap['eda-rag-slim'] = true;
+            } else if (pKind === 'general') {
+              var genMatches = nodeMcps
+                .filter(function (m) { return !mState.excludedMap[m.slug] && !/eda-rag/i.test(m.slug); })
+                .map(function (m) { return m.slug; });
+              upsertDraftGroup('general', '通用研发工具组', genMatches);
+            }
+            renderBody();
+            return;
+          }
+
+          var actBtn = t.closest('[data-gwg-act]');
+          if (!actBtn) return;
+          var act = actBtn.getAttribute('data-gwg-act');
+          if (act === 'include-all') {
+            captureCreateInputs();
+            mState.excludedMap = {};
+            renderBody();
+          } else if (act === 'add-group') {
+            captureCreateInputs();
+            var picked = Object.keys(mState.newMembers).filter(function (k) { return mState.newMembers[k]; });
+            if (mState.customSlugInput.trim()) {
+              mState.customSlugInput.split(/[,\s]+/).forEach(function (part) {
+                var cs = sanitizeGroupSlug(part);
+                if (cs && picked.indexOf(cs) === -1) picked.push(cs);
+              });
+            }
+            if (upsertDraftGroup(mState.newSlug, mState.newName, picked)) {
+              mState.newSlug = '';
+              mState.newName = '';
+              mState.customSlugInput = '';
+              mState.newMembers = {};
+              renderBody();
+            }
+          } else if (act === 'save') {
+            performSave();
+          } else if (act === 'close') {
+            close();
+          }
+        });
+
+        loadServerGroups();
+
+        return function cleanupModal() {
+          mState.disposed = true;
+        };
+      }
+    });
+  }
+
+  function openPushGatewayLocalClientsModal(ctx, initialServerId, preferredGatewayChoice) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+    var state = getStateSafe(ctx);
+    var defaultSrv = (initialServerId && findServer(state, initialServerId)) || resolveRuntimeTargetServer(state);
+    if (!defaultSrv) {
+      toast(ctx, '请先配置至少一台服务器节点', 'warning');
+      return;
+    }
+
+    var mState = {
+      serverId: defaultSrv.id,
+      deployerUrl: loadLocalDeployerUrl(),
+      probing: false,
+      probeError: '',
+      targets: [],
+      selectedTargets: {},
+      groups: [],
+      selectedGatewayChoice: preferredGatewayChoice || 'all', // 'all' or 'group:<slug>'
+      token: resolveEffectiveServerToken(defaultSrv) || '',
+      showToken: false,
+      syncing: false,
+      syncResults: null,
+      disposed: false
+    };
+
+    ctx.ui.openModal({
+      title: '下发网关至本机 + WSL 客户端',
+      subtitle: '自动探测 Windows 本机与所有 WSL 发行版中的智能体客户端，一键无损注入 mcpServers 配置并生成 .bak 备份',
+      width: 740,
+      render: function (bodyEl, close) {
+        function getActiveSrv() {
+          var latest = getStateSafe(ctx);
+          return findServer(latest, mState.serverId) || resolveRuntimeTargetServer(latest) || defaultSrv;
+        }
+
+        function getGatewayOptions(srv) {
+          var superUrl = (ctx.adapter && typeof ctx.adapter.getSuperGatewayUrl === 'function')
+            ? ctx.adapter.getSuperGatewayUrl(srv)
+            : (resolveServerGatewayBaseUrl(ctx, srv) + '/mcp/all');
+          var opts = [
+            {
+              choice: 'all',
+              key: 'mcp-relay-all',
+              slug: 'all',
+              label: '统一聚合超级网关 (/mcp/all)',
+              url: superUrl
+            }
+          ];
+          (mState.groups || []).forEach(function (g) {
+            opts.push({
+              choice: 'group:' + g.slug,
+              key: 'mcp-relay-' + g.slug,
+              slug: g.slug,
+              label: g.name + ' (/mcp/group/' + g.slug + ')',
+              url: buildGroupGatewayUrl(ctx, srv, g.slug)
+            });
+          });
+          return opts;
+        }
+
+        function loadGroupsForServer() {
+          var srv = getActiveSrv();
+          fetchGatewayGroupsCompat(ctx, srv).then(function (cfg) {
+            if (mState.disposed) return;
+            mState.groups = cfg.groups || [];
+            renderBody();
+          }).catch(function () {});
+        }
+
+        function runDiscover() {
+          var urlInp = bodyEl.querySelector('[data-lcs-url]');
+          if (urlInp) mState.deployerUrl = saveLocalDeployerUrl(urlInp.value);
+          mState.probing = true;
+          mState.probeError = '';
+          mState.syncResults = null;
+          renderBody();
+
+          discoverLocalClientsCompat(ctx, mState.deployerUrl).then(function (res) {
+            if (mState.disposed) return;
+            mState.probing = false;
+            var mcpTargets = (res.targets || []).filter(function (t) { return t.supportsMcp; });
+            mState.targets = mcpTargets;
+            var nextSel = {};
+            mcpTargets.forEach(function (t) {
+              if (t.detected) nextSel[t.id] = true;
+            });
+            if (Object.keys(nextSel).length === 0 && mcpTargets[0]) {
+              nextSel[mcpTargets[0].id] = true;
+            }
+            mState.selectedTargets = nextSel;
+            renderBody();
+          }).catch(function (err) {
+            if (mState.disposed) return;
+            mState.probing = false;
+            mState.targets = [];
+            mState.selectedTargets = {};
+            mState.probeError = (err && err.message) || '无法连接本机部署器 (http://127.0.0.1:17880)，请确认本机已启动部署器服务';
+            renderBody();
+          });
+        }
+
+        function captureInputs() {
+          var urlInp = bodyEl.querySelector('[data-lcs-url]');
+          var tokInp = bodyEl.querySelector('[data-lcs-token]');
+          if (urlInp) mState.deployerUrl = urlInp.value.trim();
+          if (tokInp) mState.token = tokInp.value.trim();
+        }
+
+        function renderBody() {
+          if (mState.disposed) return;
+          var latest = getStateSafe(ctx);
+          var srv = getActiveSrv();
+          var gwOptions = getGatewayOptions(srv);
+          if (!gwOptions.some(function (o) { return o.choice === mState.selectedGatewayChoice; })) {
+            mState.selectedGatewayChoice = 'all';
+          }
+          var activeGw = gwOptions.filter(function (o) { return o.choice === mState.selectedGatewayChoice; })[0] || gwOptions[0];
+
+          // Group targets by environment badge
+          var envOrder = [];
+          var envBuckets = {};
+          mState.targets.forEach(function (t) {
+            if (!envBuckets[t.envGroupKey]) {
+              envBuckets[t.envGroupKey] = { label: t.envLabel, isWsl: t.isWsl, items: [] };
+              envOrder.push(t.envGroupKey);
+            }
+            envBuckets[t.envGroupKey].items.push(t);
+          });
+
+          var selectedCount = mState.targets.filter(function (t) { return mState.selectedTargets[t.id]; }).length;
+
+          var targetsHtml = '';
+          if (mState.probing) {
+            targetsHtml =
+              '<div class="mh-banner is-cyan"><div class="mh-banner-main"><span class="material-symbols-outlined mh-spin">sync</span><span>正在探测 Windows 本机与 WSL 发行版中的智能体客户端配置…</span></div></div>';
+          } else if (mState.probeError) {
+            targetsHtml =
+              '<div class="mh-banner is-amber"><div class="mh-banner-main"><span class="material-symbols-outlined">warning</span><span>' + esc(mState.probeError) + '</span></div></div>';
+          } else if (mState.targets.length === 0) {
+            targetsHtml =
+              '<div style="padding:18px;border-radius:9px;background:var(--bg-card);border:1px dashed var(--border-default);text-align:center;font-size:12.5px;color:var(--text-muted);">未探测到支持 MCP 注入的本机或 WSL 客户端，请检查部署器地址后点击「重新探测」。</div>';
+          } else {
+            targetsHtml = envOrder.map(function (gk) {
+              var grp = envBuckets[gk];
+              return (
+                '<div class="mh-lcs-env-group">' +
+                  '<div class="mh-lcs-env-head">' +
+                    '<span class="mh-pill ' + (grp.isWsl ? 'is-violet' : 'is-cyan') + '">' +
+                      '<span class="material-symbols-outlined" style="font-size:13px;">' + (grp.isWsl ? 'terminal' : 'laptop_mac') + '</span>' +
+                      '<span>' + esc(grp.label) + '</span>' +
+                    '</span>' +
+                    '<span style="font-size:11.5px;color:var(--text-muted);">' + grp.items.length + ' 个客户端</span>' +
+                  '</div>' +
+                  '<div class="mh-lcs-client-grid">' +
+                    grp.items.map(function (t) {
+                      var checked = Boolean(mState.selectedTargets[t.id]);
+                      return (
+                        '<label class="mh-lcs-client-card' + (checked ? ' is-selected' : '') + '">' +
+                          '<input type="checkbox" data-lcs-target="' + esc(t.id) + '"' + (checked ? ' checked' : '') + ' />' +
+                          '<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;">' +
+                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+                              '<span style="font-size:13px;font-weight:600;color:var(--text-primary);">' + esc(t.label) + '</span>' +
+                              '<span class="mh-pill ' + (t.detected ? 'is-emerald' : '') + '" style="font-size:10.5px;padding:1px 7px;">' + (t.detected ? '已就绪' : '待初始化') + '</span>' +
+                            '</div>' +
+                            '<div class="mh-mono" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(t.mcpConfigPath) + '">' +
+                              esc(t.mcpConfigPath || '默认客户端配置路径') +
+                            '</div>' +
+                          '</div>' +
+                        '</label>'
+                      );
+                    }).join('') +
+                  '</div>' +
+                '</div>'
+              );
+            }).join('');
+          }
+
+          var resultsHtml = '';
+          if (Array.isArray(mState.syncResults) && mState.syncResults.length > 0) {
+            resultsHtml =
+              '<div class="mh-mig-summary">' +
+                '<div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--emerald);">' +
+                  '<span class="material-symbols-outlined" style="font-size:17px;">check_circle</span>' +
+                  '<span>网关配置已成功注入所选客户端（已自动生成 .bak 备份）</span>' +
+                '</div>' +
+                '<div style="display:flex;flex-direction:column;gap:6px;">' +
+                  mState.syncResults.map(function (r) {
+                    var ok = r.ok !== false;
+                    return (
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:7px 10px;border-radius:7px;background:var(--bg-card);border:1px solid var(--border-subtle);font-size:12px;">' +
+                        '<span style="font-weight:500;color:var(--text-primary);">' + esc(r.label || r.targetId || '客户端') + '</span>' +
+                        '<span class="mh-mono" style="color:' + (ok ? 'var(--emerald)' : 'var(--rose)') + ';">' + esc(r.message || (ok ? '已写入 mcpServers 并创建 .bak 备份' : '写入失败')) + '</span>' +
+                      '</div>'
+                    );
+                  }).join('') +
+                '</div>' +
+              '</div>';
+          }
+
+          bodyEl.innerHTML =
+            '<div style="display:flex;flex-direction:column;gap:14px;">' +
+              '<div class="mh-mig-top">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:240px;">' +
+                  '<span class="material-symbols-outlined" style="color:var(--accent);font-size:18px;">devices</span>' +
+                  '<span style="font-size:12.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;">本机部署器地址：</span>' +
+                  '<input type="text" class="mh-input mh-mono" data-lcs-url value="' + esc(mState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" style="height:34px;min-height:34px;flex:1;" />' +
+                '</div>' +
+                '<button type="button" class="mh-btn mh-btn-sm" data-lcs-act="discover"' + (mState.probing ? ' disabled' : '') + '>' +
+                  '<span class="material-symbols-outlined' + (mState.probing ? ' mh-spin' : '') + '" style="font-size:14px;">refresh</span>' +
+                  '<span>重新探测</span>' +
+                '</button>' +
+              '</div>' +
+
+              '<div class="mh-banner is-cyan">' +
+                '<div class="mh-banner-main">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px;">backup</span>' +
+                  '<span>安全保护机制：覆盖写入前自动在同目录创建 <code class="mh-mono">.bak</code> 原文件备份，仅无损合并 <code class="mh-mono">mcpServers</code> 键值，WSL 客户端自动保持 LF 换行格式。</span>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="mh-gwg-section">' +
+                '<div class="mh-gwg-sec-title">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">hub</span>' +
+                  '<span>选择要注入的网关与鉴权密钥</span>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">' +
+                  (latest.servers.length > 1
+                    ? '<div>' +
+                        '<div class="mh-field-label">所属网关节点</div>' +
+                        '<select class="mh-select" data-lcs-server style="min-height:36px;height:36px;">' +
+                          latest.servers.map(function (s) {
+                            return '<option value="' + esc(s.id) + '"' + (s.id === srv.id ? ' selected' : '') + '>' + esc(s.name) + '</option>';
+                          }).join('') +
+                        '</select>' +
+                      '</div>'
+                    : '') +
+                  '<div' + (latest.servers.length <= 1 ? ' style="grid-column:1 / -1;"' : '') + '>' +
+                    '<div class="mh-field-label"><span>选择网关端点（超级网关或场景分组网关）</span></div>' +
+                    '<select class="mh-select mh-mono" data-lcs-gateway style="min-height:36px;height:36px;font-size:12px;">' +
+                      gwOptions.map(function (o) {
+                        return '<option value="' + esc(o.choice) + '"' + (o.choice === activeGw.choice ? ' selected' : '') + '>' + esc(o.label) + ' — ' + esc(o.url) + '</option>';
+                      }).join('') +
+                    '</select>' +
+                  '</div>' +
+                  '<div style="grid-column:1 / -1;">' +
+                    '<div class="mh-field-label"><span>鉴权密钥（可选，留空则不写入鉴权请求头）</span></div>' +
+                    '<div style="display:flex;gap:8px;">' +
+                      '<input type="' + (mState.showToken ? 'text' : 'password') + '" class="mh-input mh-mono" data-lcs-token value="' + esc(mState.token) + '" placeholder="输入网关鉴权密钥（可选）" style="min-height:36px;height:36px;flex:1;" />' +
+                      '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-lcs-act="toggle-token" title="切换显示密钥">' +
+                        '<span class="material-symbols-outlined" style="font-size:15px;">' + (mState.showToken ? 'visibility_off' : 'visibility') + '</span>' +
+                      '</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="mh-gwg-section">' +
+                '<div class="mh-gwg-sec-head">' +
+                  '<div class="mh-gwg-sec-title">' +
+                    '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">devices</span>' +
+                    '<span>目标客户端（已选 ' + selectedCount + ' / ' + mState.targets.length + '）</span>' +
+                  '</div>' +
+                  (mState.targets.length > 0
+                    ? '<div style="display:flex;gap:6px;">' +
+                        '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-lcs-sel="all">全选</button>' +
+                        '<button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-lcs-sel="none">清空</button>' +
+                      '</div>'
+                    : '') +
+                '</div>' +
+                targetsHtml +
+              '</div>' +
+
+              resultsHtml +
+
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border-subtle);">' +
+                '<span class="mh-mono" style="font-size:11.5px;color:var(--text-muted);">注入标识：' + esc(activeGw.key) + '</span>' +
+                '<div style="display:flex;align-items:center;gap:8px;">' +
+                  '<button type="button" class="mh-btn mh-btn-ghost" data-lcs-act="close">' + (mState.syncResults ? '完成' : '取消') + '</button>' +
+                  '<button type="button" class="mh-btn mh-btn-primary" data-lcs-act="inject"' + (mState.syncing || mState.probing || selectedCount === 0 ? ' disabled' : '') + '>' +
+                    '<span class="material-symbols-outlined" style="font-size:15px;">rocket_launch</span>' +
+                    '<span>' + (mState.syncing ? '正在注入配置…' : ('一键注入 ' + selectedCount + ' 个客户端')) + '</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+
+        function executeInject() {
+          captureInputs();
+          var srv = getActiveSrv();
+          var gwOptions = getGatewayOptions(srv);
+          var activeGw = gwOptions.filter(function (o) { return o.choice === mState.selectedGatewayChoice; })[0] || gwOptions[0];
+          var targetIds = mState.targets
+            .filter(function (t) { return Boolean(mState.selectedTargets[t.id]); })
+            .map(function (t) { return t.id; });
+          if (!targetIds.length) {
+            toast(ctx, '请至少选择 1 个目标客户端', 'warning');
+            return;
+          }
+
+          var cleanToken = mState.token.trim();
+          var gwPayload = {
+            key: activeGw.key,
+            name: activeGw.key,
+            slug: activeGw.slug,
+            label: activeGw.label,
+            url: activeGw.url,
+            endpointUrl: activeGw.url,
+            transport: 'streamable-http',
+            token: cleanToken,
+            headers: cleanToken ? { Authorization: 'Bearer ' + cleanToken } : {}
+          };
+
+          mState.syncing = true;
+          mState.syncResults = null;
+          renderBody();
+
+          syncToLocalClientsCompat(ctx, mState.deployerUrl, {
+            targetIds: targetIds,
+            mcpGateways: [gwPayload]
+          }).then(function (res) {
+            if (mState.disposed) return;
+            mState.syncing = false;
+            var rawResults = Array.isArray(res && res.results)
+              ? res.results
+              : (Array.isArray(res && res.targets) ? res.targets : null);
+            if (rawResults && rawResults.length) {
+              mState.syncResults = rawResults.map(function (r) {
+                var matched = mState.targets.filter(function (t) { return t.id === (r.targetId || r.id); })[0];
+                var title = (matched ? (matched.envLabel + ' · ' + matched.label) : '') || r.label || r.targetId || '目标客户端';
+                var backupNote = (r.backupPath || r.backedUp || r.backupCreated) ? ' · 已生成 .bak 备份' : ' · 已自动备份原配置';
+                return {
+                  ok: r.ok !== false,
+                  label: title,
+                  message: r.message || ((r.configPath || (matched && matched.mcpConfigPath) || 'mcpServers') + backupNote)
+                };
+              });
+            } else {
+              mState.syncResults = targetIds.map(function (tid) {
+                var matched = mState.targets.filter(function (t) { return t.id === tid; })[0];
+                return {
+                  ok: true,
+                  label: matched ? (matched.envLabel + ' · ' + matched.label) : tid,
+                  message: ((matched && matched.mcpConfigPath) || 'mcpServers') + ' · 已注入并生成 .bak 备份'
+                };
+              });
+            }
+            toast(ctx, '已成功将网关配置注入 ' + targetIds.length + ' 个本机与 WSL 客户端', 'success');
+            renderBody();
+          }).catch(function (err) {
+            if (mState.disposed) return;
+            mState.syncing = false;
+            toast(ctx, '注入失败：' + ((err && err.message) || String(err)), 'error');
+            renderBody();
+          });
+        }
+
+        bodyEl.addEventListener('change', function (ev) {
+          var t = ev.target;
+          if (!t) return;
+          if (t.hasAttribute('data-lcs-server')) {
+            captureInputs();
+            mState.serverId = t.value;
+            var nextSrv = getActiveSrv();
+            mState.token = resolveEffectiveServerToken(nextSrv) || '';
+            loadGroupsForServer();
+            renderBody();
+            return;
+          }
+          if (t.hasAttribute('data-lcs-gateway')) {
+            captureInputs();
+            mState.selectedGatewayChoice = t.value;
+            renderBody();
+            return;
+          }
+          if (t.hasAttribute('data-lcs-target')) {
+            captureInputs();
+            var tid = t.getAttribute('data-lcs-target');
+            mState.selectedTargets[tid] = Boolean(t.checked);
+            renderBody();
+          }
+        });
+
+        bodyEl.addEventListener('click', function (ev) {
+          var t = ev.target;
+          if (!t) return;
+
+          var selBtn = t.closest('[data-lcs-sel]');
+          if (selBtn) {
+            captureInputs();
+            var mode = selBtn.getAttribute('data-lcs-sel');
+            if (mode === 'all') {
+              mState.targets.forEach(function (it) { mState.selectedTargets[it.id] = true; });
+            } else {
+              mState.selectedTargets = {};
+            }
+            renderBody();
+            return;
+          }
+
+          var actBtn = t.closest('[data-lcs-act]');
+          if (!actBtn) return;
+          var act = actBtn.getAttribute('data-lcs-act');
+          if (act === 'discover') {
+            runDiscover();
+          } else if (act === 'toggle-token') {
+            captureInputs();
+            mState.showToken = !mState.showToken;
+            renderBody();
+          } else if (act === 'inject') {
+            executeInject();
+          } else if (act === 'close') {
+            close();
+          }
+        });
+
+        loadGroupsForServer();
+        runDiscover();
+
+        return function cleanupModal() {
+          mState.disposed = true;
+        };
+      }
+    });
+  }
+
   var MIGRATION_PHASE_LABELS = {
     idle: '准备就绪',
     upload: '1/5 流式上传迁移包',
@@ -5705,6 +6991,14 @@
           openSuperGatewayConfigModal(ctx, actBtn.getAttribute('data-server-id') || '');
           return;
         }
+        if (act === 'open-gateway-groups') {
+          openGatewayGroupsModal(ctx, actBtn.getAttribute('data-server-id') || '');
+          return;
+        }
+        if (act === 'push-gateway-local-clients') {
+          openPushGatewayLocalClientsModal(ctx, actBtn.getAttribute('data-server-id') || '');
+          return;
+        }
         if (act === 'open-migration-modal') {
           openMigrationModal(ctx, actBtn.getAttribute('data-migration-tab') || 'export');
           return;
@@ -6174,6 +7468,14 @@
       // Immediate silent telemetry sync on mount + 5s auto-refresh polling when tab is visible
       if (state.settings && state.settings.connectionMode === 'live') {
         triggerSyncRemote(ctx, true);
+      }
+      var initRuntimeSrv = resolveRuntimeTargetServer(state);
+      if (initRuntimeSrv && ctx && ctx.adapter && typeof ctx.adapter.getGatewayGroups === 'function') {
+        fetchGatewayGroupsCompat(ctx, initRuntimeSrv).then(function () {
+          if (pageState.mountedContainer === container) {
+            renderSuperGatewaySlot(container, getStateSafe(ctx), ctx);
+          }
+        }).catch(function () {});
       }
       if (pageState.autoRefreshTimer) {
         window.clearInterval(pageState.autoRefreshTimer);

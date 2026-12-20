@@ -460,6 +460,180 @@
       gap: 6px;
     }
 
+    /* Local Windows & WSL Clients Bridge Panel */
+    .local-bridge-panel {
+      border-top: 1px solid var(--border-default);
+      background: var(--bg-inset);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .local-bridge-head {
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+      transition: background 130ms ease;
+    }
+
+    .local-bridge-head:hover {
+      background: var(--bg-card);
+    }
+
+    .local-bridge-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      min-width: 0;
+    }
+
+    .local-bridge-count {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      white-space: nowrap;
+    }
+
+    .local-bridge-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .local-bridge-refresh {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 120ms ease;
+    }
+
+    .local-bridge-refresh:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-default);
+      color: var(--accent);
+    }
+
+    .local-bridge-chevron {
+      color: var(--text-muted);
+      transition: transform 150ms ease;
+    }
+
+    .local-bridge-panel.open .local-bridge-chevron {
+      transform: rotate(180deg);
+    }
+
+    .local-bridge-body {
+      display: none;
+      padding: 2px 12px 10px;
+      max-height: 205px;
+      overflow-y: auto;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .local-bridge-panel.open .local-bridge-body {
+      display: flex;
+    }
+
+    .local-env-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .local-env-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+
+    .local-env-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-secondary);
+    }
+
+    .local-client-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .local-client-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      line-height: 1.35;
+      background: var(--bg-card);
+      border: 1px solid var(--border-default);
+      color: var(--text-secondary);
+      max-width: 100%;
+    }
+
+    .local-client-pill.detected {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+      color: var(--text-primary);
+    }
+
+    .local-client-pill.pending {
+      border-style: dashed;
+      opacity: 0.72;
+    }
+
+    .local-client-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .local-client-pill.detected .local-client-dot {
+      background: var(--emerald);
+    }
+
+    .local-client-skills {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--emerald);
+      font-weight: 600;
+    }
+
+    .local-bridge-caption {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+      padding-top: 2px;
+      border-top: 1px dashed var(--border-subtle);
+    }
+
     /* Main Workspace */
     .main-area {
       flex: 1;
@@ -1449,6 +1623,31 @@
       <div class="target-list" id="targetList">
         <div class="empty-targets">尚未保存服务器<br/>点击上方导入或新建配置</div>
       </div>
+
+      <section class="local-bridge-panel open" id="localClientsPanel">
+        <div class="local-bridge-head" id="localClientsToggleHead" role="button" tabindex="0" aria-expanded="true">
+          <div class="local-bridge-title">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+            </svg>
+            <span>本机与 WSL 客户端桥接</span>
+            <span class="local-bridge-count" id="localClientsCountBadge">扫描中</span>
+          </div>
+          <div class="local-bridge-actions">
+            <button type="button" class="local-bridge-refresh" id="btnRefreshLocalClients" title="重新扫描本机与 WSL 客户端">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+              </svg>
+            </button>
+            <svg class="local-bridge-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </div>
+        </div>
+        <div class="local-bridge-body" id="localClientsBody">
+          <div style="font-size:11px;color:var(--text-muted);padding:4px 2px;">正在探测 Windows 与 WSL AI 客户端...</div>
+        </div>
+      </section>
 
       <div class="sidebar-footer">
         <div class="env-pill-row">
@@ -2654,6 +2853,138 @@
         }
       });
 
+      /* ---- Local Windows & WSL Clients Discovery Panel ---- */
+      function shortClientDisplayName(t) {
+        if (t.client === 'claude') return 'Claude Code';
+        if (t.client === 'codex') return 'Codex';
+        if (t.client === 'antigravity') return 'Antigravity';
+        if (t.client === 'cursor') return 'Cursor';
+        if (t.client === 'agents') return '.agents';
+        return t.clientName || t.client;
+      }
+
+      function renderLocalClientsPanel(data) {
+        const badge = $('localClientsCountBadge');
+        const body = $('localClientsBody');
+        if (!badge || !body) return;
+
+        const targets = Array.isArray(data && data.targets) ? data.targets : [];
+        const wslDistros = Array.isArray(data && data.wslDistros) ? data.wslDistros : [];
+        const detectedCount = targets.filter((t) => t.detected).length;
+
+        badge.textContent = wslDistros.length > 0
+          ? `${detectedCount} 就绪 · WSL×${wslDistros.length}`
+          : `${detectedCount} 就绪`;
+
+        if (targets.length === 0) {
+          body.innerHTML = '<div style="font-size:11px;color:var(--text-muted);padding:4px 2px;">暂未发现本地 AI 客户端目录</div>';
+          return;
+        }
+
+        const groupsMap = new Map();
+        for (const t of targets) {
+          const groupKey = t.env === 'wsl'
+            ? `wsl:${t.distro || 'WSL'}:${t.user || ''}`
+            : `host:${t.env}:${t.user || ''}`;
+          if (!groupsMap.has(groupKey)) {
+            const title = t.env === 'wsl'
+              ? `WSL · ${t.distro || 'Linux'}`
+              : (t.env === 'windows' ? 'Windows 本机' : '本机宿主环境');
+            groupsMap.set(groupKey, {
+              title,
+              user: t.user || '',
+              items: [],
+            });
+          }
+          groupsMap.get(groupKey).items.push(t);
+        }
+
+        const groupsHtml = Array.from(groupsMap.values())
+          .map((g) => {
+            const pillsHtml = g.items
+              .map((t) => {
+                const cls = t.detected ? 'detected' : 'pending';
+                const shortName = shortClientDisplayName(t);
+                const skillsMeta = t.detected && t.existingSkillsCount > 0
+                  ? `<span class="local-client-skills">${escapeHtml(t.existingSkillsCount)}</span>`
+                  : (!t.detected ? '<span style="font-size:10px;">待初始化</span>' : '');
+                const tooltipParts = [
+                  t.label,
+                  `状态: ${t.detected ? `已检测到 (${t.existingSkillsCount || 0} 个 Skills)` : '可一键初始化'}`,
+                  t.skillsDir ? `Skills: ${t.skillsDir}` : '',
+                  t.rulesFile ? `Rules: ${t.rulesFile}` : '',
+                  t.mcpConfigFile ? `MCP: ${t.mcpConfigFile}` : '',
+                ].filter(Boolean);
+                return `
+                  <span class="local-client-pill ${cls}" title="${escapeHtml(tooltipParts.join('\n'))}">
+                    <span class="local-client-dot"></span>
+                    <span>${escapeHtml(shortName)}</span>
+                    ${skillsMeta}
+                  </span>
+                `;
+              })
+              .join('');
+
+            return `
+              <div class="local-env-group">
+                <div class="local-env-header">
+                  <span>${escapeHtml(g.title)}</span>
+                  <span class="local-env-tag">${escapeHtml(g.user)}</span>
+                </div>
+                <div class="local-client-pills">${pillsHtml}</div>
+              </div>
+            `;
+          })
+          .join('');
+
+        body.innerHTML = `
+          ${groupsHtml}
+          <div class="local-bridge-caption">线上工作台可免命令行一键直写上述环境 Skills / Rules / MCP</div>
+        `;
+      }
+
+      async function loadLocalClientsDiscovery(showManualToast = false) {
+        const badge = $('localClientsCountBadge');
+        if (badge && showManualToast) {
+          badge.textContent = '扫描中';
+        }
+        try {
+          const res = await apiFetch('/api/local-clients/discover');
+          const data = await res.json();
+          if (!data || !data.ok) {
+            throw new Error((data && data.error) || '本地客户端探测失败');
+          }
+          renderLocalClientsPanel(data);
+          if (showManualToast) {
+            const det = (data.targets || []).filter((t) => t.detected).length;
+            const wslCnt = (data.wslDistros || []).length;
+            showToast(`已识别 ${det} 个本地 AI 客户端${wslCnt ? `（含 ${wslCnt} 个 WSL 发行版）` : ''}`);
+          }
+        } catch (err) {
+          if (badge) badge.textContent = '扫描失败';
+          const body = $('localClientsBody');
+          if (body) {
+            body.innerHTML = `<div style="font-size:11px;color:var(--rose);padding:4px 2px;">${escapeHtml(err.message || '探测失败')}</div>`;
+          }
+        }
+      }
+
+      if ($('localClientsToggleHead')) {
+        $('localClientsToggleHead').addEventListener('click', (ev) => {
+          if (ev.target.closest('#btnRefreshLocalClients')) return;
+          const panel = $('localClientsPanel');
+          const isOpen = panel.classList.toggle('open');
+          $('localClientsToggleHead').setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        });
+      }
+
+      if ($('btnRefreshLocalClients')) {
+        $('btnRefreshLocalClients').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          loadLocalClientsDiscovery(true);
+        });
+      }
+
       /* ---- Bootstrap Initial Data ---- */
       async function loadSavedTargets(autoPopulateFirst = true) {
         try {
@@ -2697,7 +3028,10 @@
             }
           }
         } catch {}
-        await loadSavedTargets(true);
+        await Promise.all([
+          loadSavedTargets(true),
+          loadLocalClientsDiscovery(false),
+        ]);
       }
 
       initApp();

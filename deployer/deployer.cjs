@@ -2357,7 +2357,9 @@ function isWebWorkbenchBridgePath(pathname) {
     pathname.startsWith('/api/ssh/upload-package/') ||
     pathname === '/api/magpie/local-scan' ||
     pathname === '/api/magpie/local-skills' ||
-    pathname === '/api/magpie/local-apply'
+    pathname === '/api/magpie/local-apply' ||
+    pathname === '/api/local-clients/discover' ||
+    pathname === '/api/local-clients/sync'
   );
 }
 
@@ -3467,6 +3469,1120 @@ async function applyLocalMagpieConfig(rawFiles) {
   };
 }
 
+/* ============================================================================
+ * 7B. Local Windows + WSL Multi-Client Discovery & Atomic 1-Click Sync Engine
+ * ========================================================================== */
+
+const LOCAL_CLIENTS_MAX_SYNC_BYTES = 40 * 1024 * 1024; // 40 MB
+const LOCAL_CLIENT_SLUG_REGEX = /^[a-zA-Z0-9._-]{1,80}$/;
+const LOCAL_CLIENT_BACKUP_ROOT = path.join(CONFIG_DIR, 'client-backups');
+
+const LOCAL_CLIENT_DEFINITIONS = [
+  {
+    client: 'claude',
+    clientName: 'Claude Code',
+    alwaysIncludeOnHost: true,
+    alwaysIncludeOnWsl: true,
+    buildPaths(homeDir) {
+      return {
+        baseDir: path.join(homeDir, '.claude'),
+        skillsDir: path.join(homeDir, '.claude', 'skills'),
+        rulesFile: path.join(homeDir, '.claude', 'CLAUDE.md'),
+        mcpCandidates: [path.join(homeDir, '.claude.json')],
+        defaultMcpConfigFile: path.join(homeDir, '.claude.json'),
+      };
+    },
+  },
+  {
+    client: 'codex',
+    clientName: 'OpenAI Codex',
+    alwaysIncludeOnHost: true,
+    alwaysIncludeOnWsl: true,
+    buildPaths(homeDir) {
+      return {
+        baseDir: path.join(homeDir, '.codex'),
+        skillsDir: path.join(homeDir, '.codex', 'skills'),
+        rulesFile: path.join(homeDir, '.codex', 'AGENTS.md'),
+        mcpCandidates: [
+          path.join(homeDir, '.codex', 'config.toml'),
+          path.join(homeDir, '.codex', 'mcp.json'),
+        ],
+        defaultMcpConfigFile: path.join(homeDir, '.codex', 'config.toml'),
+      };
+    },
+  },
+  {
+    client: 'antigravity',
+    clientName: 'Antigravity / Gemini',
+    alwaysIncludeOnHost: true,
+    alwaysIncludeOnWsl: false,
+    buildPaths(homeDir) {
+      return {
+        baseDir: path.join(homeDir, '.gemini'),
+        skillsDir: path.join(homeDir, '.gemini', 'config', 'skills'),
+        rulesFile: path.join(homeDir, '.gemini', 'GEMINI.md'),
+        mcpCandidates: [
+          path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+          path.join(homeDir, '.gemini', 'settings.json'),
+        ],
+        defaultMcpConfigFile: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+      };
+    },
+  },
+  {
+    client: 'cursor',
+    clientName: 'Cursor',
+    alwaysIncludeOnHost: false,
+    alwaysIncludeOnWsl: false,
+    buildPaths(homeDir) {
+      return {
+        baseDir: path.join(homeDir, '.cursor'),
+        skillsDir: path.join(homeDir, '.cursor', 'skills'),
+        rulesFile: path.join(homeDir, '.cursor', 'rules', 'agent-nexus.mdc'),
+        mcpCandidates: [path.join(homeDir, '.cursor', 'mcp.json')],
+        defaultMcpConfigFile: path.join(homeDir, '.cursor', 'mcp.json'),
+      };
+    },
+  },
+  {
+    client: 'agents',
+    clientName: 'Universal .agents',
+    alwaysIncludeOnHost: true,
+    alwaysIncludeOnWsl: false,
+    buildPaths(homeDir) {
+      return {
+        baseDir: path.join(homeDir, '.agents'),
+        skillsDir: path.join(homeDir, '.agents', 'skills'),
+        rulesFile: path.join(homeDir, '.agents', 'AGENTS.md'),
+        mcpCandidates: [],
+        defaultMcpConfigFile: null,
+      };
+    },
+  },
+];
+
+function decodeWslProcessBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return '';
+  let decoded;
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    decoded = buf.subarray(2).toString('utf16le');
+  } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.allocUnsafe(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      swapped[i - 2] = buf[i + 1];
+      swapped[i - 1] = buf[i];
+    }
+    decoded = swapped.toString('utf16le');
+  } else if (buf.includes(0)) {
+    const evenLen = buf.length - (buf.length % 2);
+    decoded = buf.subarray(0, evenLen).toString('utf16le');
+  } else {
+    decoded = buf.toString('utf8');
+  }
+  return decoded.replace(/\uFEFF/g, '').replace(/\0/g, '');
+}
+
+function listWslDistros() {
+  if (!IS_WINDOWS) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile(
+      'wsl.exe',
+      ['-l', '-q'],
+      { encoding: 'buffer', timeout: 2500, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout) => {
+        if (err && (!stdout || stdout.length === 0)) {
+          resolve([]);
+          return;
+        }
+        const text = decodeWslProcessBuffer(stdout);
+        const seen = new Set();
+        const distros = [];
+        for (const rawLine of text.split(/\r?\n/)) {
+          const name = rawLine.trim();
+          if (!name) continue;
+          if (/^docker-desktop(?:-data)?$/i.test(name)) continue;
+          if (/[\\/:\0]/.test(name) || name === '.' || name === '..') continue;
+          const lower = name.toLowerCase();
+          if (seen.has(lower)) continue;
+          seen.add(lower);
+          distros.push(name);
+        }
+        resolve(distros);
+      }
+    );
+  });
+}
+
+async function fastPathExists(targetPath) {
+  if (!targetPath) return false;
+  try {
+    await fsp.lstat(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function countTopLevelSkills(skillsDir) {
+  if (!skillsDir) return 0;
+  try {
+    const entries = await fsp.readdir(skillsDir, { withFileTypes: true });
+    let count = 0;
+    for (const ent of entries) {
+      if (!ent.name || ent.name.startsWith('.')) continue;
+      if (
+        MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(ent.name) ||
+        MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(ent.name.toLowerCase())
+      ) {
+        continue;
+      }
+      if (ent.isDirectory() || ent.isSymbolicLink()) {
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+async function resolveWslDistroUserHomes(distro) {
+  const uncRoots = [`\\\\wsl.localhost\\${distro}`, `\\\\wsl$\\${distro}`];
+  for (const uncRoot of uncRoots) {
+    const homeParent = path.join(uncRoot, 'home');
+    let homeEntries = null;
+    try {
+      homeEntries = await fsp.readdir(homeParent, { withFileTypes: true });
+    } catch {
+      homeEntries = null;
+    }
+
+    if (homeEntries !== null) {
+      const users = homeEntries
+        .filter(
+          (ent) =>
+            ent.isDirectory() &&
+            !ent.name.startsWith('.') &&
+            ent.name.toLowerCase() !== 'lost+found' &&
+            !/[\\/:\0]/.test(ent.name)
+        )
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (users.length > 0) {
+        return users.map((u) => ({
+          env: 'wsl',
+          distro,
+          userName: u.name,
+          homeDir: path.join(homeParent, u.name),
+        }));
+      }
+
+      const rootHome = path.join(uncRoot, 'root');
+      try {
+        const rootSt = await fsp.stat(rootHome);
+        if (rootSt.isDirectory()) {
+          return [{ env: 'wsl', distro, userName: 'root', homeDir: rootHome }];
+        }
+      } catch {}
+      return [];
+    }
+
+    const rootHome = path.join(uncRoot, 'root');
+    try {
+      const rootSt = await fsp.stat(rootHome);
+      if (rootSt.isDirectory()) {
+        return [{ env: 'wsl', distro, userName: 'root', homeDir: rootHome }];
+      }
+    } catch {}
+  }
+  return [];
+}
+
+async function probeEnvironmentClients(envInfo) {
+  const { env, distro, userName, homeDir } = envInfo;
+  const probed = await Promise.all(
+    LOCAL_CLIENT_DEFINITIONS.map(async (def) => {
+      const p = def.buildPaths(homeDir);
+      const [baseExists, skillsExists, rulesExists, mcpExistsArr, existingSkillsCount] =
+        await Promise.all([
+          fastPathExists(p.baseDir),
+          fastPathExists(p.skillsDir),
+          fastPathExists(p.rulesFile),
+          Promise.all(p.mcpCandidates.map((cand) => fastPathExists(cand))),
+          countTopLevelSkills(p.skillsDir),
+        ]);
+
+      let existingMcpFile = null;
+      for (let i = 0; i < p.mcpCandidates.length; i++) {
+        if (mcpExistsArr[i]) {
+          existingMcpFile = p.mcpCandidates[i];
+          break;
+        }
+      }
+
+      const detected = Boolean(baseExists || skillsExists || rulesExists || existingMcpFile);
+      const shouldInclude =
+        env === 'wsl'
+          ? detected || def.alwaysIncludeOnWsl
+          : detected || def.alwaysIncludeOnHost;
+
+      if (!shouldInclude) return null;
+
+      let id;
+      let label;
+      if (env === 'windows') {
+        id = `win:${def.client}`;
+        label = `${def.clientName} (Windows)`;
+      } else if (env === 'wsl') {
+        id = `wsl:${distro}:${userName}:${def.client}`;
+        label = `${def.clientName} (WSL: ${distro}/${userName})`;
+      } else {
+        const osTag = process.platform === 'darwin' ? 'macOS' : 'Linux';
+        id = `unix:${def.client}`;
+        label = `${def.clientName} (${osTag})`;
+      }
+
+      return {
+        id,
+        env,
+        distro: distro || null,
+        user: userName,
+        client: def.client,
+        clientName: def.clientName,
+        label,
+        homeDir,
+        baseDir: p.baseDir,
+        skillsDir: p.skillsDir,
+        rulesFile: p.rulesFile,
+        mcpConfigFile: existingMcpFile || p.defaultMcpConfigFile,
+        detected,
+        existingSkillsCount,
+      };
+    })
+  );
+
+  return probed.filter(Boolean);
+}
+
+async function discoverLocalClients() {
+  const hostHome = os.homedir();
+  let hostUser = '';
+  try {
+    hostUser = os.userInfo().username || '';
+  } catch {
+    hostUser = '';
+  }
+  if (!hostUser) {
+    hostUser = process.env.USERNAME || process.env.USER || path.basename(hostHome) || 'user';
+  }
+
+  const hostEnvInfo = {
+    env: IS_WINDOWS ? 'windows' : 'unix',
+    distro: null,
+    userName: hostUser,
+    homeDir: hostHome,
+  };
+
+  const [hostTargets, wslDistros] = await Promise.all([
+    probeEnvironmentClients(hostEnvInfo),
+    listWslDistros(),
+  ]);
+
+  const wslTargetGroups = await Promise.all(
+    wslDistros.map(async (distro) => {
+      const homes = await resolveWslDistroUserHomes(distro);
+      if (homes.length === 0) return [];
+      const perUser = await Promise.all(homes.map((h) => probeEnvironmentClients(h)));
+      return perUser.flat();
+    })
+  );
+
+  return {
+    ok: true,
+    hostName: os.hostname(),
+    platform: process.platform,
+    wslDistros,
+    targets: [...hostTargets, ...wslTargetGroups.flat()],
+  };
+}
+
+function escapeTomlBasicString(val) {
+  return String(val ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\t/g, '\\t')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+function formatTomlKeySegment(key) {
+  const s = String(key || '');
+  if (/^[A-Za-z0-9_-]+$/.test(s)) return s;
+  return `"${escapeTomlBasicString(s)}"`;
+}
+
+function stripTomlLineComment(line) {
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '#') {
+      return line.slice(0, i);
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < line.length && line[i] !== "'") {
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return line;
+}
+
+function parseTomlDottedPath(inner) {
+  const segments = [];
+  let i = 0;
+  const n = inner.length;
+  while (i < n) {
+    while (i < n && /\s/.test(inner[i])) i += 1;
+    if (i >= n) break;
+    if (inner[i] === '"') {
+      i += 1;
+      let val = '';
+      while (i < n) {
+        if (inner[i] === '\\' && i + 1 < n) {
+          const next = inner[i + 1];
+          if (next === 'n') val += '\n';
+          else if (next === 'r') val += '\r';
+          else if (next === 't') val += '\t';
+          else val += next;
+          i += 2;
+          continue;
+        }
+        if (inner[i] === '"') {
+          i += 1;
+          break;
+        }
+        val += inner[i];
+        i += 1;
+      }
+      segments.push(val);
+    } else if (inner[i] === "'") {
+      i += 1;
+      let val = '';
+      while (i < n && inner[i] !== "'") {
+        val += inner[i];
+        i += 1;
+      }
+      if (i < n && inner[i] === "'") i += 1;
+      segments.push(val);
+    } else {
+      let start = i;
+      while (i < n && inner[i] !== '.' && !/\s/.test(inner[i])) {
+        i += 1;
+      }
+      segments.push(inner.slice(start, i));
+    }
+    while (i < n && /\s/.test(inner[i])) i += 1;
+    if (i < n && inner[i] === '.') {
+      i += 1;
+    } else if (i < n) {
+      return null;
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function parseTomlTableHeaderLine(rawLine, parserState) {
+  if (parserState.inMultiBasic || parserState.inMultiLiteral || parserState.bracketDepth > 0) {
+    return null;
+  }
+  const clean = stripTomlLineComment(rawLine).trim();
+  if (!clean.startsWith('[')) return null;
+  if (clean.startsWith('[[') && clean.endsWith(']]') && clean.length > 4) {
+    const segs = parseTomlDottedPath(clean.slice(2, -2).trim());
+    return segs ? { isArrayTable: true, segments: segs } : null;
+  }
+  if (!clean.startsWith('[[') && clean.endsWith(']') && clean.length > 2) {
+    const segs = parseTomlDottedPath(clean.slice(1, -1).trim());
+    return segs ? { isArrayTable: false, segments: segs } : null;
+  }
+  return null;
+}
+
+function advanceTomlLineState(rawLine, state, isHeaderLine) {
+  if (isHeaderLine) return;
+  let i = 0;
+  const n = rawLine.length;
+  while (i < n) {
+    if (state.inMultiBasic) {
+      if (rawLine[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (rawLine.startsWith('"""', i)) {
+        i += 3;
+        while (i < n && rawLine[i] === '"') i += 1;
+        state.inMultiBasic = false;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (state.inMultiLiteral) {
+      if (rawLine.startsWith("'''", i)) {
+        i += 3;
+        while (i < n && rawLine[i] === "'") i += 1;
+        state.inMultiLiteral = false;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    const ch = rawLine[i];
+    if (ch === '#') break;
+    if (rawLine.startsWith('"""', i)) {
+      state.inMultiBasic = true;
+      i += 3;
+      continue;
+    }
+    if (rawLine.startsWith("'''", i)) {
+      state.inMultiLiteral = true;
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (rawLine[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (rawLine[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < n && rawLine[i] !== "'") i += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      state.bracketDepth += 1;
+    } else if (ch === ']') {
+      state.bracketDepth = Math.max(0, state.bracketDepth - 1);
+    }
+    i += 1;
+  }
+}
+
+function upsertSingleCodexTomlGateway(rawToml, gw, eol) {
+  const safeKey = formatTomlKeySegment(gw.key);
+  const blockLines = [
+    `[mcp_servers.${safeKey}]`,
+    `url = "${escapeTomlBasicString(gw.url)}"`,
+  ];
+  if (gw.authHeader) {
+    blockLines.push(
+      `http_headers = { Authorization = "${escapeTomlBasicString(gw.authHeader)}" }`
+    );
+  }
+
+  const trimmedCheck = String(rawToml || '').replace(/^\uFEFF/, '');
+  if (!trimmedCheck.trim()) {
+    return blockLines.join(eol) + eol;
+  }
+
+  const lines = trimmedCheck.split(/\r?\n/);
+  const state = { inMultiBasic: false, inMultiLiteral: false, bracketDepth: 0 };
+  const outLines = [];
+  let skippingMode = null; // 'primary' | 'sub_headers' | null
+  let inserted = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const header = parseTomlTableHeaderLine(line, state);
+    if (header) {
+      const segs = header.segments;
+      const isPrimaryTarget =
+        !header.isArrayTable &&
+        segs.length === 2 &&
+        segs[0] === 'mcp_servers' &&
+        segs[1] === gw.key;
+      const isLegacyHeadersSubtable =
+        !header.isArrayTable &&
+        segs.length === 3 &&
+        segs[0] === 'mcp_servers' &&
+        segs[1] === gw.key &&
+        segs[2] === 'http_headers';
+
+      if (isPrimaryTarget) {
+        if (!inserted) {
+          if (outLines.length > 0 && outLines[outLines.length - 1].trim() !== '') {
+            outLines.push('');
+          }
+          outLines.push(...blockLines);
+          outLines.push('');
+          inserted = true;
+        }
+        skippingMode = 'primary';
+        continue;
+      }
+      if (isLegacyHeadersSubtable) {
+        skippingMode = 'sub_headers';
+        continue;
+      }
+      skippingMode = null;
+    }
+
+    advanceTomlLineState(line, state, Boolean(header));
+    if (skippingMode) continue;
+    outLines.push(line);
+  }
+
+  if (!inserted) {
+    while (outLines.length > 0 && outLines[outLines.length - 1].trim() === '') {
+      outLines.pop();
+    }
+    if (outLines.length > 0) {
+      outLines.push('');
+    }
+    outLines.push(...blockLines);
+  } else {
+    while (outLines.length > 1 && outLines[outLines.length - 1].trim() === '' && outLines[outLines.length - 2].trim() === '') {
+      outLines.pop();
+    }
+  }
+
+  const joined = outLines.join(eol).replace(/(?:\r?\n)+$/, '');
+  return joined + eol;
+}
+
+function upsertCodexTomlGateways(existingToml, gateways, forceLf = false) {
+  const src = String(existingToml || '');
+  const eol = forceLf ? '\n' : (src.includes('\r\n') ? '\r\n' : '\n');
+  let cur = src;
+  for (const gw of gateways) {
+    cur = upsertSingleCodexTomlGateway(cur, gw, eol);
+  }
+  return cur;
+}
+
+function upsertJsonMcpGateways(existingJsonText, gateways, filePathLabel = 'mcp.json') {
+  const cleaned = String(existingJsonText || '').replace(/^\uFEFF/, '').trim();
+  let rootObj = {};
+  if (cleaned) {
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (err) {
+      throw new Error(`无法解析现有 JSON 配置 (${filePathLabel}): ${err.message}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`现有配置文件根节点不是 JSON 对象 (${filePathLabel})`);
+    }
+    rootObj = parsed;
+  }
+
+  if (rootObj.mcpServers === undefined || rootObj.mcpServers === null) {
+    rootObj.mcpServers = {};
+  } else if (typeof rootObj.mcpServers !== 'object' || Array.isArray(rootObj.mcpServers)) {
+    throw new Error(`现有配置文件中的 mcpServers 字段不是 JSON 对象 (${filePathLabel})`);
+  }
+
+  for (const gw of gateways) {
+    const entry = {
+      type: 'http',
+      url: gw.url,
+    };
+    if (gw.authHeader) {
+      entry.headers = {
+        Authorization: gw.authHeader,
+      };
+    }
+    rootObj.mcpServers[gw.key] = entry;
+  }
+
+  return `${JSON.stringify(rootObj, null, 2)}\n`;
+}
+
+async function unlinkSymlinkOrJunction(linkPath) {
+  try {
+    await fsp.unlink(linkPath);
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EISDIR' || err.code === 'EACCES')) {
+      await fsp.rmdir(linkPath);
+      return;
+    }
+    if (err && err.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+async function writeBufferAtomically(destPath, contentBuf, { mode = 0o644, executable = false } = {}) {
+  const parentDir = path.dirname(destPath);
+  await fsp.mkdir(parentDir, { recursive: true });
+  const tmpName = `.${path.basename(destPath)}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  const tmpPath = path.join(parentDir, tmpName);
+  const fileMode = executable ? 0o755 : mode;
+  try {
+    await fsp.writeFile(tmpPath, contentBuf, { mode: fileMode });
+    try {
+      await fsp.rename(tmpPath, destPath);
+    } catch {
+      await fsp.writeFile(destPath, contentBuf, { mode: fileMode });
+      await fsp.unlink(tmpPath).catch(() => {});
+    }
+    if (executable) {
+      await fsp.chmod(destPath, 0o755).catch(() => {});
+    }
+  } catch (err) {
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+function normalizeAndValidateSyncPayload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '请求体必须是有效的 JSON 对象');
+  }
+
+  const rawTargetIds = Array.isArray(body.targetIds)
+    ? body.targetIds
+    : (Array.isArray(body.targets) ? body.targets : []);
+  const targetIds = [];
+  const seenTargets = new Set();
+  for (const rawId of rawTargetIds) {
+    const id = String(rawId || '').trim();
+    if (!id || seenTargets.has(id)) continue;
+    seenTargets.add(id);
+    targetIds.push(id);
+  }
+  if (targetIds.length === 0) {
+    throw new HttpError(400, '请至少选择一个要同步的本地或 WSL 客户端 (targetIds)');
+  }
+
+  // 1. Validate skills[]
+  const rawSkills = Array.isArray(body.skills) ? body.skills : [];
+  const skills = [];
+  for (const rawSkill of rawSkills) {
+    if (!rawSkill || typeof rawSkill !== 'object') {
+      throw new HttpError(400, 'skills 数组中的每一项必须是对象');
+    }
+    const slug = String(rawSkill.slug || '').trim();
+    if (!slug || !LOCAL_CLIENT_SLUG_REGEX.test(slug) || slug === '.' || slug === '..' || slug.includes('..')) {
+      throw new HttpError(400, `非法的 Skill slug: "${slug}"`);
+    }
+    const rawFiles = Array.isArray(rawSkill.files)
+      ? rawSkill.files
+      : (typeof rawSkill.content === 'string'
+          ? [{ path: 'SKILL.md', content: rawSkill.content, encoding: 'utf8' }]
+          : []);
+    if (rawFiles.length === 0) {
+      throw new HttpError(400, `Skill "${slug}" 的 files 列表不能为空`);
+    }
+
+    const files = [];
+    for (const f of rawFiles) {
+      if (!f || typeof f !== 'object') {
+        throw new HttpError(400, `Skill "${slug}" 包含非法的文件项`);
+      }
+      const rawRel = String(f.path || f.relPath || '').trim();
+      if (!rawRel || rawRel.includes('\0')) {
+        throw new HttpError(400, `Skill "${slug}" 存在空路径或非法空字节`);
+      }
+      if (/^[a-zA-Z]:/.test(rawRel) || rawRel.startsWith('/') || rawRel.startsWith('\\')) {
+        throw new HttpError(400, `Skill "${slug}" 禁止包含绝对路径: ${rawRel}`);
+      }
+      const relPosix = rawRel.replace(/\\/g, '/');
+      const segments = relPosix.split('/');
+      if (
+        segments.some(
+          (seg) =>
+            !seg ||
+            seg === '.' ||
+            seg === '..' ||
+            seg === '.git' ||
+            seg.toLowerCase() === 'node_modules'
+        )
+      ) {
+        throw new HttpError(400, `Skill "${slug}" 包含非法相对路径或路径穿越: ${rawRel}`);
+      }
+      const encoding = f.encoding === 'base64' ? 'base64' : 'utf8';
+      files.push({
+        relPosix,
+        segments,
+        encoding,
+        content: String(f.content ?? ''),
+      });
+    }
+    skills.push({ slug, files });
+  }
+
+  // 2. Validate rules[]
+  const rawRules = Array.isArray(body.rules)
+    ? body.rules
+    : (typeof body.rules === 'string' && body.rules.trim()
+        ? [{ name: 'Global Rules', content: body.rules }]
+        : []);
+  const rules = [];
+  for (const r of rawRules) {
+    if (!r || typeof r !== 'object') {
+      throw new HttpError(400, 'rules 数组中的每一项必须是对象');
+    }
+    const content = String(r.content ?? '');
+    const clients = Array.isArray(r.clients)
+      ? r.clients.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+      : null;
+    rules.push({
+      name: String(r.name || 'Rules').trim() || 'Rules',
+      content,
+      targetFile: String(r.targetFile || '').trim(),
+      clients,
+    });
+  }
+
+  // 3. Validate mcpGateways[]
+  const rawGateways = Array.isArray(body.mcpGateways) ? body.mcpGateways : [];
+  const mcpGateways = [];
+  for (const gw of rawGateways) {
+    if (!gw || typeof gw !== 'object') {
+      throw new HttpError(400, 'mcpGateways 数组中的每一项必须是对象');
+    }
+    const key = String(gw.key || gw.name || gw.slug || '').trim();
+    if (!key || !LOCAL_CLIENT_SLUG_REGEX.test(key) || key === '.' || key === '..' || key.includes('..')) {
+      throw new HttpError(400, `非法的 MCP Gateway key: "${key}"`);
+    }
+    const rawUrl = String(gw.url || '').trim();
+    if (!rawUrl || /[\r\n\0"]/.test(rawUrl)) {
+      throw new HttpError(400, `MCP Gateway "${key}" 缺少有效 URL`);
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      throw new HttpError(400, `MCP Gateway "${key}" URL 格式无效: ${rawUrl}`);
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new HttpError(400, `MCP Gateway "${key}" 仅支持 http/https 协议`);
+    }
+
+    const rawToken = String(gw.token ?? gw.bearerToken ?? '').trim();
+    if (/[\r\n\0]/.test(rawToken)) {
+      throw new HttpError(400, `MCP Gateway "${key}" token 包含非法换行或控制字符`);
+    }
+    let authHeader = '';
+    if (rawToken) {
+      const bareToken = rawToken.replace(/^Bearer\s+/i, '').trim();
+      if (bareToken) {
+        authHeader = `Bearer ${bareToken}`;
+      }
+    } else if (
+      gw.headers &&
+      typeof gw.headers === 'object' &&
+      typeof gw.headers.Authorization === 'string' &&
+      gw.headers.Authorization.trim()
+    ) {
+      const hVal = gw.headers.Authorization.trim();
+      if (/[\r\n\0]/.test(hVal)) {
+        throw new HttpError(400, `MCP Gateway "${key}" Authorization 头包含非法字符`);
+      }
+      authHeader = hVal;
+    }
+
+    mcpGateways.push({
+      key,
+      url: rawUrl,
+      authHeader,
+    });
+  }
+
+  return { targetIds, skills, rules, mcpGateways };
+}
+
+function getRelativeSegmentsInsideHome(homeDir, targetSubPath) {
+  const rel = path.relative(homeDir, targetSubPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new HttpError(403, `安全拦截：目标路径不在客户端主目录内 (${targetSubPath})`);
+  }
+  const segs = rel.split(/[\\/]+/).filter(Boolean);
+  if (segs.length === 0 || segs.some((s) => s === '.' || s === '..')) {
+    throw new HttpError(403, `安全拦截：目标相对路径异常 (${targetSubPath})`);
+  }
+  return segs;
+}
+
+async function syncLocalClients(body) {
+  const { targetIds, skills, rules, mcpGateways } = normalizeAndValidateSyncPayload(body);
+  const discovery = await discoverLocalClients();
+  const discoveredMap = new Map((discovery.targets || []).map((t) => [t.id, t]));
+
+  const hasAnyValidTarget = targetIds.some((id) => discoveredMap.has(id));
+  if (!hasAnyValidTarget) {
+    throw new HttpError(
+      403,
+      '所选客户端目标均未在本机/WSL 发现列表中找到，请先重新扫描本地客户端'
+    );
+  }
+
+  const stamp = formatBackupTimestamp(new Date());
+  const sessionBackupDir = path.join(LOCAL_CLIENT_BACKUP_ROOT, stamp);
+  let backupCreated = false;
+
+  const backupExistingClientFile = async (targetId, sourcePath) => {
+    let lst = null;
+    try {
+      lst = await fsp.lstat(sourcePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return;
+      throw err;
+    }
+    if (lst.isSymbolicLink() || lst.isDirectory()) {
+      throw new HttpError(403, `安全拦截：目标配置文件为符号链接或目录 (${sourcePath})`);
+    }
+    const safeTargetDirName = String(targetId).replace(/[^a-zA-Z0-9._-]+/g, '__');
+    const targetBakDir = path.join(sessionBackupDir, safeTargetDirName);
+    await fsp.mkdir(targetBakDir, { recursive: true, mode: 0o700 });
+    const destBakPath = path.join(targetBakDir, `${path.basename(sourcePath)}.bak`);
+    await fsp.copyFile(sourcePath, destBakPath);
+    await fsp.chmod(destBakPath, 0o600).catch(() => {});
+    backupCreated = true;
+  };
+
+  const results = [];
+
+  for (const reqTargetId of targetIds) {
+    const target = discoveredMap.get(reqTargetId);
+    if (!target) {
+      results.push({
+        targetId: reqTargetId,
+        label: reqTargetId,
+        env: 'unknown',
+        distro: null,
+        skillsWritten: 0,
+        filesWritten: 0,
+        rulesWritten: 0,
+        gatewaysInjected: 0,
+        status: 'error',
+        error: `未在当前发现列表中找到受信任客户端: ${reqTargetId}`,
+      });
+      continue;
+    }
+
+    let skillsWritten = 0;
+    let filesWritten = 0;
+    let rulesWritten = 0;
+    let gatewaysInjected = 0;
+
+    try {
+      let homeLst;
+      try {
+        homeLst = await fsp.lstat(target.homeDir);
+      } catch {
+        throw new Error(`主目录不存在或不可访问: ${target.homeDir}`);
+      }
+      if (!homeLst.isDirectory() || homeLst.isSymbolicLink()) {
+        throw new HttpError(403, `安全拦截：客户端主目录异常或为符号链接 (${target.homeDir})`);
+      }
+      const realHomeDir = await fsp.realpath(target.homeDir);
+      const useLf = target.env === 'wsl' || target.env === 'unix' || !IS_WINDOWS;
+
+      // 1. Atomic Skills Sync (<target.skillsDir>/<slug>/<relPath>)
+      if (skills.length > 0 && target.skillsDir) {
+        const skillsDirRelSegs = getRelativeSegmentsInsideHome(target.homeDir, target.skillsDir);
+        await assertNoSymlinkChainInside(realHomeDir, skillsDirRelSegs);
+        await fsp.mkdir(target.skillsDir, { recursive: true });
+        const realSkillsDir = await fsp.realpath(target.skillsDir);
+        if (!isPathInsideDir(realSkillsDir, realHomeDir)) {
+          throw new HttpError(403, `安全拦截：skills 目录越界 (${target.skillsDir})`);
+        }
+
+        for (const sk of skills) {
+          const skillDir = path.join(realSkillsDir, sk.slug);
+          let skLst = null;
+          try {
+            skLst = await fsp.lstat(skillDir);
+          } catch (err) {
+            if (!err || err.code !== 'ENOENT') throw err;
+          }
+
+          if (skLst) {
+            if (skLst.isSymbolicLink()) {
+              // Break top-level junction/symlink safely without touching target directory
+              await unlinkSymlinkOrJunction(skillDir);
+              await fsp.mkdir(skillDir, { recursive: true });
+            } else if (!skLst.isDirectory()) {
+              throw new Error(`目标技能路径已存在且不是目录: ${skillDir}`);
+            }
+          } else {
+            await fsp.mkdir(skillDir, { recursive: true });
+          }
+
+          const realSkillDir = await fsp.realpath(skillDir);
+          if (!isPathInsideDir(realSkillDir, realSkillsDir) || realSkillDir === realSkillsDir) {
+            throw new HttpError(403, `安全拦截：Skill 目录越界 (${skillDir})`);
+          }
+
+          for (const f of sk.files) {
+            await assertNoSymlinkChainInside(realSkillDir, f.segments);
+            const destFile = path.resolve(realSkillDir, ...f.segments);
+            if (!isPathInsideDir(destFile, realSkillDir) || destFile === realSkillDir) {
+              throw new HttpError(403, `安全拦截：Skill 文件路径越界 (${f.relPosix})`);
+            }
+            const parentDir = path.dirname(destFile);
+            await fsp.mkdir(parentDir, { recursive: true });
+            const realParent = await fsp.realpath(parentDir);
+            if (!isPathInsideDir(realParent, realSkillDir)) {
+              throw new HttpError(403, `安全拦截：Skill 子目录符号链接越界 (${parentDir})`);
+            }
+
+            if (fs.existsSync(destFile)) {
+              const existFileLst = await fsp.lstat(destFile);
+              if (existFileLst.isSymbolicLink() || existFileLst.isDirectory()) {
+                throw new HttpError(403, `安全拦截：目标技能文件路径不是普通文件 (${destFile})`);
+              }
+            }
+
+            let buf;
+            if (f.encoding === 'base64') {
+              buf = Buffer.from(f.content, 'base64');
+            } else {
+              // Normalize text files to LF so WSL/Linux Bash & Python scripts never suffer ^M CRLF bugs
+              const normalizedText = f.content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+              buf = Buffer.from(normalizedText, 'utf8');
+            }
+
+            const isExecScript = useLf && /\.(?:sh|bash|py|pl)$/i.test(f.relPosix);
+            await writeBufferAtomically(destFile, buf, {
+              mode: 0o644,
+              executable: isExecScript,
+            });
+            filesWritten += 1;
+          }
+          skillsWritten += 1;
+        }
+      }
+
+      // 2. Atomic Rules Sync (<target.rulesFile>)
+      if (rules.length > 0 && target.rulesFile) {
+        const applicableRules = rules.filter((r) => {
+          if (!r.clients || r.clients.length === 0) return true;
+          if (r.clients.includes('all') || r.clients.includes('*')) return true;
+          return r.clients.includes(target.client);
+        });
+
+        if (applicableRules.length > 0) {
+          const rulesRelSegs = getRelativeSegmentsInsideHome(target.homeDir, target.rulesFile);
+          await assertNoSymlinkChainInside(realHomeDir, rulesRelSegs);
+          const rulesParent = path.dirname(target.rulesFile);
+          await fsp.mkdir(rulesParent, { recursive: true });
+          const realRulesParent = await fsp.realpath(rulesParent);
+          if (!isPathInsideDir(realRulesParent, realHomeDir)) {
+            throw new HttpError(403, `安全拦截：规则文件父目录越界 (${rulesParent})`);
+          }
+
+          await backupExistingClientFile(target.id, target.rulesFile);
+
+          const joinedRules = applicableRules
+            .map((r) => r.content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, ''))
+            .join('\n\n');
+          const finalRulesText = joinedRules ? `${joinedRules}\n` : '';
+          await writeBufferAtomically(
+            target.rulesFile,
+            Buffer.from(finalRulesText, 'utf8'),
+            { mode: 0o644 }
+          );
+          rulesWritten = applicableRules.length;
+        }
+      }
+
+      // 3. Atomic MCP Gateways Injection (<target.mcpConfigFile>)
+      if (mcpGateways.length > 0 && target.mcpConfigFile) {
+        const mcpRelSegs = getRelativeSegmentsInsideHome(target.homeDir, target.mcpConfigFile);
+        await assertNoSymlinkChainInside(realHomeDir, mcpRelSegs);
+        const mcpParent = path.dirname(target.mcpConfigFile);
+        await fsp.mkdir(mcpParent, { recursive: true });
+        const realMcpParent = await fsp.realpath(mcpParent);
+        if (!isPathInsideDir(realMcpParent, realHomeDir)) {
+          throw new HttpError(403, `安全拦截：MCP 配置父目录越界 (${mcpParent})`);
+        }
+
+        let existingText = '';
+        if (fs.existsSync(target.mcpConfigFile)) {
+          await backupExistingClientFile(target.id, target.mcpConfigFile);
+          existingText = await fsp.readFile(target.mcpConfigFile, 'utf8');
+        }
+
+        const isToml = target.mcpConfigFile.toLowerCase().endsWith('.toml');
+        const nextText = isToml
+          ? upsertCodexTomlGateways(existingText, mcpGateways, useLf)
+          : upsertJsonMcpGateways(existingText, mcpGateways, target.mcpConfigFile);
+
+        await writeBufferAtomically(
+          target.mcpConfigFile,
+          Buffer.from(nextText, 'utf8'),
+          { mode: 0o600 }
+        );
+        gatewaysInjected = mcpGateways.length;
+      }
+
+      results.push({
+        targetId: target.id,
+        label: target.label,
+        env: target.env,
+        distro: target.distro,
+        skillsWritten,
+        filesWritten,
+        rulesWritten,
+        gatewaysInjected,
+        status: 'ok',
+      });
+    } catch (err) {
+      results.push({
+        targetId: target.id,
+        label: target.label,
+        env: target.env,
+        distro: target.distro,
+        skillsWritten,
+        filesWritten,
+        rulesWritten,
+        gatewaysInjected,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    backupDir: backupCreated ? sessionBackupDir : null,
+    syncedAt: new Date().toISOString(),
+    results,
+  };
+}
+
 function readJsonBody(req, maxBytes = MAX_JSON_BYTES) {
   const contentEncoding = String(req.headers['content-encoding'] || '').trim().toLowerCase();
   const isGzip = contentEncoding === 'gzip' || contentEncoding === 'x-gzip';
@@ -3860,6 +4976,21 @@ function createLocalHttpServer() {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/local-clients/discover') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
+        const discovered = await discoverLocalClients();
+        sendJson(res, 200, discovered, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/local-clients/sync') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
+        const body = await readJsonBody(req, LOCAL_CLIENTS_MAX_SYNC_BYTES);
+        const synced = await syncLocalClients(body);
+        sendJson(res, 200, synced, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/ssh/upload-package') {
         const body = await readJsonBody(req);
         const rawLocalPath = String(body.localFilePath || '').trim();
@@ -4074,6 +5205,41 @@ async function runSelfTest() {
     }
     // Verify USTAR .tar.gz packer works cleanly
     const tarGz = buildPayloadTarGzBuffer(payload.files);
+
+    // Verify Codex TOML & JSON MCP gateway upsert helpers work cleanly without side effects
+    const sampleToml = [
+      'model = "gpt-5"',
+      '[projects.\'d:\\\\\']',
+      'trust_level = "trusted"',
+      'notes = """',
+      '[mcp_servers.agent-nexus-all]',
+      'url = "should-not-touch"',
+      '"""',
+      '[mcp_servers.drawio]',
+      'command = "npx"',
+      '',
+      '[mcp_servers.agent-nexus-all]',
+      'url = "http://old:8443/mcp/all"',
+      '',
+      '[model_providers.custom]',
+      'name = "custom"',
+    ].join('\n');
+    const updatedToml = upsertCodexTomlGateways(
+      sampleToml,
+      [{ key: 'agent-nexus-all', url: 'http://127.0.0.1:8443/mcp/all', authHeader: 'Bearer anx_test' }],
+      true
+    );
+    if (
+      !updatedToml.includes('url = "http://127.0.0.1:8443/mcp/all"') ||
+      !updatedToml.includes('http_headers = { Authorization = "Bearer anx_test" }') ||
+      !updatedToml.includes('[mcp_servers.drawio]') ||
+      !updatedToml.includes('[model_providers.custom]') ||
+      !updatedToml.includes('url = "should-not-touch"') ||
+      updatedToml.includes('url = "http://old:8443/mcp/all"')
+    ) {
+      throw new Error('Codex TOML gateway upsert self-test failed');
+    }
+
     console.log(
       JSON.stringify({
         ok: true,

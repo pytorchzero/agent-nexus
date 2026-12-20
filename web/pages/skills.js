@@ -68,7 +68,7 @@
   var PRESET_AGENT_DIRS = [
     { path: '~/.claude/skills', label: 'Claude Code' },
     { path: '~/.codex/skills', label: 'Codex' },
-    { path: '~/.agents/skills', label: 'Universal (.agents)' },
+    { path: '~/.agents/skills', label: '通用 .agents' },
     { path: '~/.cursor/skills', label: 'Cursor' },
     { path: '~/.gemini/antigravity/skills', label: 'Antigravity' }
   ];
@@ -173,25 +173,51 @@
     return meta;
   }
 
-  function summarizeSkillFiles(files) {
+  function getSkillFileBytes(f) {
+    if (!f || typeof f !== 'object') return 0;
+    return Number(f.bytes) || (f.content ? String(f.content).length : 0);
+  }
+
+  function getSkillFileCount(sk) {
+    if (!sk || typeof sk !== 'object') return 0;
+    var arrLen = Array.isArray(sk.files) ? sk.files.length : 0;
+    return Number(sk.fileCount) || arrLen;
+  }
+
+  function hasOffloadedSkillFiles(sk) {
+    if (!sk || typeof sk !== 'object') return false;
+    if (sk.filesOffloaded === true) return true;
+    var files = Array.isArray(sk.files) ? sk.files : [];
+    if (Number(sk.fileCount) > files.length) return true;
+    return files.some(function (f) { return Boolean(f && f.offloaded); });
+  }
+
+  function summarizeSkillFiles(files, fallbackCount) {
     var list = Array.isArray(files) ? files : [];
+    var totalCount = Number(fallbackCount) || list.length;
+    if (list.length === 0) {
+      return totalCount + ' 个文件';
+    }
     var hasMd = false;
     var scripts = 0;
     var refs = 0;
     var others = 0;
     list.forEach(function (f) {
-      var p = String(f.path || '').toLowerCase();
+      var p = String((f && f.path) || '').toLowerCase();
       if (p === 'skill.md') hasMd = true;
       else if (p.indexOf('script') !== -1 || /\.(sh|py|js|mjs|ps1|ts)$/.test(p)) scripts++;
       else if (p.indexOf('ref') !== -1 || p.endsWith('.md')) refs++;
       else others++;
     });
+    if (totalCount > list.length) {
+      others += (totalCount - list.length);
+    }
     var parts = [];
     if (hasMd) parts.push('SKILL.md');
-    if (scripts > 0) parts.push(scripts + ' scripts');
-    if (refs > 0) parts.push(refs + ' ref');
-    if (others > 0) parts.push(others + ' assets');
-    return parts.length > 0 ? parts.join(' · ') : (list.length + ' files');
+    if (scripts > 0) parts.push(scripts + ' 个脚本');
+    if (refs > 0) parts.push(refs + ' 份参考');
+    if (others > 0) parts.push(others + ' 个附件');
+    return parts.length > 0 ? parts.join(' · ') : (totalCount + ' 个文件');
   }
 
   function utf8ToBase64(str) {
@@ -239,7 +265,7 @@
         total += sk.totalBytes;
       } else if (Array.isArray(sk.files)) {
         sk.files.forEach(function (f) {
-          total += String((f && f.content) || '').length;
+          total += getSkillFileBytes(f);
         });
       }
     });
@@ -254,32 +280,72 @@
     var list = listOrEmpty(skills);
     var dirs = Array.isArray(targetDirs) && targetDirs.length > 0 ? targetDirs : ['~/.claude/skills'];
     var fileCount = list.reduce(function (acc, sk) {
-      return acc + ((sk && Array.isArray(sk.files)) ? sk.files.length : 0);
+      return acc + getSkillFileCount(sk);
     }, 0);
     var lines = [
       shellType === 'powershell'
-        ? '# AgentNexus (智枢台) — Cross-Machine Skill Sync Script Preview (Windows PowerShell)'
-        : '#!/usr/bin/env bash\n# AgentNexus (智枢台) — Cross-Machine Skill Sync Script Preview (Linux / macOS)',
-      '# [轻量摘要预览] 待同步总大小 ' + formatBytes(totalBytes) + ' (> 256 KB)，共 ' + list.length + ' 个 Skill / ' + fileCount + ' 个文件。',
-      '# 为避免大体积 Base64 阻塞页面渲染，此处仅展示脚本摘要；点击右上角「复制脚本」即可按需即时生成完整可执行脚本。',
+        ? '# 智枢台 — 跨机器技能同步脚本预览 (Windows PowerShell)'
+        : '#!/usr/bin/env bash\n# 智枢台 — 跨机器技能同步脚本预览 (Linux / macOS)',
+      '# [轻量摘要预览] 待同步总大小 ' + formatBytes(totalBytes) + '，共 ' + list.length + ' 个技能 / ' + fileCount + ' 个文件。',
+      '# 为避免大体积或按需卸载文件阻塞页面渲染，此处仅展示脚本摘要；点击右上角「复制脚本」即可按需加载完整文件并生成可执行脚本。',
       '#',
-      '# Target Directories (' + dirs.length + '):'
+      '# 目标目录 (' + dirs.length + '):'
     ];
     dirs.forEach(function (d) {
       lines.push('#   - ' + String(d || ''));
     });
     lines.push('#');
-    lines.push('# Skills (' + list.length + '):');
+    lines.push('# 技能清单 (' + list.length + '):');
     list.slice(0, 30).forEach(function (sk) {
       var skBytes = typeof sk.totalBytes === 'number' && sk.totalBytes > 0
         ? sk.totalBytes
         : computeSkillsPayloadBytes([sk]);
-      lines.push('#   - ' + sanitizeSlug(sk.slug) + ' (v' + String(sk.version || '1.0.0') + ', ' + ((sk.files && sk.files.length) || 0) + ' files, ' + formatBytes(skBytes) + ')');
+      lines.push('#   - ' + sanitizeSlug(sk.slug) + ' (v' + String(sk.version || '1.0.0') + ', ' + getSkillFileCount(sk) + ' 个文件, ' + formatBytes(skBytes) + ')');
     });
     if (list.length > 30) {
-      lines.push('#   ... 以及其余 ' + (list.length - 30) + ' 个 Skill');
+      lines.push('#   ... 以及其余 ' + (list.length - 30) + ' 个技能');
     }
     return lines.join('\n');
+  }
+
+  function triggerJsonFileDownload(filename, jsonStr) {
+    var blob = new Blob([String(jsonStr || '')], { type: 'application/json;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(function () {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }, 1000);
+  }
+
+  function formatLocalClientName(target) {
+    var t = target || {};
+    var c = String(t.client || '').toLowerCase();
+    if (c === 'claude' || c === 'claude-code') return 'Claude Code';
+    if (c === 'codex') return 'Codex';
+    if (c === 'antigravity' || c === 'gemini') return 'Antigravity';
+    if (c === 'cursor') return 'Cursor';
+    if (c === 'agents' || c === '.agents') return '通用 .agents';
+    var raw = String(t.clientName || t.label || t.client || '客户端');
+    if (/universal\s*\.agents/i.test(raw)) return '通用 .agents';
+    if (/openai\s+codex/i.test(raw)) return 'Codex';
+    if (/antigravity/i.test(raw)) return 'Antigravity';
+    return raw;
+  }
+
+  function formatLocalClientGroupTitle(target) {
+    var t = target || {};
+    if (t.env === 'wsl') {
+      return 'WSL · ' + String(t.distro || 'Linux');
+    }
+    if (t.env === 'windows' || t.env === 'win32') {
+      return 'Windows 本机';
+    }
+    return '本机宿主环境';
   }
 
   function generateSyncScript(skills, targetDirs, shellType) {
@@ -465,6 +531,29 @@
 
       /* Magpie Skill Import Wizard Modal */
       '.sk-mg-modal { display: flex; flex-direction: column; gap: 14px; }',
+      '.sk-lc-modal { display: flex; flex-direction: column; gap: 14px; }',
+      '.sk-lc-bridge-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-subtle); }',
+      '.sk-lc-bridge-bar .wb-input { flex: 1; min-width: 210px; height: 34px; font-size: 12.5px; }',
+      '.sk-lc-split { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 14px; align-items: start; }',
+      '@media (max-width: 760px) { .sk-lc-split { grid-template-columns: 1fr; } }',
+      '.sk-lc-col { background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }',
+      '.sk-lc-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--border-subtle); }',
+      '.sk-lc-col-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: inline-flex; align-items: center; gap: 6px; }',
+      '.sk-lc-scroll { display: flex; flex-direction: column; gap: 10px; max-height: 310px; overflow-y: auto; padding-right: 2px; }',
+      '.sk-lc-group { display: flex; flex-direction: column; gap: 6px; }',
+      '.sk-lc-group-label { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 2px 0; }',
+      '.sk-lc-item { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 130ms ease, background 130ms ease; user-select: none; }',
+      '.sk-lc-item:hover { border-color: var(--border-strong); }',
+      '.sk-lc-item.is-checked { border-color: var(--accent-border); background: var(--accent-soft); }',
+      '.sk-lc-item input[type="checkbox"] { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer; }',
+      '.sk-lc-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }',
+      '.sk-lc-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }',
+      '.sk-lc-item-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.sk-lc-item-path { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.sk-lc-res-box { padding: 11px 13px; border-radius: 10px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); display: flex; flex-direction: column; gap: 8px; }',
+      '.sk-lc-res-box.is-warn { background: var(--amber-soft); border-color: var(--amber-border); }',
+      '.sk-lc-res-list { display: flex; flex-direction: column; gap: 5px; max-height: 140px; overflow-y: auto; }',
+      '.sk-lc-res-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 9px; border-radius: 7px; background: var(--bg-card); border: 1px solid var(--border-subtle); font-size: 12px; }',
       '.sk-mg-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }',
       '@media (max-width: 680px) { .sk-mg-sources { grid-template-columns: 1fr; } }',
       '.sk-mg-src-btn { background: var(--bg-inset); border: 1px solid var(--border-default); border-radius: 10px; padding: 11px 13px; text-align: left; display: flex; flex-direction: column; gap: 4px; transition: border-color 140ms ease, background 140ms ease; }',
@@ -1407,6 +1496,17 @@
     headerActions: function () {
       return [
         {
+          id: 'skill-sync-local-clients',
+          label: '下发至本机 + WSL',
+          icon: 'devices',
+          variant: 'ghost',
+          onClick: function () {
+            if (activeApi && typeof activeApi.openLocalClientSkillSyncModal === 'function') {
+              activeApi.openLocalClientSkillSyncModal();
+            }
+          }
+        },
+        {
           id: 'import-from-magpie',
           label: '从 Magpie 导入',
           icon: 'merge',
@@ -1603,14 +1703,16 @@
               '</div>' +
               '<div class="sk-card-desc">' + esc(sk.description || '未填写描述，点击打开编辑器完善 SKILL.md 规范说明。') + '</div>' +
               '<div class="sk-file-box">' +
-                '<span>' + esc(summarizeSkillFiles(sk.files)) + '</span>' +
+                '<span>' + esc(summarizeSkillFiles(sk.files, sk.fileCount)) + '</span>' +
                 '<span class="sk-hash">' + esc((sk.hash || '').slice(0, 7)) + '</span>' +
               '</div>' +
               '<div class="sk-card-foot">' +
                 '<div class="sk-machines">' + machinePills.join('') + '</div>' +
                 '<div class="sk-card-actions">' +
+                  '<button type="button" class="sk-icon-btn" data-card-act="local-wsl" data-skill-id="' + esc(sk.id) + '" title="下发至本机 + WSL"><span class="material-symbols-outlined" style="font-size:15px">devices</span></button>' +
                   '<button type="button" class="sk-icon-btn" data-card-act="edit" data-skill-id="' + esc(sk.id) + '" title="编辑文件"><span class="material-symbols-outlined" style="font-size:15px">edit_note</span></button>' +
                   '<button type="button" class="sk-icon-btn" data-card-act="distribute" data-skill-id="' + esc(sk.id) + '" title="推送同步"><span class="material-symbols-outlined" style="font-size:15px">cloud_upload</span></button>' +
+                  '<button type="button" class="sk-icon-btn" data-card-act="export-json" data-skill-id="' + esc(sk.id) + '" title="导出技能 JSON"><span class="material-symbols-outlined" style="font-size:15px">download</span></button>' +
                   '<button type="button" class="sk-icon-btn" data-card-act="script" data-skill-id="' + esc(sk.id) + '" title="终端同步脚本"><span class="material-symbols-outlined" style="font-size:15px">terminal</span></button>' +
                   '<button type="button" class="sk-icon-btn is-danger" data-card-act="delete" data-skill-id="' + esc(sk.id) + '" title="删除"><span class="material-symbols-outlined" style="font-size:15px">delete_outline</span></button>' +
                 '</div>' +
@@ -1650,6 +1752,10 @@
               '</select>' +
             '</div>' +
             '<div class="sk-toolbar-right">' +
+              '<button type="button" class="wb-btn" data-sk-action="open-local-client-sync">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">devices</span>' +
+                '<span>下发至本机 + WSL</span>' +
+              '</button>' +
               '<button type="button" class="wb-btn" data-action="goto-import">' +
                 '<span class="material-symbols-outlined" style="font-size:15px">folder_open</span>' +
                 '<span>导入目录</span>' +
@@ -1791,7 +1897,8 @@
           : '';
 
         var totalScriptBytes = computeSkillsPayloadBytes(effectiveScriptSkills);
-        var scriptText = totalScriptBytes > LAZY_SCRIPT_PREVIEW_BYTES
+        var scriptNeedsLazyHydration = effectiveScriptSkills.some(hasOffloadedSkillFiles);
+        var scriptText = (totalScriptBytes > LAZY_SCRIPT_PREVIEW_BYTES || scriptNeedsLazyHydration)
           ? generateSyncScriptSummaryPreview(effectiveScriptSkills, targetDirs, uiState.scriptShell, totalScriptBytes)
           : generateSyncScript(effectiveScriptSkills, targetDirs, uiState.scriptShell);
 
@@ -1817,6 +1924,7 @@
                 '<div class="sk-panel-sub">基于文件树 SHA-256 精确对比云端库、本机目录与每台远端服务器节点的同步状态</div>' +
               '</div>' +
               '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                '<button type="button" class="wb-btn wb-btn-sm" data-sk-action="open-local-client-sync"><span class="material-symbols-outlined" style="font-size:15px">devices</span><span>下发至本机 + WSL</span></button>' +
                 '<button type="button" class="wb-btn wb-btn-sm" data-action="scan-remote-all"><span class="material-symbols-outlined" style="font-size:15px">refresh</span><span>扫描全部远端节点</span></button>' +
                 '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="push-selected-all"><span class="material-symbols-outlined" style="font-size:15px">cloud_upload</span><span>推送' + (selectedSkills.length > 0 ? '选中 (' + selectedSkills.length + ')' : '全部') + '至就绪机器</span></button>' +
               '</div>' +
@@ -1982,26 +2090,149 @@
         bindDynamicControls();
       }
 
+      /* ---------------- Lazy Skill File Hydration & Export Helpers ---------------- */
+
+      function ensureOneSkillHydrated(sk) {
+        if (!sk) return Promise.resolve(null);
+        var loader = (ctx.store && typeof ctx.store.ensureSkillFilesLoaded === 'function')
+          ? ctx.store.ensureSkillFilesLoaded(sk.id || sk.slug)
+          : Promise.resolve(sk);
+        return Promise.resolve(loader).then(function (loaded) {
+          if (loaded && typeof loaded === 'object' && Array.isArray(loaded.files) && !hasOffloadedSkillFiles(loaded)) {
+            return loaded;
+          }
+          var fresh = (getState().skills || []).find(function (s) {
+            return s && (s.id === sk.id || s.slug === sk.slug);
+          });
+          return fresh || (loaded && typeof loaded === 'object' && Array.isArray(loaded.files) ? loaded : sk);
+        });
+      }
+
+      function ensureSkillsBatchHydrated(skillList) {
+        var list = Array.isArray(skillList) ? skillList.filter(Boolean) : [];
+        if (list.length === 0) return Promise.resolve([]);
+        var slugs = list.map(function (s) { return s.slug || s.id; }).filter(Boolean);
+        var batchPromise;
+        if (ctx.store && typeof ctx.store.ensureSkillsBatchLoaded === 'function') {
+          batchPromise = Promise.resolve(ctx.store.ensureSkillsBatchLoaded(slugs));
+        } else if (ctx.store && typeof ctx.store.ensureSkillFilesLoaded === 'function') {
+          batchPromise = Promise.all(list.map(function (s) {
+            return Promise.resolve(ctx.store.ensureSkillFilesLoaded(s.id || s.slug));
+          }));
+        } else {
+          batchPromise = Promise.resolve(list);
+        }
+        return batchPromise.then(function (res) {
+          var resList = Array.isArray(res) ? res : (res && Array.isArray(res.skills) ? res.skills : null);
+          var latest = getState().skills || [];
+          return list.map(function (orig) {
+            var fromRes = resList && resList.find(function (item) {
+              return item && (item.id === orig.id || item.slug === orig.slug);
+            });
+            if (fromRes && Array.isArray(fromRes.files) && !hasOffloadedSkillFiles(fromRes)) {
+              return fromRes;
+            }
+            var fromStore = latest.find(function (item) {
+              return item && (item.id === orig.id || item.slug === orig.slug);
+            });
+            return fromStore || fromRes || orig;
+          });
+        });
+      }
+
+      function exportSingleSkillJson(skillIdOrObj) {
+        var sk = (skillIdOrObj && typeof skillIdOrObj === 'object')
+          ? skillIdOrObj
+          : (getState().skills || []).find(function (s) { return s.id === skillIdOrObj || s.slug === skillIdOrObj; });
+        if (!sk) return Promise.resolve();
+        return ensureOneSkillHydrated(sk).then(function (fullSk) {
+          var target = fullSk || sk;
+          var payload = {
+            schema: 'agent-nexus-skill-package',
+            exportedAt: new Date().toISOString(),
+            slug: sanitizeSlug(target.slug),
+            name: target.name || target.slug,
+            version: target.version || '1.0.0',
+            description: target.description || '',
+            tags: Array.isArray(target.tags) ? target.tags : [],
+            hash: target.hash || '',
+            fileCount: getSkillFileCount(target),
+            files: (target.files || []).map(function (f) {
+              return {
+                path: f.path,
+                encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+                content: String(f.content == null ? '' : f.content)
+              };
+            })
+          };
+          var fname = sanitizeSlug(target.slug) + '.skill.json';
+          triggerJsonFileDownload(fname, JSON.stringify(payload, null, 2) + '\n');
+          ctx.ui.toast('已导出技能归档 ' + fname, 'success');
+        }).catch(function (err) {
+          ctx.ui.toast('导出技能失败：' + ((err && err.message) || String(err)), 'error');
+        });
+      }
+
       /* ---------------- Skill Detail / Editor Slide-Over Drawer ---------------- */
 
-      function openSkillDrawer(skillId, initialTab) {
+      function openSkillDetailDrawer(skillId, initialTab) {
         var state = getState();
         var sk = (state.skills || []).find(function (s) { return s.id === skillId || s.slug === skillId; });
         if (!sk || !ctx.ui || typeof ctx.ui.openDrawer !== 'function') return;
 
         var drawerTab = initialTab || 'files'; // 'files' | 'distribute' | 'script'
         var activeFilePath = (sk.files && sk.files[0] && sk.files[0].path) || 'SKILL.md';
-        var draftFiles = JSON.parse(JSON.stringify(sk.files || []));
+        var draftFiles = [];
         var draftDesc = sk.description || '';
         var draftVer = sk.version || '1.0.0';
         var drawerShell = 'bash';
+        var loadingFiles = hasOffloadedSkillFiles(sk);
+        var loadError = '';
+        var drawerClosed = false;
 
         ctx.ui.openDrawer({
           title: sk.slug,
           subtitle: 'v' + sk.version + ' · SHA256 ' + (sk.hash || '').slice(0, 12),
           width: 600,
           render: function (bodyEl, close) {
+            function syncHydratedDraft(loadedSk) {
+              sk = loadedSk || sk;
+              draftFiles = JSON.parse(JSON.stringify(sk.files || []));
+              draftDesc = sk.description || '';
+              draftVer = sk.version || '1.0.0';
+              if (!draftFiles.some(function (f) { return f.path === activeFilePath; })) {
+                activeFilePath = (draftFiles[0] && draftFiles[0].path) || 'SKILL.md';
+              }
+            }
+
             function draw() {
+              if (drawerClosed) return;
+              if (loadingFiles) {
+                bodyEl.innerHTML =
+                  '<div style="padding:48px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--text-secondary);text-align:center">' +
+                    '<span class="material-symbols-outlined sk-mg-spin" style="font-size:24px;color:var(--accent)">sync</span>' +
+                    '<div style="font-size:13.5px;font-weight:500;color:var(--text-primary)">正在从服务端按需加载完整技能文件…</div>' +
+                    '<div class="wb-mono" style="font-size:11.5px;color:var(--text-muted)">' + esc(sk.slug) + ' · ' + getSkillFileCount(sk) + ' 个文件</div>' +
+                  '</div>';
+                return;
+              }
+              if (loadError) {
+                bodyEl.innerHTML =
+                  '<div style="padding:36px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center">' +
+                    '<span class="material-symbols-outlined" style="font-size:24px;color:var(--rose)">warning</span>' +
+                    '<div style="font-size:13.5px;font-weight:500;color:var(--text-primary)">加载技能文件失败</div>' +
+                    '<div style="font-size:12px;color:var(--text-secondary)">' + esc(loadError) + '</div>' +
+                    '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-dact="retry-hydrate">重试加载</button>' +
+                  '</div>';
+                var retryBtn = bodyEl.querySelector('[data-dact="retry-hydrate"]');
+                if (retryBtn) {
+                  retryBtn.addEventListener('click', function () {
+                    runHydration();
+                  });
+                }
+                return;
+              }
+
               var curState = getState();
               var readyServers = (curState.servers || []).filter(function (s) { return s.agentState === 'ready'; });
               var dirs = getTargetDirs(curState);
@@ -2030,15 +2261,25 @@
                   (activeFile
                     ? '<textarea class="wb-textarea wb-mono" id="sk-d-editor" rows="16" style="width:100%;font-size:12px;line-height:1.6" spellcheck="false">' + esc(activeFile.content || '') + '</textarea>'
                     : '') +
-                  '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:16px">' +
-                    (activeFile && activeFile.path.toLowerCase() !== 'skill.md'
-                      ? '<button type="button" class="wb-btn wb-btn-danger wb-btn-sm" data-dact="del-file">删除当前文件</button>'
-                      : '<span style="font-size:11.5px;color:var(--text-muted)">保存后自动重新计算 SHA-256 并触发云同步</span>') +
+                  '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:16px;flex-wrap:wrap">' +
+                    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                      '<button type="button" class="wb-btn wb-btn-sm" data-dact="export-json"><span class="material-symbols-outlined" style="font-size:14px">download</span><span>导出 JSON</span></button>' +
+                      (activeFile && activeFile.path.toLowerCase() !== 'skill.md'
+                        ? '<button type="button" class="wb-btn wb-btn-danger wb-btn-sm" data-dact="del-file">删除当前文件</button>'
+                        : '<span style="font-size:11.5px;color:var(--text-muted)">保存后自动更新 SHA-256 并同步服务端</span>') +
+                    '</div>' +
                     '<button type="button" class="wb-btn wb-btn-primary" data-dact="save-files">保存修改</button>' +
                   '</div>';
               } else if (drawerTab === 'distribute') {
                 contentHtml =
                   '<div style="display:flex;flex-direction:column;gap:16px">' +
+                    '<div>' +
+                      '<div style="font-size:12.5px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">一键直写 Windows 本机 + WSL 客户端</div>' +
+                      '<button type="button" class="wb-btn wb-btn-primary" data-dact="sync-local-wsl" style="width:100%;justify-content:center">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px">devices</span>' +
+                        '<span>下发至本机 + WSL</span>' +
+                      '</button>' +
+                    '</div>' +
                     '<div>' +
                       '<div style="font-size:12.5px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">目标同步目录</div>' +
                       '<div style="display:flex;flex-wrap:wrap;gap:6px">' +
@@ -2046,7 +2287,7 @@
                       '</div>' +
                     '</div>' +
                     '<div>' +
-                      '<div style="font-size:12.5px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">推送到本机目录</div>' +
+                      '<div style="font-size:12.5px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">推送到本机绑定目录</div>' +
                       '<button type="button" class="wb-btn" data-dact="push-local-now" style="width:100%;justify-content:center">' +
                         '<span class="material-symbols-outlined" style="font-size:16px">laptop_mac</span>' +
                         '<span>' + (localDirHandle ? ('立即写入本机目录：' + esc(localDirName)) : '选择本机 Skills 目录并写入') + '</span>' +
@@ -2055,7 +2296,7 @@
                     '<div>' +
                       '<div style="font-size:12.5px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">推送到远端服务器节点</div>' +
                       (readyServers.length === 0
-                        ? '<div style="font-size:12.5px;color:var(--text-muted);padding:14px;border-radius:8px;background:var(--bg-inset)">暂无 Agent Ready 远端节点，请先前往「服务器配置」初始化节点或使用右侧「终端安装脚本」。</div>'
+                        ? '<div style="font-size:12.5px;color:var(--text-muted);padding:14px;border-radius:8px;background:var(--bg-inset)">暂无已就绪远端节点，请先前往「服务器配置」初始化节点或使用上方「下发至本机 + WSL」。</div>'
                         : '<div style="display:flex;flex-direction:column;gap:8px">' +
                             readyServers.map(function (srv) {
                               var rec = sk.syncMap && sk.syncMap[srv.id];
@@ -2075,7 +2316,7 @@
                   '</div>';
               } else {
                 var singleBytes = computeSkillsPayloadBytes([sk]);
-                var oneScript = singleBytes > LAZY_SCRIPT_PREVIEW_BYTES
+                var oneScript = (singleBytes > LAZY_SCRIPT_PREVIEW_BYTES || hasOffloadedSkillFiles(sk))
                   ? generateSyncScriptSummaryPreview([sk], dirs, drawerShell, singleBytes)
                   : generateSyncScript([sk], dirs, drawerShell);
                 contentHtml =
@@ -2147,6 +2388,15 @@
                       renderAll();
                       draw();
                     }
+                  } else if (a === 'export-json') {
+                    exportSingleSkillJson(Object.assign({}, sk, {
+                      description: draftDesc,
+                      version: draftVer,
+                      files: draftFiles
+                    }));
+                  } else if (a === 'sync-local-wsl') {
+                    close();
+                    openLocalClientSkillSyncModal(ctx, [sk.id]);
                   } else if (a === 'push-local-now') {
                     pushSkillsToLocalDir([sk]).then(function () { renderAll(); draw(); });
                   } else if (a === 'push-srv') {
@@ -2154,7 +2404,9 @@
                     var srv = getState().servers.find(function (s) { return s.id === sid; });
                     if (srv) {
                       b.disabled = true;
-                      ctx.adapter.pushSkillsToServer(srv, [sk], getTargetDirs(getState())).then(function () {
+                      ensureOneSkillHydrated(sk).then(function (hydratedSk) {
+                        return ctx.adapter.pushSkillsToServer(srv, [hydratedSk || sk], getTargetDirs(getState()));
+                      }).then(function () {
                         sk = getState().skills.find(function (s) { return s.id === sk.id; }) || sk;
                         ctx.ui.toast('已推送「' + sk.slug + '」至 ' + srv.name, 'success');
                         renderAll();
@@ -2165,8 +2417,10 @@
                       });
                     }
                   } else if (a === 'copy-one-script') {
-                    var txt = generateSyncScript([sk], getTargetDirs(getState()), drawerShell);
-                    ctx.ui.copyText(txt, '单 Skill 终端同步脚本已复制');
+                    ensureOneSkillHydrated(sk).then(function (hydratedSk) {
+                      var txt = generateSyncScript([hydratedSk || sk], getTargetDirs(getState()), drawerShell);
+                      ctx.ui.copyText(txt, '单 Skill 终端同步脚本已复制');
+                    });
                   }
                 });
               });
@@ -2184,10 +2438,46 @@
               if (vInp) draftVer = vInp.value.trim() || '1.0.0';
             }
 
-            draw();
+            function runHydration() {
+              loadingFiles = true;
+              loadError = '';
+              draw();
+              ensureOneSkillHydrated(sk).then(function (loaded) {
+                if (drawerClosed) return;
+                loadingFiles = false;
+                syncHydratedDraft(loaded || sk);
+                draw();
+              }).catch(function (err) {
+                if (drawerClosed) return;
+                loadingFiles = false;
+                loadError = (err && err.message) || '无法加载完整技能文件内容';
+                draw();
+              });
+            }
+
+            if (loadingFiles) {
+              runHydration();
+            } else {
+              syncHydratedDraft(sk);
+              draw();
+              // Still ensure store hydration runs cleanly in case any stub exists
+              ensureOneSkillHydrated(sk).then(function (loaded) {
+                if (drawerClosed || !loaded) return;
+                if (loaded !== sk && Array.isArray(loaded.files) && loaded.files.length !== draftFiles.length) {
+                  syncHydratedDraft(loaded);
+                  draw();
+                }
+              }).catch(function () {});
+            }
+
+            return function onDrawerCleanup() {
+              drawerClosed = true;
+            };
           }
         });
       }
+
+      var openSkillDrawer = openSkillDetailDrawer;
 
       /* ---------------- Sync Operations ---------------- */
 
@@ -2224,7 +2514,7 @@
       async function pushSkillsToLocalDir(skillList) {
         if (!localDirHandle) {
           if (!supportsFsAccess()) {
-            ctx.ui.toast('请使用下方 PowerShell / Bash 脚本同步到本机', 'info');
+            ctx.ui.toast('请使用「下发至本机 + WSL」或下方终端脚本同步到本机', 'info');
             return;
           }
           try {
@@ -2237,15 +2527,16 @@
           }
         }
         try {
-          for (var i = 0; i < skillList.length; i++) {
-            await writeSkillToLocalHandle(localDirHandle, skillList[i]);
-            localScannedSkills[skillList[i].slug] = {
-              slug: skillList[i].slug,
-              hash: skillList[i].hash,
-              files: skillList[i].files
+          var hydratedList = await ensureSkillsBatchHydrated(skillList);
+          for (var i = 0; i < hydratedList.length; i++) {
+            await writeSkillToLocalHandle(localDirHandle, hydratedList[i]);
+            localScannedSkills[hydratedList[i].slug] = {
+              slug: hydratedList[i].slug,
+              hash: hydratedList[i].hash,
+              files: hydratedList[i].files
             };
           }
-          ctx.ui.toast('已将 ' + skillList.length + ' 个 Skill 写入本机目录「' + localDirName + '」', 'success');
+          ctx.ui.toast('已将 ' + hydratedList.length + ' 个 Skill 写入本机目录「' + localDirName + '」', 'success');
           renderAll();
         } catch (err) {
           ctx.ui.toast('写入本机目录失败：' + (err && err.message ? err.message : ''), 'error');
@@ -2301,20 +2592,21 @@
         renderAll();
         var okNodes = 0;
         try {
+          var hydratedList = await ensureSkillsBatchHydrated(list);
           if (localDirHandle) {
-            await pushSkillsToLocalDir(list);
+            await pushSkillsToLocalDir(hydratedList);
             okNodes++;
           }
           for (var i = 0; i < readyServers.length; i++) {
             try {
-              await ctx.adapter.pushSkillsToServer(readyServers[i], list, dirs);
+              await ctx.adapter.pushSkillsToServer(readyServers[i], hydratedList, dirs);
               okNodes++;
             } catch (err) {
               ctx.ui.toast('推送至 ' + readyServers[i].name + ' 失败：' + (err && err.message ? err.message : ''), 'error');
             }
           }
           if (okNodes > 0) {
-            ctx.ui.toast('同步完成：已推送 ' + list.length + ' 个 Skill 至 ' + okNodes + ' 台机器', 'success');
+            ctx.ui.toast('同步完成：已推送 ' + hydratedList.length + ' 个 Skill 至 ' + okNodes + ' 台机器', 'success');
           }
         } finally {
           uiState.syncingAll = false;
@@ -2488,7 +2780,7 @@
 
             if (existing) {
               existingHash = existing.hash || '';
-              var existingCount = Array.isArray(existing.files) ? existing.files.length : 0;
+              var existingCount = getSkillFileCount(existing);
               if (existingHash && dsk.hash && existingHash === dsk.hash && existingCount === dsk.fileCount) {
                 diffStatus = 'synced';
               } else {
@@ -3184,6 +3476,661 @@
         });
       }
 
+      /* ---------------- 1-Click Windows + WSL Local Multi-Client Sync Modal ---------------- */
+
+      function callDiscoverLocalClients(deployerUrl) {
+        var base = saveMagpieDeployerUrl(deployerUrl);
+        if (ctx.adapter && typeof ctx.adapter.discoverLocalClients === 'function') {
+          return ctx.adapter.discoverLocalClients(base);
+        }
+        return window.fetch(base + '/api/local-clients/discover', {
+          method: 'GET',
+          headers: { Accept: 'application/json' }
+        }).then(
+          function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok || (data && data.ok === false)) {
+                throw new Error((data && (data.error || data.message)) || ('探测本地客户端失败 (HTTP ' + res.status + ')'));
+              }
+              return Object.assign({ ok: true, deployerUrl: base }, data || {});
+            });
+          },
+          function () {
+            var st = getState();
+            var isLive = Boolean(st && st.settings && st.settings.connectionMode === 'live');
+            if (!isLive) {
+              return {
+                ok: true,
+                hostName: 'Desktop-Win11',
+                platform: 'win32',
+                wslDistros: ['Rocky-EDA'],
+                targets: [
+                  { id: 'win:claude', env: 'windows', distro: null, client: 'claude', clientName: 'Claude Code', skillsDir: 'C:\\Users\\dev\\.claude\\skills', detected: true, existingSkillsCount: 4 },
+                  { id: 'win:codex', env: 'windows', distro: null, client: 'codex', clientName: 'Codex', skillsDir: 'C:\\Users\\dev\\.codex\\skills', detected: true, existingSkillsCount: 3 },
+                  { id: 'win:antigravity', env: 'windows', distro: null, client: 'antigravity', clientName: 'Antigravity', skillsDir: 'C:\\Users\\dev\\.gemini\\config\\skills', detected: true, existingSkillsCount: 2 },
+                  { id: 'win:cursor', env: 'windows', distro: null, client: 'cursor', clientName: 'Cursor', skillsDir: 'C:\\Users\\dev\\.cursor\\skills', detected: false, existingSkillsCount: 0 },
+                  { id: 'win:agents', env: 'windows', distro: null, client: 'agents', clientName: '通用 .agents', skillsDir: 'C:\\Users\\dev\\.agents\\skills', detected: true, existingSkillsCount: 2 },
+                  { id: 'wsl:Rocky-EDA:eda:claude', env: 'wsl', distro: 'Rocky-EDA', user: 'eda', client: 'claude', clientName: 'Claude Code', skillsDir: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.claude\\skills', detected: true, existingSkillsCount: 3 },
+                  { id: 'wsl:Rocky-EDA:eda:codex', env: 'wsl', distro: 'Rocky-EDA', user: 'eda', client: 'codex', clientName: 'Codex', skillsDir: '\\\\wsl.localhost\\Rocky-EDA\\home\\eda\\.codex\\skills', detected: true, existingSkillsCount: 2 }
+                ]
+              };
+            }
+            throw new Error('请先在本机启动 agent-nexus-deployer.exe（默认监听 127.0.0.1:17880），即可免选目录一键直写 Windows 本机与全部 WSL 发行版客户端。');
+          }
+        );
+      }
+
+      function callSyncToLocalClients(deployerUrl, payload) {
+        var base = saveMagpieDeployerUrl(deployerUrl);
+        if (ctx.adapter && typeof ctx.adapter.syncToLocalClients === 'function') {
+          return ctx.adapter.syncToLocalClients(base, payload);
+        }
+        return window.fetch(base + '/api/local-clients/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: JSON.stringify(payload || {})
+        }).then(
+          function (res) {
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              if (!res.ok || (data && data.ok === false)) {
+                throw new Error((data && (data.error || data.message)) || ('写入本地客户端失败 (HTTP ' + res.status + ')'));
+              }
+              return Object.assign({ ok: true }, data || {});
+            });
+          },
+          function () {
+            var st = getState();
+            var isLive = Boolean(st && st.settings && st.settings.connectionMode === 'live');
+            if (!isLive) {
+              var tIds = Array.isArray(payload && payload.targetIds) ? payload.targetIds : [];
+              var skArr = Array.isArray(payload && payload.skills) ? payload.skills : [];
+              var fCnt = skArr.reduce(function (acc, s) { return acc + ((s && Array.isArray(s.files)) ? s.files.length : 0); }, 0);
+              return {
+                ok: true,
+                syncedAt: new Date().toISOString(),
+                results: tIds.map(function (tid) {
+                  var isWsl = tid.indexOf('wsl:') === 0;
+                  var parts = tid.split(':');
+                  return {
+                    targetId: tid,
+                    label: tid,
+                    env: isWsl ? 'wsl' : 'windows',
+                    distro: isWsl ? (parts[1] || 'WSL') : null,
+                    skillsWritten: skArr.length,
+                    filesWritten: fCnt,
+                    status: 'ok'
+                  };
+                })
+              };
+            }
+            throw new Error('无法连接本机 Deployer (' + base + ')，请确认 agent-nexus-deployer.exe 已在当前电脑启动');
+          }
+        );
+      }
+
+      function openLocalClientSkillSyncModal(modalCtx, preselectedSkillIds) {
+        var activeCtx = modalCtx || ctx;
+        if (!activeCtx || !activeCtx.ui || typeof activeCtx.ui.openModal !== 'function') return;
+
+        var allSkills = (getState().skills || []).slice();
+        var preSet = {};
+        var hasPreselected = false;
+        if (Array.isArray(preselectedSkillIds) && preselectedSkillIds.length > 0) {
+          preselectedSkillIds.forEach(function (idOrSlug) {
+            if (idOrSlug) {
+              preSet[String(idOrSlug)] = true;
+              hasPreselected = true;
+            }
+          });
+        }
+
+        var selectedSkillMap = {};
+        allSkills.forEach(function (sk) {
+          if (!sk) return;
+          if (hasPreselected) {
+            if (preSet[sk.id] || preSet[sk.slug]) {
+              selectedSkillMap[sk.slug] = true;
+            }
+          } else {
+            selectedSkillMap[sk.slug] = true;
+          }
+        });
+        if (hasPreselected && Object.keys(selectedSkillMap).length === 0) {
+          allSkills.forEach(function (sk) {
+            if (sk && sk.slug) selectedSkillMap[sk.slug] = true;
+          });
+        }
+
+        var lcState = {
+          deployerUrl: loadSavedMagpieDeployerUrl(),
+          discovering: false,
+          syncing: false,
+          errorMsg: '',
+          hostName: '',
+          targets: [],
+          selectedTargets: {},
+          skillSearch: '',
+          syncResult: null,
+          disposed: false,
+          probeSeq: 0
+        };
+
+        function getFilteredSkills() {
+          var q = lcState.skillSearch.trim().toLowerCase();
+          if (!q) return allSkills;
+          return allSkills.filter(function (sk) {
+            var hay = [sk.name, sk.slug, sk.description, (sk.tags || []).join(' ')].join(' ').toLowerCase();
+            return hay.indexOf(q) !== -1;
+          });
+        }
+
+        function groupTargets(targets) {
+          var groups = [];
+          var groupMap = {};
+          (Array.isArray(targets) ? targets : []).forEach(function (t) {
+            if (!t || !t.id) return;
+            var gTitle = formatLocalClientGroupTitle(t);
+            if (!groupMap[gTitle]) {
+              groupMap[gTitle] = { title: gTitle, env: t.env || 'windows', distro: t.distro || '', items: [] };
+              groups.push(groupMap[gTitle]);
+            }
+            groupMap[gTitle].items.push(t);
+          });
+          return groups;
+        }
+
+        activeCtx.ui.openModal({
+          title: '本机 + WSL 多客户端一键直写',
+          subtitle: '通过本机 Deployer 桥接器自动探测 Windows 宿主机与全部 WSL 发行版中的 AI 客户端目录，一键无损写入。',
+          width: 840,
+          render: function (bodyEl, closeModal) {
+            bodyEl.innerHTML =
+              '<div class="sk-lc-modal">' +
+                '<div class="sk-lc-bridge-bar">' +
+                  '<span class="material-symbols-outlined" style="font-size:17px;color:var(--accent)">devices</span>' +
+                  '<input type="text" class="wb-input wb-mono" data-lc-url value="' + esc(lcState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" />' +
+                  '<button type="button" class="wb-btn wb-btn-sm" data-lc-act="probe">' +
+                    '<span class="material-symbols-outlined" data-lc-probe-icon style="font-size:15px">refresh</span>' +
+                    '<span>重新探测</span>' +
+                  '</button>' +
+                  '<span data-lc-bridge-badge></span>' +
+                '</div>' +
+
+                '<div data-lc-banner-slot></div>' +
+
+                '<div class="sk-lc-split">' +
+                  '<div class="sk-lc-col">' +
+                    '<div class="sk-lc-col-head">' +
+                      '<span class="sk-lc-col-title">' +
+                        '<span class="material-symbols-outlined" style="font-size:15px;color:var(--accent)">laptop_mac</span>' +
+                        '<span>目标客户端环境</span>' +
+                      '</span>' +
+                      '<div style="display:inline-flex;gap:4px;flex-wrap:wrap">' +
+                        '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-lc-tsel="detected" style="height:24px;padding:0 7px;font-size:11px">全选已探测环境</button>' +
+                        '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-lc-tsel="all" style="height:24px;padding:0 7px;font-size:11px">全选</button>' +
+                        '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-lc-tsel="none" style="height:24px;padding:0 7px;font-size:11px">清空</button>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="sk-lc-scroll" data-lc-targets-slot></div>' +
+                  '</div>' +
+
+                  '<div class="sk-lc-col">' +
+                    '<div class="sk-lc-col-head">' +
+                      '<span class="sk-lc-col-title">' +
+                        '<span class="material-symbols-outlined" style="font-size:15px;color:var(--accent)">auto_awesome</span>' +
+                        '<span>选择要下发的技能</span>' +
+                      '</span>' +
+                      '<div style="display:inline-flex;gap:4px">' +
+                        '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-lc-ssel="all" style="height:24px;padding:0 7px;font-size:11px">全选</button>' +
+                        '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-lc-ssel="none" style="height:24px;padding:0 7px;font-size:11px">清空</button>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="sk-mg-search-wrap" style="min-width:0">' +
+                      '<span class="material-symbols-outlined">search</span>' +
+                      '<input type="text" class="wb-input" data-lc-skill-search placeholder="搜索技能名称、标识或标签..." autocomplete="off" />' +
+                    '</div>' +
+                    '<div class="sk-lc-scroll" style="max-height:262px" data-lc-skills-slot></div>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div class="sk-mg-footer" data-lc-footer-slot></div>' +
+              '</div>';
+
+            var urlInput = bodyEl.querySelector('[data-lc-url]');
+            var probeIcon = bodyEl.querySelector('[data-lc-probe-icon]');
+            var bridgeBadgeSlot = bodyEl.querySelector('[data-lc-bridge-badge]');
+            var bannerSlot = bodyEl.querySelector('[data-lc-banner-slot]');
+            var targetsSlot = bodyEl.querySelector('[data-lc-targets-slot]');
+            var skillsSlot = bodyEl.querySelector('[data-lc-skills-slot]');
+            var skillSearchInput = bodyEl.querySelector('[data-lc-skill-search]');
+            var footerSlot = bodyEl.querySelector('[data-lc-footer-slot]');
+
+            function getSelectedTargetIds() {
+              return lcState.targets
+                .filter(function (t) { return Boolean(t && lcState.selectedTargets[t.id]); })
+                .map(function (t) { return t.id; });
+            }
+
+            function getSelectedSkills() {
+              return allSkills.filter(function (sk) {
+                return Boolean(sk && selectedSkillMap[sk.slug]);
+              });
+            }
+
+            function renderBridgeHeader() {
+              if (probeIcon) {
+                probeIcon.classList.toggle('sk-mg-spin', lcState.discovering);
+              }
+              if (!bridgeBadgeSlot) return;
+              if (lcState.discovering) {
+                bridgeBadgeSlot.innerHTML = '<span class="wb-badge wb-badge-cyan">探测中…</span>';
+              } else if (lcState.errorMsg && lcState.targets.length === 0) {
+                bridgeBadgeSlot.innerHTML = '<span class="wb-badge wb-badge-amber">未检测到本机桥接器</span>';
+              } else if (lcState.targets.length > 0) {
+                bridgeBadgeSlot.innerHTML = '<span class="wb-badge wb-badge-emerald">本机桥接器已连接' + (lcState.hostName ? (' · ' + esc(lcState.hostName)) : '') + '</span>';
+              } else {
+                bridgeBadgeSlot.innerHTML = '';
+              }
+            }
+
+            function renderBanner() {
+              if (!bannerSlot) return;
+              if (lcState.errorMsg) {
+                bannerSlot.innerHTML =
+                  '<div class="sk-mg-banner is-warn">' +
+                    '<div style="display:flex;align-items:center;gap:8px;flex:1">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px">warning</span>' +
+                      '<span>' + esc(lcState.errorMsg) + '</span>' +
+                    '</div>' +
+                  '</div>';
+                return;
+              }
+              if (lcState.syncResult && Array.isArray(lcState.syncResult.results)) {
+                var resList = lcState.syncResult.results;
+                var errCount = resList.filter(function (r) { return r && r.status === 'error'; }).length;
+                var targetLookup = {};
+                lcState.targets.forEach(function (t) { if (t && t.id) targetLookup[t.id] = t; });
+
+                bannerSlot.innerHTML =
+                  '<div class="sk-lc-res-box' + (errCount > 0 ? ' is-warn' : '') + '">' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                      '<div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--text-primary)">' +
+                        '<span class="material-symbols-outlined" style="font-size:16px;color:' + (errCount > 0 ? 'var(--amber)' : 'var(--emerald)') + '">' + (errCount > 0 ? 'warning' : 'check_circle') + '</span>' +
+                        '<span>Windows + WSL 原子直写完成，WSL 已自动标准化为 LF 换行</span>' +
+                      '</div>' +
+                      '<span class="wb-badge wb-badge-' + (errCount > 0 ? 'amber' : 'emerald') + '">成功 ' + (resList.length - errCount) + ' / ' + resList.length + '</span>' +
+                    '</div>' +
+                    '<div class="sk-lc-res-list">' +
+                      resList.map(function (r) {
+                        var tMeta = targetLookup[r.targetId] || r;
+                        var gName = formatLocalClientGroupTitle(tMeta);
+                        var cName = formatLocalClientName(tMeta);
+                        var ok = r.status !== 'error';
+                        return (
+                          '<div class="sk-lc-res-row">' +
+                            '<span style="font-weight:500;color:var(--text-primary)">' + esc(gName + ' · ' + cName) + '</span>' +
+                            (ok
+                              ? '<span class="wb-mono" style="font-size:11px;color:var(--emerald)">已写入 ' + Number(r.skillsWritten || 0) + ' 个技能 · ' + Number(r.filesWritten || 0) + ' 个文件</span>'
+                              : '<span class="wb-mono" style="font-size:11px;color:var(--rose)">' + esc(r.error || '写入失败') + '</span>') +
+                          '</div>'
+                        );
+                      }).join('') +
+                    '</div>' +
+                  '</div>';
+                return;
+              }
+              bannerSlot.innerHTML = '';
+            }
+
+            function renderTargets() {
+              if (!targetsSlot) return;
+              if (lcState.discovering && lcState.targets.length === 0) {
+                targetsSlot.innerHTML =
+                  '<div class="sk-mg-empty" style="padding:26px 14px">' +
+                    '<span class="material-symbols-outlined sk-mg-spin" style="font-size:20px;color:var(--accent)">sync</span>' +
+                    '<div>正在探测本机与 WSL 客户端环境…</div>' +
+                  '</div>';
+                return;
+              }
+              if (lcState.targets.length === 0) {
+                targetsSlot.innerHTML =
+                  '<div class="sk-mg-empty" style="padding:24px 14px">' +
+                    '<span class="material-symbols-outlined" style="font-size:22px;color:var(--text-muted)">devices</span>' +
+                    '<div>暂未发现可用客户端目录，请确认本机已运行 agent-nexus-deployer.exe 后点击「重新探测」。</div>' +
+                  '</div>';
+                return;
+              }
+
+              var groups = groupTargets(lcState.targets);
+              targetsSlot.innerHTML = groups.map(function (grp) {
+                var isWsl = grp.env === 'wsl';
+                return (
+                  '<div class="sk-lc-group">' +
+                    '<div class="sk-lc-group-label">' +
+                      '<span style="display:inline-flex;align-items:center;gap:6px">' +
+                        '<span class="wb-dot wb-dot-' + (isWsl ? 'cyan' : 'emerald') + '"></span>' +
+                        '<span>' + esc(grp.title) + '</span>' +
+                      '</span>' +
+                      '<span class="wb-mono" style="font-size:10.5px;color:var(--text-muted)">' + grp.items.length + ' 个客户端</span>' +
+                    '</div>' +
+                    grp.items.map(function (t) {
+                      var checked = Boolean(lcState.selectedTargets[t.id]);
+                      var cName = formatLocalClientName(t);
+                      var installedCount = Number(t.existingSkillsCount || t.installedSkillsCount || 0);
+                      var userSuffix = (t.env === 'wsl' && t.user) ? (' (' + t.user + ')') : '';
+                      return (
+                        '<label class="sk-lc-item' + (checked ? ' is-checked' : '') + '">' +
+                          '<input type="checkbox" data-lc-target-cb="' + esc(t.id) + '"' + (checked ? ' checked' : '') + ' />' +
+                          '<div class="sk-lc-item-body">' +
+                            '<div class="sk-lc-item-top">' +
+                              '<span class="sk-lc-item-name">' +
+                                '<span>' + esc(cName + userSuffix) + '</span>' +
+                                (t.detected
+                                  ? '<span class="wb-badge wb-badge-emerald" style="font-size:10px;padding:1px 6px">目录已存在</span>'
+                                  : '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">写入时自动创建</span>') +
+                              '</span>' +
+                              '<span class="wb-badge wb-badge-cyan" style="font-size:10.5px;padding:1px 7px">已装 ' + installedCount + ' 个技能</span>' +
+                            '</div>' +
+                            '<div class="sk-lc-item-path" title="' + esc(t.skillsDir || '') + '">' + esc(t.skillsDir || t.baseDir || '') + '</div>' +
+                          '</div>' +
+                        '</label>'
+                      );
+                    }).join('') +
+                  '</div>'
+                );
+              }).join('');
+            }
+
+            function renderSkillsList() {
+              if (!skillsSlot) return;
+              if (allSkills.length === 0) {
+                skillsSlot.innerHTML =
+                  '<div class="sk-mg-empty" style="padding:24px 14px">' +
+                    '<span class="material-symbols-outlined" style="font-size:22px;color:var(--text-muted)">auto_awesome</span>' +
+                    '<div>当前技能库为空，请先新建或导入技能包。</div>' +
+                  '</div>';
+                return;
+              }
+              var visible = getFilteredSkills();
+              if (visible.length === 0) {
+                skillsSlot.innerHTML =
+                  '<div class="sk-mg-empty" style="padding:20px 14px">' +
+                    '<div>没有匹配「' + esc(lcState.skillSearch) + '」的技能</div>' +
+                  '</div>';
+                return;
+              }
+              skillsSlot.innerHTML = visible.map(function (sk) {
+                var checked = Boolean(selectedSkillMap[sk.slug]);
+                var fCount = getSkillFileCount(sk);
+                var byteSize = computeSkillsPayloadBytes([sk]);
+                return (
+                  '<label class="sk-lc-item' + (checked ? ' is-checked' : '') + '">' +
+                    '<input type="checkbox" data-lc-skill-cb="' + esc(sk.slug) + '"' + (checked ? ' checked' : '') + ' />' +
+                    '<div class="sk-lc-item-body">' +
+                      '<div class="sk-lc-item-top">' +
+                        '<span class="sk-lc-item-name">' +
+                          '<span class="wb-mono">' + esc(sk.slug) + '</span>' +
+                          '<span class="wb-badge wb-badge-neutral" style="font-size:10px;padding:1px 6px">v' + esc(sk.version || '1.0.0') + '</span>' +
+                        '</span>' +
+                        '<span class="wb-mono" style="font-size:10.5px;color:var(--text-muted)">' + fCount + ' 个文件 · ' + esc(formatSkillKB(byteSize)) + '</span>' +
+                      '</div>' +
+                      '<div class="sk-lc-item-path" style="font-family:var(--font-body)">' + esc(sk.description || sk.name || sk.slug) + '</div>' +
+                    '</div>' +
+                  '</label>'
+                );
+              }).join('');
+            }
+
+            function renderFooter() {
+              if (!footerSlot) return;
+              var selTargets = getSelectedTargetIds();
+              var selSkills = getSelectedSkills();
+              var disabled = lcState.discovering || lcState.syncing || selTargets.length === 0 || selSkills.length === 0;
+              footerSlot.innerHTML =
+                '<div style="font-size:12px;color:var(--text-secondary)">' +
+                  '已选 <strong style="color:var(--text-primary)">' + selTargets.length + '</strong> 个客户端 · ' +
+                  '<strong style="color:var(--text-primary)">' + selSkills.length + '</strong> / ' + allSkills.length + ' 个技能' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<button type="button" class="wb-btn wb-btn-ghost" data-lc-act="close">' + (lcState.syncResult ? '完成' : '取消') + '</button>' +
+                  '<button type="button" class="wb-btn wb-btn-primary" data-lc-act="sync"' + (disabled ? ' disabled' : '') + '>' +
+                    '<span class="material-symbols-outlined' + (lcState.syncing ? ' sk-mg-spin' : '') + '" style="font-size:15px">' + (lcState.syncing ? 'sync' : 'rocket_launch') + '</span>' +
+                    '<span>' + (lcState.syncing ? '正在下发至本机与 WSL 客户端…' : '一键直写至所选客户端') + '</span>' +
+                  '</button>' +
+                '</div>';
+            }
+
+            function refreshModal() {
+              if (lcState.disposed) return;
+              renderBridgeHeader();
+              renderBanner();
+              renderTargets();
+              renderSkillsList();
+              renderFooter();
+            }
+
+            function runProbe(preserveSelection) {
+              var seq = ++lcState.probeSeq;
+              lcState.deployerUrl = saveMagpieDeployerUrl(urlInput ? urlInput.value : lcState.deployerUrl);
+              if (urlInput) urlInput.value = lcState.deployerUrl;
+              lcState.discovering = true;
+              lcState.errorMsg = '';
+              refreshModal();
+
+              callDiscoverLocalClients(lcState.deployerUrl).then(function (res) {
+                if (lcState.disposed || seq !== lcState.probeSeq) return;
+                lcState.discovering = false;
+                lcState.hostName = (res && res.hostName) || '';
+                var targets = (res && Array.isArray(res.targets)) ? res.targets : [];
+                lcState.targets = targets;
+                if (!preserveSelection) {
+                  var nextSel = {};
+                  targets.forEach(function (t) {
+                    if (t && t.id && t.detected) nextSel[t.id] = true;
+                  });
+                  lcState.selectedTargets = nextSel;
+                }
+                refreshModal();
+              }).catch(function (err) {
+                if (lcState.disposed || seq !== lcState.probeSeq) return;
+                lcState.discovering = false;
+                lcState.targets = [];
+                lcState.selectedTargets = {};
+                lcState.errorMsg = (err && err.message) || '未检测到本机 Deployer 桥接器';
+                refreshModal();
+              });
+            }
+
+            function executeDirectSync() {
+              if (lcState.syncing || lcState.discovering) return;
+              var targetIds = getSelectedTargetIds();
+              var pickedSkills = getSelectedSkills();
+              if (targetIds.length === 0) {
+                activeCtx.ui.toast('请至少勾选 1 个目标客户端环境', 'warning');
+                return;
+              }
+              if (pickedSkills.length === 0) {
+                activeCtx.ui.toast('请至少勾选 1 个要下发的技能', 'warning');
+                return;
+              }
+
+              lcState.syncing = true;
+              lcState.errorMsg = '';
+              lcState.syncResult = null;
+              refreshModal();
+
+              var selectedSlugs = pickedSkills.map(function (s) { return s.slug || s.id; }).filter(Boolean);
+              var hydratePromise = (activeCtx.store && typeof activeCtx.store.ensureSkillsBatchLoaded === 'function')
+                ? Promise.resolve(activeCtx.store.ensureSkillsBatchLoaded(selectedSlugs)).then(function () {
+                    return ensureSkillsBatchHydrated(pickedSkills);
+                  })
+                : ensureSkillsBatchHydrated(pickedSkills);
+
+              hydratePromise.then(function (hydratedSkills) {
+                var skillsPayload = (hydratedSkills || []).map(function (sk) {
+                  var cleanFiles = (sk.files || []).filter(function (f) {
+                    return f && isSafeRelativeSkillPath(f.path) && !f.offloaded;
+                  }).map(function (f) {
+                    return {
+                      path: String(f.path).trim().replace(/\\/g, '/').replace(/^\/+/, ''),
+                      content: String(f.content == null ? '' : f.content),
+                      encoding: f.encoding === 'base64' ? 'base64' : 'utf8'
+                    };
+                  });
+                  return {
+                    slug: sanitizeSlug(sk.slug),
+                    name: sk.name || sk.slug,
+                    version: sk.version || '1.0.0',
+                    files: cleanFiles
+                  };
+                }).filter(function (item) {
+                  return item.files.length > 0;
+                });
+
+                if (skillsPayload.length === 0) {
+                  throw new Error('所选技能文件内容为空或加载失败，请重试');
+                }
+
+                return callSyncToLocalClients(lcState.deployerUrl, {
+                  targetIds: targetIds,
+                  skills: skillsPayload
+                });
+              }).then(function (res) {
+                if (lcState.disposed) return;
+                lcState.syncing = false;
+                lcState.syncResult = res || { ok: true, results: [] };
+                var results = Array.isArray(res && res.results) ? res.results : [];
+                var failCount = results.filter(function (r) { return r && r.status === 'error'; }).length;
+                if (failCount === 0) {
+                  activeCtx.ui.toast('Windows + WSL 原子直写完成，WSL 已自动标准化为 LF 换行', 'success', 4200);
+                } else {
+                  activeCtx.ui.toast('部分客户端写入完成（失败 ' + failCount + ' 项）', 'warning', 4200);
+                }
+                refreshModal();
+                // Refresh installed skill counts quietly in background
+                callDiscoverLocalClients(lcState.deployerUrl).then(function (fresh) {
+                  if (lcState.disposed || !fresh || !Array.isArray(fresh.targets)) return;
+                  lcState.targets = fresh.targets;
+                  renderTargets();
+                }).catch(function () {});
+              }).catch(function (err) {
+                if (lcState.disposed) return;
+                lcState.syncing = false;
+                lcState.errorMsg = (err && err.message) || '写入客户端失败';
+                activeCtx.ui.toast(lcState.errorMsg, 'error', 4200);
+                refreshModal();
+              });
+            }
+
+            if (urlInput) {
+              urlInput.addEventListener('input', function () {
+                lcState.deployerUrl = urlInput.value;
+              });
+              urlInput.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runProbe(false);
+                }
+              });
+            }
+
+            if (skillSearchInput) {
+              var flushSkillSearch = function () {
+                lcState.skillSearch = skillSearchInput.value || '';
+                renderSkillsList();
+              };
+              skillSearchInput.addEventListener('input', function (e) {
+                lcState.skillSearch = skillSearchInput.value || '';
+                if (e && e.isComposing) return;
+                flushSkillSearch();
+              });
+              skillSearchInput.addEventListener('compositionend', flushSkillSearch);
+            }
+
+            bodyEl.addEventListener('change', function (ev) {
+              var el = ev.target;
+              if (!el) return;
+              if (el.matches('[data-lc-target-cb]')) {
+                var tid = el.getAttribute('data-lc-target-cb');
+                lcState.selectedTargets[tid] = Boolean(el.checked);
+                var tRow = el.closest('.sk-lc-item');
+                if (tRow) tRow.classList.toggle('is-checked', el.checked);
+                renderFooter();
+              } else if (el.matches('[data-lc-skill-cb]')) {
+                var skSlug = el.getAttribute('data-lc-skill-cb');
+                selectedSkillMap[skSlug] = Boolean(el.checked);
+                var sRow = el.closest('.sk-lc-item');
+                if (sRow) sRow.classList.toggle('is-checked', el.checked);
+                renderFooter();
+              }
+            });
+
+            bodyEl.addEventListener('click', function (ev) {
+              var t = ev.target;
+              if (!t) return;
+
+              var tSelBtn = t.closest('[data-lc-tsel]');
+              if (tSelBtn) {
+                var tMode = tSelBtn.getAttribute('data-lc-tsel');
+                var nextT = {};
+                if (tMode === 'detected') {
+                  lcState.targets.forEach(function (item) {
+                    if (item && item.detected) nextT[item.id] = true;
+                  });
+                } else if (tMode === 'all') {
+                  lcState.targets.forEach(function (item) {
+                    if (item && item.id) nextT[item.id] = true;
+                  });
+                }
+                lcState.selectedTargets = nextT;
+                renderTargets();
+                renderFooter();
+                return;
+              }
+
+              var sSelBtn = t.closest('[data-lc-ssel]');
+              if (sSelBtn) {
+                var sMode = sSelBtn.getAttribute('data-lc-ssel');
+                if (sMode === 'all') {
+                  var listToSel = lcState.skillSearch.trim() ? getFilteredSkills() : allSkills;
+                  listToSel.forEach(function (sk) {
+                    if (sk && sk.slug) selectedSkillMap[sk.slug] = true;
+                  });
+                } else {
+                  selectedSkillMap = {};
+                }
+                renderSkillsList();
+                renderFooter();
+                return;
+              }
+
+              var actBtn = t.closest('[data-lc-act]');
+              if (actBtn) {
+                var act = actBtn.getAttribute('data-lc-act');
+                if (act === 'probe') {
+                  runProbe(false);
+                } else if (act === 'sync') {
+                  executeDirectSync();
+                } else if (act === 'close') {
+                  closeModal();
+                }
+              }
+            });
+
+            refreshModal();
+            runProbe(false);
+
+            return function onCleanup() {
+              lcState.disposed = true;
+              lcState.probeSeq++;
+            };
+          }
+        });
+      }
+
       function bindDynamicControls() {
         var searchInp = container.querySelector('[data-sk-search]');
         if (searchInp) {
@@ -3302,6 +4249,13 @@
             openMagpieSkillImportModal();
             return;
           }
+          if (skAction === 'open-local-client-sync') {
+            var preSlugs = Object.keys(uiState.selectedSlugs).filter(function (k) {
+              return Boolean(uiState.selectedSlugs[k]);
+            });
+            openLocalClientSkillSyncModal(ctx, preSlugs.length > 0 ? preSlugs : null);
+            return;
+          }
         }
 
         var tabBtn = target.closest('[data-sk-tab]');
@@ -3339,9 +4293,11 @@
           ev.stopPropagation();
           var act = cardActBtn.getAttribute('data-card-act');
           var skId = cardActBtn.getAttribute('data-skill-id');
-          if (act === 'edit') openSkillDrawer(skId, 'files');
-          else if (act === 'distribute') openSkillDrawer(skId, 'distribute');
-          else if (act === 'script') openSkillDrawer(skId, 'script');
+          if (act === 'local-wsl') openLocalClientSkillSyncModal(ctx, [skId]);
+          else if (act === 'edit' || act === 'inspect') openSkillDetailDrawer(skId, 'files');
+          else if (act === 'distribute') openSkillDetailDrawer(skId, 'distribute');
+          else if (act === 'export-json') exportSingleSkillJson(skId);
+          else if (act === 'script') openSkillDetailDrawer(skId, 'script');
           else if (act === 'delete') {
             var sk = (getState().skills || []).find(function (s) { return s.id === skId; });
             ctx.ui.confirm({
@@ -3361,7 +4317,7 @@
 
         var openCard = target.closest('[data-open-skill]');
         if (openCard) {
-          openSkillDrawer(openCard.getAttribute('data-open-skill'), 'files');
+          openSkillDetailDrawer(openCard.getAttribute('data-open-skill'), 'files');
           return;
         }
 
@@ -3378,7 +4334,9 @@
           var pSrv = (getState().servers || []).find(function (s) { return s.id === pushCellBtn.getAttribute('data-srv-id'); });
           if (pSk && pSrv) {
             pushCellBtn.disabled = true;
-            ctx.adapter.pushSkillsToServer(pSrv, [pSk], getTargetDirs(getState())).then(function () {
+            ensureOneSkillHydrated(pSk).then(function (hydratedSk) {
+              return ctx.adapter.pushSkillsToServer(pSrv, [hydratedSk || pSk], getTargetDirs(getState()));
+            }).then(function () {
               ctx.ui.toast('已推送「' + pSk.slug + '」至 ' + pSrv.name, 'success');
               renderAll();
             }).catch(function (err) {
@@ -3463,8 +4421,16 @@
           } else if (action === 'copy-sync-script') {
             var curSt = getState();
             var selSk = (curSt.skills || []).filter(function (s) { return uiState.selectedSlugs[s.slug]; });
-            var txt = generateSyncScript(selSk.length > 0 ? selSk : (curSt.skills || []), getTargetDirs(curSt), uiState.scriptShell);
-            ctx.ui.copyText(txt, '跨平台 Skill 同步脚本已复制');
+            var targetList = selSk.length > 0 ? selSk : (curSt.skills || []);
+            actBtn.disabled = true;
+            ensureSkillsBatchHydrated(targetList).then(function (hydratedList) {
+              actBtn.disabled = false;
+              var txt = generateSyncScript(hydratedList, getTargetDirs(getState()), uiState.scriptShell);
+              ctx.ui.copyText(txt, '跨平台 Skill 同步脚本已复制');
+            }).catch(function (err) {
+              actBtn.disabled = false;
+              ctx.ui.toast('生成同步脚本失败：' + ((err && err.message) || String(err)), 'error');
+            });
           }
         }
       }
@@ -3488,7 +4454,11 @@
           renderAll();
         },
         triggerLocalScan: triggerLocalScan,
-        openMagpieSkillImportModal: openMagpieSkillImportModal
+        openSkillDetailDrawer: openSkillDetailDrawer,
+        openMagpieSkillImportModal: openMagpieSkillImportModal,
+        openLocalClientSkillSyncModal: function (preIds) {
+          openLocalClientSkillSyncModal(ctx, preIds);
+        }
       };
 
       renderAll();
@@ -3498,6 +4468,8 @@
           ? ctx.routeParams.magpieSource
           : '';
         openMagpieSkillImportModal(initialMagpieSrc);
+      } else if (ctx.routeParams && ctx.routeParams.openLocalClientSync) {
+        openLocalClientSkillSyncModal(ctx, ctx.routeParams.preselectedSkillIds || null);
       }
 
       return function cleanup() {

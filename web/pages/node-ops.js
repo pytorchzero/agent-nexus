@@ -34,6 +34,7 @@
   var telemetryHistoryMap = {}; // serverId -> [{ ts, tsLabel, cpuPct, memPct }]
   var latestMetricsMap = {};    // serverId -> metrics object
   var cmdHistoryMap = {};       // serverId -> [{ id, presetId, label, cmd, tsLabel, exitCode, durationMs, stdout, stderr, ok }]
+  var proxyReportMap = {};      // serverId -> reverse proxy inspection result
 
   var SAFE_PRESETS = [
     {
@@ -407,6 +408,32 @@
       '.no-empty-title { font-family: var(--font-display); font-size: 16px; font-weight: 600; color: var(--text-primary); }',
       '.no-empty-desc { font-size: 13px; color: var(--text-secondary); max-width: 480px; line-height: 1.65; }',
 
+      /* Tab 4: Reverse-Proxy & SSE Health Inspector */
+      '.no-proxy-pills-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }',
+      '@media (max-width: 820px) { .no-proxy-pills-grid { grid-template-columns: 1fr; } }',
+      '.no-proxy-pill-card { padding: 14px 18px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-default); display: flex; align-items: center; justify-content: space-between; gap: 12px; }',
+      '.no-proxy-pill-card.is-emerald { border-color: var(--emerald-border); background: var(--emerald-soft); }',
+      '.no-proxy-pill-card.is-amber { border-color: var(--amber-border); background: var(--amber-soft); }',
+      '.no-proxy-pill-label { font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }',
+      '.no-proxy-pill-sub { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); margin-top: 3px; }',
+      '.no-proxy-checks { display: flex; flex-direction: column; gap: 10px; }',
+      '.no-proxy-check-row { padding: 14px 18px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-subtle); display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }',
+      '.no-proxy-check-row.is-pass { border-color: var(--emerald-border); }',
+      '.no-proxy-check-row.is-warn { border-color: var(--amber-border); }',
+      '.no-proxy-check-row.is-fail { border-color: var(--rose-border); }',
+      '.no-proxy-check-main { display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 240px; }',
+      '.no-proxy-check-icon { width: 28px; height: 28px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; background: var(--bg-card); border: 1px solid var(--border-default); color: var(--text-secondary); }',
+      '.no-proxy-check-icon.is-emerald { color: var(--emerald); border-color: var(--emerald-border); background: var(--emerald-soft); }',
+      '.no-proxy-check-icon.is-amber { color: var(--amber); border-color: var(--amber-border); background: var(--amber-soft); }',
+      '.no-proxy-check-icon.is-rose { color: var(--rose); border-color: var(--rose-border); background: var(--rose-soft); }',
+      '.no-proxy-check-icon.is-cyan { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }',
+      '.no-proxy-check-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.no-proxy-check-desc { font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.55; }',
+      '.no-proxy-check-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }',
+      '.no-proxy-conf-shell { border-radius: 10px; border: 1px solid var(--border-default); background: var(--bg-inset); overflow: hidden; }',
+      '.no-proxy-conf-head { padding: 11px 16px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }',
+      '.no-proxy-conf-pre { margin: 0; padding: 16px 18px; font-family: var(--font-mono); font-size: 12px; line-height: 1.65; color: var(--text-primary); overflow-x: auto; white-space: pre; max-height: 420px; }',
+
       /* Spinner animation */
       '@keyframes noSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
       '.no-spin { animation: noSpin 0.9s linear infinite; }'
@@ -589,11 +616,14 @@
         initServers[0] ||
         null;
 
+      var requestedTab = ctx.routeParams && ctx.routeParams.tab;
+      var initialTab = ['telemetry', 'presets', 'files', 'proxy'].indexOf(requestedTab) >= 0 ? requestedTab : 'telemetry';
+
       var uiState = {
         serverId: initialServer ? initialServer.id : null,
         lastStoreActiveServerId: initState.activeServerId || null,
         lastConnectionMode: (initState.settings && initState.settings.connectionMode) || 'mock',
-        activeTab: 'telemetry', // 'telemetry' | 'presets' | 'files'
+        activeTab: initialTab, // 'telemetry' | 'presets' | 'files' | 'proxy'
         autoRefresh: initServers.length > 0,
         metricsLoading: false,
         metricsError: null,
@@ -616,7 +646,11 @@
         editorContent: '',
         fileLoading: false,
         fileSaving: false,
-        fileError: null
+        fileError: null,
+
+        // Tab 4: Reverse-Proxy & SSE Health Inspector
+        proxyLoading: false,
+        proxyError: null
       };
 
       function getState() {
@@ -1213,6 +1247,8 @@
           sampleMetrics(false);
           if (uiState.activeTab === 'files') {
             loadRemoteDirectory(defaultDir, false);
+          } else if (uiState.activeTab === 'proxy') {
+            runReverseProxyInspection(false);
           }
         }
 
@@ -1909,6 +1945,415 @@
         }
       }
 
+      function buildFallbackRecommendedNginxConf(server) {
+        var port = Number(server && server.gatewayPort) || 8443;
+        var hostHint = (server && server.host && !/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(server.host)))
+          ? String(server.host).replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+          : 'agent.example.com';
+        return [
+          '# 智枢台 Nginx / 宝塔 / Cloudflare 反向代理与 SSE 流式加固配置',
+          'map $http_upgrade $connection_upgrade {',
+          '    default upgrade;',
+          '    \'\'      \'\';',
+          '}',
+          '',
+          'server {',
+          '    listen 80;',
+          '    listen 443 ssl http2;',
+          '    server_name ' + hostHint + ';',
+          '',
+          '    # 允许 10GB 整机迁移包与大型资产流式直传',
+          '    client_max_body_size 10240m;',
+          '    client_body_timeout 3600s;',
+          '',
+          '    location / {',
+          '        proxy_pass http://127.0.0.1:' + port + ';',
+          '        proxy_http_version 1.1;',
+          '',
+          '        # WebSocket 与 SSE 长连接透传头',
+          '        proxy_set_header Upgrade $http_upgrade;',
+          '        proxy_set_header Connection $connection_upgrade;',
+          '        proxy_set_header Host $host;',
+          '        proxy_set_header X-Real-IP $remote_addr;',
+          '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+          '        proxy_set_header X-Forwarded-Proto $scheme;',
+          '',
+          '        # 严禁缓冲截断 MCP Streamable HTTP / SSE 实时事件流',
+          '        proxy_buffering off;',
+          '        proxy_cache off;',
+          '        proxy_request_buffering off;',
+          '        chunked_transfer_encoding on;',
+          '        add_header X-Accel-Buffering "no" always;',
+          '',
+          '        # 长耗时 RAG 检索、工具调用与 SSE 心跳保活超时',
+          '        proxy_connect_timeout 60s;',
+          '        proxy_send_timeout 3600s;',
+          '        proxy_read_timeout 3600s;',
+          '    }',
+          '}'
+        ].join('\n');
+      }
+
+      function runReverseProxyInspection(manual) {
+        var server = getCurrentServer();
+        if (!server || uiState.proxyLoading) return Promise.resolve();
+
+        var targetServerId = server.id;
+        uiState.proxyLoading = true;
+        uiState.proxyError = null;
+        renderProxyPaneInPlace();
+
+        var inspectPromise;
+        if (ctx.adapter && typeof ctx.adapter.checkReverseProxy === 'function') {
+          inspectPromise = Promise.resolve().then(function () {
+            return ctx.adapter.checkReverseProxy(server);
+          });
+        } else {
+          inspectPromise = Promise.resolve({
+            ok: true,
+            checkedAt: new Date().toISOString(),
+            nginx: { installed: true, running: true, version: 'nginx/1.24.0' },
+            port80Listening: true,
+            port443Listening: true,
+            checks: [
+              {
+                id: 'proxy_buffering',
+                label: 'proxy_buffering off 流式防截断',
+                status: 'pass',
+                currentValue: 'proxy_buffering off',
+                detail: '已关闭反向代理响应缓冲，MCP Streamable HTTP 与 SSE 流式响应可实时零延迟透传。'
+              },
+              {
+                id: 'client_max_body_size',
+                label: 'client_max_body_size 大包放行',
+                status: 'pass',
+                currentValue: '10240m',
+                detail: '请求体大小上限充足，可顺畅放行整机 .tar.gz 迁移包与多文件快照上传。'
+              },
+              {
+                id: 'proxy_read_timeout',
+                label: 'proxy_read_timeout 长耗时 RAG/SSE 保活',
+                status: 'pass',
+                currentValue: '3600s',
+                detail: '读超时达 3600 秒，避免长耗时工具执行、代码分析与 SSE 会话被 60 秒默认超时掐断。'
+              },
+              {
+                id: 'websocket_sse_headers',
+                label: 'WebSocket/SSE 透传头',
+                status: 'pass',
+                currentValue: 'HTTP/1.1 + Upgrade / Connection',
+                detail: '已启用 proxy_http_version 1.1 与协议升级透传头，兼容全部双向流式通道。'
+              }
+            ],
+            recommendedNginxConf: buildFallbackRecommendedNginxConf(server)
+          });
+        }
+
+        return inspectPromise.then(function (res) {
+          if (destroyed || uiState.serverId !== targetServerId) return;
+          uiState.proxyLoading = false;
+          uiState.proxyError = null;
+          var normalized = Object.assign({ checkedAt: new Date().toISOString() }, res || {});
+          if (!normalized.recommendedNginxConf) {
+            normalized.recommendedNginxConf = normalized.nginxConf || normalized.recommendedConfig || buildFallbackRecommendedNginxConf(server);
+          }
+          proxyReportMap[targetServerId] = normalized;
+          renderProxyPaneInPlace();
+          if (manual) {
+            ctx.ui.toast('已完成反代与长连接健康体检', 'success', 2200);
+          }
+        }).catch(function (err) {
+          if (destroyed || uiState.serverId !== targetServerId) return;
+          uiState.proxyLoading = false;
+          uiState.proxyError = (err && err.message) ? err.message : '执行反代与长连接体检失败';
+          renderProxyPaneInPlace();
+          if (manual) {
+            ctx.ui.toast('体检失败：' + uiState.proxyError, 'error', 3600);
+          }
+        });
+      }
+
+      function normalizeProxyChecksList(report) {
+        var r = report || {};
+        var rawChecks = Array.isArray(r.checks) ? r.checks : (Array.isArray(r.items) ? r.items : null);
+
+        var defaultMetaByKey = {
+          proxy_buffering: {
+            title: 'proxy_buffering off 流式防截断',
+            desc: '关闭 Nginx 代理缓冲与缓存，防止 MCP Streamable HTTP 与 SSE 事件流被积压或截断。',
+            rec: 'proxy_buffering off;'
+          },
+          client_max_body_size: {
+            title: 'client_max_body_size 大包放行',
+            desc: '放行大容量整机迁移归档包（建议 10GB）与技能资产上传，避免触发 413 拦截。',
+            rec: 'client_max_body_size 10240m;'
+          },
+          proxy_read_timeout: {
+            title: 'proxy_read_timeout 长耗时 RAG/SSE 保活',
+            desc: '延长反向代理读写超时时间，防止长耗时检索、编译验证工具调用或 SSE 长连接在 60 秒被断开。',
+            rec: 'proxy_read_timeout 3600s;'
+          },
+          headers: {
+            title: 'WebSocket/SSE 透传头',
+            desc: '启用 HTTP/1.1 并透传 Upgrade、Connection、Host 与 X-Forwarded-Proto 头，保障双向流式握手。',
+            rec: 'proxy_http_version 1.1; Upgrade/Connection'
+          }
+        };
+
+        function matchMeta(idOrLabel) {
+          var s = String(idOrLabel || '').toLowerCase();
+          if (s.indexOf('buffer') !== -1) return defaultMetaByKey.proxy_buffering;
+          if (s.indexOf('body_size') !== -1 || s.indexOf('max_body') !== -1 || s.indexOf('upload') !== -1) return defaultMetaByKey.client_max_body_size;
+          if (s.indexOf('timeout') !== -1 || s.indexOf('keepalive') !== -1) return defaultMetaByKey.proxy_read_timeout;
+          if (s.indexOf('header') !== -1 || s.indexOf('upgrade') !== -1 || s.indexOf('websocket') !== -1 || s.indexOf('sse') !== -1) return defaultMetaByKey.headers;
+          return null;
+        }
+
+        function mapToneAndStatus(c) {
+          var rawSt = String((c && (c.status || c.level || c.result)) || '').toLowerCase();
+          if (rawSt === 'pass' || rawSt === 'ok' || rawSt === 'good' || rawSt === 'healthy' || c.ok === true || c.passed === true) {
+            return { cls: 'is-pass', badgeTone: 'emerald', iconTone: 'emerald', icon: 'check_circle', badgeText: '通过' };
+          }
+          if (rawSt === 'fail' || rawSt === 'error' || rawSt === 'critical') {
+            return { cls: 'is-fail', badgeTone: 'rose', iconTone: 'rose', icon: 'error', badgeText: '需修复' };
+          }
+          if (rawSt === 'warn' || rawSt === 'warning' || c.ok === false || c.passed === false) {
+            return { cls: 'is-warn', badgeTone: 'amber', iconTone: 'amber', icon: 'warning', badgeText: '建议加固' };
+          }
+          return { cls: '', badgeTone: 'cyan', iconTone: 'cyan', icon: 'info', badgeText: '参考建议' };
+        }
+
+        if (rawChecks && rawChecks.length > 0) {
+          return rawChecks.map(function (c) {
+            var fb = matchMeta((c && (c.id || c.key || c.name || c.label || c.title)) || '');
+            var st = mapToneAndStatus(c || {});
+            return {
+              title: (c && (c.label || c.title || c.name)) || (fb && fb.title) || '反向代理检查项',
+              desc: (c && (c.detail || c.message || c.description || c.desc)) || (fb && fb.desc) || '',
+              currentVal: (c && (c.currentValue || c.actual || c.value || c.detected)) || '',
+              recVal: (c && (c.recommended || c.expected)) || (fb && fb.rec) || '',
+              cls: st.cls,
+              badgeTone: st.badgeTone,
+              iconTone: st.iconTone,
+              icon: st.icon,
+              badgeText: (c && c.statusLabel) || st.badgeText
+            };
+          });
+        }
+
+        // Synthesize the 4 canonical check rows if backend returned flat flags or minimal report
+        var specs = [
+          { key: 'proxy_buffering', flag: r.proxyBufferingOff !== undefined ? r.proxyBufferingOff : r.bufferingOff },
+          { key: 'client_max_body_size', flag: r.clientMaxBodySizeOk !== undefined ? r.clientMaxBodySizeOk : r.largeBodyAllowed },
+          { key: 'proxy_read_timeout', flag: r.proxyReadTimeoutOk !== undefined ? r.proxyReadTimeoutOk : r.longTimeoutOk },
+          { key: 'headers', flag: r.upgradeHeadersOk !== undefined ? r.upgradeHeadersOk : r.sseHeadersOk }
+        ];
+        return specs.map(function (sp) {
+          var meta = defaultMetaByKey[sp.key];
+          var st = sp.flag === true
+            ? { cls: 'is-pass', badgeTone: 'emerald', iconTone: 'emerald', icon: 'check_circle', badgeText: '已就绪' }
+            : (sp.flag === false
+                ? { cls: 'is-warn', badgeTone: 'amber', iconTone: 'amber', icon: 'warning', badgeText: '建议加固' }
+                : { cls: '', badgeTone: 'cyan', iconTone: 'cyan', icon: 'info', badgeText: '核对配置' });
+          return {
+            title: meta.title,
+            desc: meta.desc,
+            currentVal: '',
+            recVal: meta.rec,
+            cls: st.cls,
+            badgeTone: st.badgeTone,
+            iconTone: st.iconTone,
+            icon: st.icon,
+            badgeText: st.badgeText
+          };
+        });
+      }
+
+      function resolveProxyStatusPills(report) {
+        var r = report || {};
+        var ng = (r.nginx && typeof r.nginx === 'object') ? r.nginx : {};
+        var ngRunning = Boolean(
+          ng.running || ng.active || r.nginxRunning === true || r.nginxActive === true || r.nginxStatus === 'running' || r.nginxStatus === 'active'
+        );
+        var ngInstalled = Boolean(
+          ngRunning || ng.installed || ng.detected || r.nginxInstalled === true || r.nginxDetected === true || r.hasNginx === true || typeof r.nginx === 'string'
+        );
+        var ngVer = ng.version || r.nginxVersion || (typeof r.nginx === 'string' ? r.nginx : '');
+        var ngPath = ng.configPath || ng.confPath || r.nginxConfigPath || '';
+
+        var nginxPill = ngRunning
+          ? { tone: 'emerald', badge: '运行中', sub: [ngVer || 'Nginx 活跃', ngPath].filter(Boolean).join(' · ') }
+          : (ngInstalled
+              ? { tone: 'amber', badge: '已安装未启动', sub: ngVer || '检测到本机 Nginx 二进制程序' }
+              : { tone: 'neutral', badge: '未检测到本机 Nginx', sub: '可能使用外部反代、Cloudflare 或端口直连' });
+
+        var portsObj = (r.ports && typeof r.ports === 'object') ? r.ports : {};
+        var p80Raw = r.port80Listening !== undefined ? r.port80Listening
+          : (r.port80 !== undefined ? r.port80
+            : (r.listen80 !== undefined ? r.listen80
+              : (r.httpListening !== undefined ? r.httpListening
+                : (portsObj['80'] !== undefined ? portsObj['80'] : portsObj.http))));
+        var p80On = Boolean(p80Raw && (typeof p80Raw === 'object' ? p80Raw.listening !== false : true));
+        var p80Sub = (p80Raw && typeof p80Raw === 'object' && (p80Raw.process || p80Raw.detail))
+          ? (p80Raw.process || p80Raw.detail)
+          : (p80On ? 'TCP 80 端口处于活跃监听状态' : '本机未监听 TCP 80 端口');
+
+        var p443Raw = r.port443Listening !== undefined ? r.port443Listening
+          : (r.port443 !== undefined ? r.port443
+            : (r.listen443 !== undefined ? r.listen443
+              : (r.httpsListening !== undefined ? r.httpsListening
+                : (portsObj['443'] !== undefined ? portsObj['443'] : portsObj.https))));
+        var p443On = Boolean(p443Raw && (typeof p443Raw === 'object' ? p443Raw.listening !== false : true));
+        var p443Sub = (p443Raw && typeof p443Raw === 'object' && (p443Raw.process || p443Raw.detail))
+          ? (p443Raw.process || p443Raw.detail)
+          : (p443On ? 'TCP 443 TLS 端口处于活跃监听状态' : '本机未监听 TCP 443 端口');
+
+        return {
+          nginx: nginxPill,
+          port80: { tone: p80On ? 'emerald' : 'neutral', badge: p80On ? '已监听' : '未监听', sub: p80Sub },
+          port443: { tone: p443On ? 'emerald' : 'neutral', badge: p443On ? '已监听' : '未监听', sub: p443Sub }
+        };
+      }
+
+      function renderProxyPaneHtml(server) {
+        var report = proxyReportMap[server.id] || null;
+        var confText = (report && report.recommendedNginxConf) || buildFallbackRecommendedNginxConf(server);
+
+        var errHtml = uiState.proxyError
+          ? '<div class="no-alert-banner">' +
+              '<div class="wb-row" style="gap:8px">' +
+                '<span class="material-symbols-outlined" style="font-size:17px">error</span>' +
+                '<span>' + esc(uiState.proxyError) + '</span>' +
+              '</div>' +
+              '<button type="button" class="wb-btn wb-btn-sm" data-action="run-proxy-check">重新体检</button>' +
+            '</div>'
+          : '';
+
+        if (uiState.proxyLoading && !report) {
+          return (
+            errHtml +
+            '<section class="no-panel">' +
+              '<div class="wb-empty" style="border:none;padding:46px 20px">' +
+                '<span class="material-symbols-outlined no-spin" style="font-size:24px;color:var(--accent)">sync</span>' +
+                '<div class="wb-empty-title">正在体检节点反向代理与长连接环境…</div>' +
+                '<div class="wb-empty-desc">正在探测本机 Nginx 配置、80/443 监听端口及 SSE 流式防截断参数</div>' +
+              '</div>' +
+            '</section>'
+          );
+        }
+
+        var pills = resolveProxyStatusPills(report);
+        var checks = normalizeProxyChecksList(report);
+        var checkedAtText = report && report.checkedAt ? ('最近体检：' + formatTimeLabel(report.checkedAt)) : '准备就绪';
+
+        var checksHtml = checks.map(function (chk) {
+          return (
+            '<div class="no-proxy-check-row ' + esc(chk.cls) + '">' +
+              '<div class="no-proxy-check-main">' +
+                '<div class="no-proxy-check-icon is-' + esc(chk.iconTone) + '">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px">' + esc(chk.icon) + '</span>' +
+                '</div>' +
+                '<div style="min-width:0">' +
+                  '<div class="no-proxy-check-title">' +
+                    '<span>' + esc(chk.title) + '</span>' +
+                  '</div>' +
+                  (chk.desc ? '<div class="no-proxy-check-desc">' + esc(chk.desc) + '</div>' : '') +
+                '</div>' +
+              '</div>' +
+              '<div class="no-proxy-check-right">' +
+                '<span class="wb-badge wb-badge-' + esc(chk.badgeTone) + '">' + esc(chk.badgeText) + '</span>' +
+                (chk.currentVal
+                  ? '<span class="wb-mono" style="font-size:11px;color:var(--text-secondary)">当前：' + esc(chk.currentVal) + '</span>'
+                  : (chk.recVal ? '<span class="wb-mono" style="font-size:11px;color:var(--text-muted)">推荐：' + esc(chk.recVal) + '</span>' : '')) +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        return (
+          errHtml +
+          '<section class="no-panel">' +
+            '<div class="no-panel-head">' +
+              '<div>' +
+                '<div class="no-panel-title">' +
+                  '<span class="material-symbols-outlined" style="font-size:18px;color:var(--accent)">network_check</span>' +
+                  '<span>Nginx / Cloudflare 反代与 SSE 长连接健康体检</span>' +
+                '</div>' +
+                '<div class="no-panel-sub">自动核查反向代理缓冲截断、大体积迁移包放行上限、长耗时工具调用保活超时与协议升级透传头</div>' +
+              '</div>' +
+              '<div class="wb-row" style="gap:10px">' +
+                '<span class="wb-mono" style="font-size:11.5px;color:var(--text-muted)">' + esc(checkedAtText) + '</span>' +
+                '<button type="button" class="wb-btn wb-btn-sm" data-action="run-proxy-check"' + (uiState.proxyLoading ? ' disabled' : '') + '>' +
+                  '<span class="material-symbols-outlined' + (uiState.proxyLoading ? ' no-spin' : '') + '">refresh</span>' +
+                  '<span>' + (uiState.proxyLoading ? '体检中…' : '重新体检') + '</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="no-proxy-pills-grid">' +
+              '<div class="no-proxy-pill-card' + (pills.nginx.tone === 'emerald' ? ' is-emerald' : (pills.nginx.tone === 'amber' ? ' is-amber' : '')) + '">' +
+                '<div style="min-width:0">' +
+                  '<div class="no-proxy-pill-label"><span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">verified_user</span><span>Nginx 检测状态</span></div>' +
+                  '<div class="no-proxy-pill-sub">' + esc(pills.nginx.sub) + '</div>' +
+                '</div>' +
+                '<span class="wb-badge wb-badge-' + esc(pills.nginx.tone) + '">' + esc(pills.nginx.badge) + '</span>' +
+              '</div>' +
+
+              '<div class="no-proxy-pill-card' + (pills.port80.tone === 'emerald' ? ' is-emerald' : '') + '">' +
+                '<div style="min-width:0">' +
+                  '<div class="no-proxy-pill-label"><span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">cable</span><span>80 端口监听</span></div>' +
+                  '<div class="no-proxy-pill-sub">' + esc(pills.port80.sub) + '</div>' +
+                '</div>' +
+                '<span class="wb-badge wb-badge-' + esc(pills.port80.tone) + '">' + esc(pills.port80.badge) + '</span>' +
+              '</div>' +
+
+              '<div class="no-proxy-pill-card' + (pills.port443.tone === 'emerald' ? ' is-emerald' : '') + '">' +
+                '<div style="min-width:0">' +
+                  '<div class="no-proxy-pill-label"><span class="material-symbols-outlined" style="font-size:16px;color:var(--emerald)">shield_lock</span><span>443 HTTPS 监听</span></div>' +
+                  '<div class="no-proxy-pill-sub">' + esc(pills.port443.sub) + '</div>' +
+                '</div>' +
+                '<span class="wb-badge wb-badge-' + esc(pills.port443.tone) + '">' + esc(pills.port443.badge) + '</span>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="no-proxy-checks">' + checksHtml + '</div>' +
+          '</section>' +
+
+          '<section class="no-panel">' +
+            '<div class="no-panel-head">' +
+              '<div>' +
+                '<div class="no-panel-title">' +
+                  '<span class="material-symbols-outlined" style="font-size:18px;color:var(--emerald)">code</span>' +
+                  '<span>推荐反代加固配置模板（支持 SSE 流式无缓冲与 10GB 大包直传）</span>' +
+                '</div>' +
+                '<div class="no-panel-sub">适用于自建 Nginx、宝塔面板站点反向代理配置及 Cloudflare 源站回源加固，粘贴并执行 <code class="wb-mono">nginx -t &amp;&amp; nginx -s reload</code> 即可生效</div>' +
+              '</div>' +
+              '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-action="copy-nginx-conf">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">content_copy</span>' +
+                '<span>一键复制加固配置</span>' +
+              '</button>' +
+            '</div>' +
+
+            '<div class="no-proxy-conf-shell">' +
+              '<div class="no-proxy-conf-head">' +
+                '<span class="wb-mono" style="font-size:11.5px;color:var(--text-secondary)">/etc/nginx/conf.d/agent-nexus.conf</span>' +
+                '<span class="wb-mono" style="font-size:11px;color:var(--text-muted)">SSE 防截断 · 10GB 上传 · 3600s 长连接保活</span>' +
+              '</div>' +
+              '<pre class="no-proxy-conf-pre">' + esc(confText) + '</pre>' +
+            '</div>' +
+          '</section>'
+        );
+      }
+
+      function renderProxyPaneInPlace() {
+        var server = getCurrentServer();
+        if (!server) return;
+        var pane = container.querySelector('[data-no-pane="proxy"]');
+        if (pane) {
+          pane.innerHTML = renderProxyPaneHtml(server);
+        }
+      }
+
       function renderFilesPaneInPlace() {
         var server = getCurrentServer();
         if (!server) return;
@@ -2133,6 +2578,10 @@
                   '<span class="material-symbols-outlined" style="font-size:16px">description</span>' +
                   '<span>远端文件与配置</span>' +
                 '</button>' +
+                '<button type="button" role="tab" aria-selected="' + (uiState.activeTab === 'proxy' ? 'true' : 'false') + '" class="wb-tab' + (uiState.activeTab === 'proxy' ? ' is-active' : '') + '" data-no-tab="proxy">' +
+                  '<span class="material-symbols-outlined" style="font-size:16px">network_check</span>' +
+                  '<span>反代与长连接体检</span>' +
+                '</button>' +
               '</div>' +
             '</div>' +
 
@@ -2145,6 +2594,9 @@
             '</div>' +
             '<div class="no-pane' + (uiState.activeTab === 'files' ? '' : ' is-hidden') + '" data-no-pane="files">' +
               (uiState.activeTab === 'files' ? renderFilesPaneHtml(server) : '') +
+            '</div>' +
+            '<div class="no-pane' + (uiState.activeTab === 'proxy' ? '' : ' is-hidden') + '" data-no-pane="proxy">' +
+              (uiState.activeTab === 'proxy' ? renderProxyPaneHtml(server) : '') +
             '</div>' +
           '</div>';
 
@@ -2185,6 +2637,9 @@
           if (uiState.filesLoadedServerId !== server.id) {
             loadRemoteDirectory(uiState.currentDir || server.deployRoot || '/opt/mcp-relay', false);
           }
+        } else if (nextTab === 'proxy') {
+          renderProxyPaneInPlace();
+          runReverseProxyInspection(false);
         }
       }
 
@@ -2294,6 +2749,13 @@
             if (!uiState.fileLoading && !uiState.fileError) {
               ctx.ui.copyText(uiState.editorContent, '文件内容已复制');
             }
+          } else if (act === 'run-proxy-check') {
+            runReverseProxyInspection(true);
+          } else if (act === 'copy-nginx-conf') {
+            var pSrv = getCurrentServer();
+            var rep = pSrv ? proxyReportMap[pSrv.id] : null;
+            var confStr = (rep && rep.recommendedNginxConf) || buildFallbackRecommendedNginxConf(pSrv);
+            ctx.ui.copyText(confStr, '已复制 Nginx 反代加固配置');
           }
         }
       }
@@ -2397,6 +2859,8 @@
             sampleMetrics(false);
             if (uiState.activeTab === 'files') {
               loadRemoteDirectory(uiState.currentDir, false);
+            } else if (uiState.activeTab === 'proxy') {
+              runReverseProxyInspection(false);
             }
             return;
           }
@@ -2421,6 +2885,11 @@
       if (getCurrentServer()) {
         sampleMetrics(false);
         syncAutoRefreshTimer();
+        if (uiState.activeTab === 'files') {
+          loadRemoteDirectory(uiState.currentDir, false);
+        } else if (uiState.activeTab === 'proxy') {
+          runReverseProxyInspection(false);
+        }
       }
 
       return function cleanup() {

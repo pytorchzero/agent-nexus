@@ -197,8 +197,11 @@
       headers['Authorization'] = 'Bearer ' + authToken;
       headers['X-MCP-Relay-Token'] = authToken;
     }
-    var hasRawBody = opts.rawBody !== undefined && opts.rawBody !== null;
-    if ((hasRawBody || opts.body !== undefined) && !headers['Content-Type']) {
+    var method = String(opts.method || 'GET').trim().toUpperCase() || 'GET';
+    var canHaveBody = method !== 'GET' && method !== 'HEAD';
+    var hasRawBody = canHaveBody && opts.rawBody !== undefined && opts.rawBody !== null;
+    var hasJsonBody = canHaveBody && opts.body !== undefined;
+    if ((hasRawBody || hasJsonBody) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
 
@@ -211,14 +214,14 @@
     }
 
     var fetchOpts = {
-      method: opts.method || 'GET',
+      method: method,
       headers: headers,
       mode: 'cors',
       signal: controller ? controller.signal : undefined
     };
     if (hasRawBody) {
       fetchOpts.body = opts.rawBody;
-    } else if (opts.body !== undefined) {
+    } else if (hasJsonBody) {
       fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
 
@@ -5207,6 +5210,1358 @@
         throw new Error('无法连接本机 Deployer (' + base + ')，请先启动 agent-nexus-deployer 或下载 .tar.gz 解压至 ~/.config/magpie');
       }
     );
+  };
+
+  /* ============================================================================
+   * v2.2 Methods: Virtual Gateway Groups, Local Clients Discovery/Sync,
+   * Scoped Client Tokens, Reverse-Proxy Health Check & Auto-Backups
+   * ========================================================================== */
+
+  function generateRandomHex(byteCount) {
+    var count = Math.max(4, Number(byteCount) || 18);
+    var hex = '';
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      var arr = new Uint8Array(count);
+      global.crypto.getRandomValues(arr);
+      for (var i = 0; i < arr.length; i++) {
+        hex += arr[i].toString(16).padStart(2, '0');
+      }
+      return hex;
+    }
+    for (var j = 0; j < count; j++) {
+      hex += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+
+  function sanitizeGatewayGroupSlug(rawVal) {
+    var clean = String(rawVal || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '')
+      .slice(0, 48);
+    return clean || 'group';
+  }
+
+  function normalizeGatewayGroupsResult(raw) {
+    var src = (raw && typeof raw === 'object') ? raw : {};
+    var rawExcluded = Array.isArray(src.superGatewayExcludedSlugs)
+      ? src.superGatewayExcludedSlugs
+      : (Array.isArray(src.excludedSlugs) ? src.excludedSlugs : []);
+    var exSeen = {};
+    var superGatewayExcludedSlugs = [];
+    for (var i = 0; i < rawExcluded.length; i++) {
+      var exSlug = sanitizeGatewayGroupSlug(rawExcluded[i]);
+      if (exSlug && exSlug !== 'group' && !exSeen[exSlug]) {
+        exSeen[exSlug] = 1;
+        superGatewayExcludedSlugs.push(exSlug);
+      } else if (String(rawExcluded[i] || '').trim().toLowerCase() === 'group' && !exSeen.group) {
+        exSeen.group = 1;
+        superGatewayExcludedSlugs.push('group');
+      }
+    }
+
+    var rawGroups = [];
+    if (Array.isArray(src.groups)) {
+      rawGroups = src.groups;
+    } else if (src.groups && typeof src.groups === 'object') {
+      rawGroups = Object.keys(src.groups).map(function (k) {
+        return Object.assign({ slug: k }, src.groups[k] || {});
+      });
+    }
+
+    var grpSeen = {};
+    var groups = [];
+    for (var g = 0; g < rawGroups.length; g++) {
+      var item = rawGroups[g];
+      if (!item || typeof item !== 'object') continue;
+      var rawKey = String(item.slug || item.id || item.key || item.name || '').trim();
+      if (!rawKey) continue;
+      var gSlug = sanitizeGatewayGroupSlug(rawKey);
+      if (!gSlug || gSlug === 'all' || grpSeen[gSlug]) continue;
+      grpSeen[gSlug] = 1;
+
+      var rawMembers = Array.isArray(item.mcpSlugs)
+        ? item.mcpSlugs
+        : (Array.isArray(item.slugs) ? item.slugs : (Array.isArray(item.mcps) ? item.mcps : []));
+      var mSeen = {};
+      var members = [];
+      for (var m = 0; m < rawMembers.length; m++) {
+        var mRaw = String(rawMembers[m] || '').trim();
+        if (!mRaw) continue;
+        var ms = sanitizeSlug(mRaw);
+        if (ms && !mSeen[ms]) {
+          mSeen[ms] = 1;
+          members.push(ms);
+        }
+      }
+
+      groups.push({
+        slug: gSlug,
+        name: String(item.name || item.label || gSlug).trim() || gSlug,
+        description: String(item.description || '').trim(),
+        enabled: item.enabled !== false,
+        mcpSlugs: members,
+        slugs: members.slice()
+      });
+    }
+
+    return {
+      ok: true,
+      superGatewayExcludedSlugs: superGatewayExcludedSlugs,
+      groups: groups
+    };
+  }
+
+  var mockGatewayGroupsByServer = {};
+
+  function getOrSeedMockGatewayGroups(srv) {
+    var key = (srv && srv.id) || 'default';
+    if (!mockGatewayGroupsByServer[key]) {
+      var st = getStore();
+      var serverMcps = (st && srv)
+        ? (st.getState().mcps || []).filter(function (m) { return m && m.serverId === srv.id; })
+        : [];
+      var slugs = serverMcps.map(function (m) { return sanitizeSlug(m.slug || m.name); }).filter(Boolean);
+      var coreMembers = slugs.length > 0 ? slugs.slice(0, Math.min(3, slugs.length)) : ['filesystem', 'git', 'fetch'];
+      mockGatewayGroupsByServer[key] = {
+        superGatewayExcludedSlugs: [],
+        groups: [
+          {
+            slug: 'dev-core',
+            name: '核心研发工具组',
+            description: '聚合代码检索、文件系统与常用开发 MCP 工具，精简上下文 Token 占用',
+            enabled: true,
+            mcpSlugs: coreMembers,
+            slugs: coreMembers.slice()
+          }
+        ]
+      };
+    }
+    return mockGatewayGroupsByServer[key];
+  }
+
+  /* 1. adapter.getGroupGatewayUrl(serverInput, groupSlug) */
+  adapter.getGroupGatewayUrl = function (serverInput, groupSlug) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var cleanSlug = sanitizeGatewayGroupSlug(groupSlug);
+    var base = '';
+    if (srv && isSelfHostServer(srv)) {
+      base =
+        (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.publicUrl) ||
+        getServerGatewayBaseUrl(srv) ||
+        (isHttpOrigin() ? global.location.origin : '') ||
+        'http://127.0.0.1:8443';
+    } else if (srv) {
+      base = getServerGatewayBaseUrl(srv);
+    }
+    if (!base) {
+      base =
+        (global.MCPRelay && global.MCPRelay.gatewayInfo && global.MCPRelay.gatewayInfo.publicUrl) ||
+        (isHttpOrigin() ? global.location.origin : '') ||
+        'http://127.0.0.1:8443';
+    }
+    return String(base).replace(/\/+$/, '') + '/mcp/group/' + encodeURIComponent(cleanSlug);
+  };
+
+  /* 2. adapter.getGatewayGroups & adapter.saveGatewayGroups */
+  adapter.getGatewayGroups = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/gateway-groups', { method: 'GET', timeoutMs: 12000 }).then(function (res) {
+        return normalizeGatewayGroupsResult(res.data);
+      });
+    }
+    return sleep(100).then(function () {
+      return cloneJsonSafe(normalizeGatewayGroupsResult(getOrSeedMockGatewayGroups(srv)));
+    });
+  };
+
+  adapter.saveGatewayGroups = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var normalizedPayload = normalizeGatewayGroupsResult(payload);
+    var reqBody = {
+      superGatewayExcludedSlugs: normalizedPayload.superGatewayExcludedSlugs,
+      groups: normalizedPayload.groups
+    };
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/gateway-groups', {
+        method: 'PUT',
+        body: reqBody,
+        timeoutMs: 15000
+      }).then(function (res) {
+        var saved = normalizeGatewayGroupsResult(res.data || reqBody);
+        logConsole('SUCCESS', srv.name, 'gateway-groups', '已更新虚拟分组网关配置 (' + saved.groups.length + ' 个分组)', 'logs');
+        return saved;
+      });
+    }
+
+    return sleep(140).then(function () {
+      var key = (srv && srv.id) || 'default';
+      mockGatewayGroupsByServer[key] = cloneJsonSafe(reqBody);
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'gateway-groups', '[Mock] 已保存虚拟分组网关配置 (' + reqBody.groups.length + ' 个分组)', 'logs');
+      return cloneJsonSafe(normalizeGatewayGroupsResult(reqBody));
+    });
+  };
+
+  /* 3. adapter.discoverLocalClients & adapter.syncToLocalClients */
+  function normalizeLocalDeployerBaseUrl(deployerUrl) {
+    return String(deployerUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '') || 'http://127.0.0.1:17880';
+  }
+
+  function buildLocalDeployerUnreachableError(baseUrl) {
+    return new Error(
+      '无法连接本机 Deployer 桥接服务 (' + baseUrl + ')，请确认 agent-nexus-deployer.exe 已在本机启动并监听 127.0.0.1:17880'
+    );
+  }
+
+  function normalizeLocalClientTargetItem(raw, idx) {
+    var t = (raw && typeof raw === 'object') ? raw : {};
+    var rawEnv = String(t.env || t.environment || t.platform || '').trim();
+    var distro = String(t.distro || t.wslDistro || '').trim();
+    if (!distro && /^wsl[:\s·-]+(.+)$/i.test(rawEnv)) {
+      distro = rawEnv.replace(/^wsl[:\s·-]+/i, '').trim();
+    }
+    var mcpFile = String(t.mcpConfigFile || t.mcpConfigPath || t.configPath || t.mcpPath || '').trim();
+    var skillsDir = String(t.skillsDir || t.skillDir || '').trim();
+    var rulesFile = String(t.rulesFile || t.ruleFile || '').trim();
+    var homeDir = String(t.homeDir || '').trim();
+    var isWsl = Boolean(
+      t.isWsl ||
+      t.wsl ||
+      distro ||
+      /^wsl/i.test(rawEnv) ||
+      /^\\\\wsl/i.test(mcpFile || skillsDir || homeDir)
+    );
+    var env = isWsl ? 'wsl' : (rawEnv.toLowerCase() === 'unix' ? 'unix' : 'windows');
+    var envGroupKey = isWsl ? ('wsl:' + (distro || 'WSL')) : 'windows';
+    var envLabel = isWsl ? (distro ? ('WSL · ' + distro) : 'WSL 子系统') : 'Windows 本机';
+    var rawClient = String(t.client || t.clientType || t.clientId || '').trim().toLowerCase();
+    var clientName = String(t.clientName || t.label || t.name || '').trim();
+    if (!clientName) {
+      if (rawClient.indexOf('claude') >= 0) clientName = 'Claude Code';
+      else if (rawClient.indexOf('codex') >= 0) clientName = 'Codex';
+      else if (rawClient.indexOf('antigravity') >= 0) clientName = 'Antigravity';
+      else if (rawClient.indexOf('cursor') >= 0) clientName = 'Cursor';
+      else if (rawClient.indexOf('agent') >= 0) clientName = 'Shared .agents';
+      else clientName = 'Client ' + ((idx || 0) + 1);
+    }
+    var id = String(t.id || t.targetId || (envGroupKey + ':' + (rawClient || idx || 0)));
+    var supportsMcp = t.supportsMcp !== undefined
+      ? Boolean(t.supportsMcp)
+      : Boolean(mcpFile && rawClient !== 'agents' && rawClient !== '.agents');
+
+    return Object.assign({}, t, {
+      id: id,
+      targetId: id,
+      env: env,
+      isWsl: isWsl,
+      distro: distro || null,
+      user: t.user || (isWsl ? 'eda' : 'dev'),
+      envGroupKey: envGroupKey,
+      envLabel: envLabel,
+      client: rawClient || clientName.toLowerCase(),
+      clientType: rawClient || clientName.toLowerCase(),
+      clientName: clientName,
+      label: String(t.label || clientName),
+      homeDir: homeDir,
+      baseDir: String(t.baseDir || ''),
+      skillsDir: skillsDir,
+      rulesFile: rulesFile,
+      mcpConfigFile: mcpFile || null,
+      mcpConfigPath: mcpFile,
+      configPath: mcpFile,
+      supportsMcp: supportsMcp,
+      detected: t.detected !== false && t.exists !== false && t.installed !== false,
+      existingSkillsCount: Number(t.existingSkillsCount) || 0
+    });
+  }
+
+  function buildMockLocalClientTargets() {
+    var winHome = 'C:\\Users\\dev';
+    var wslHome = '\\\\wsl.localhost\\Rocky-EDA\\home\\eda';
+    var rawTargets = [
+      {
+        id: 'win:claude',
+        env: 'windows',
+        distro: null,
+        user: 'dev',
+        client: 'claude',
+        clientName: 'Claude Code',
+        label: 'Claude Code',
+        homeDir: winHome,
+        baseDir: winHome + '\\.claude',
+        skillsDir: winHome + '\\.claude\\skills',
+        rulesFile: winHome + '\\.claude\\CLAUDE.md',
+        mcpConfigFile: winHome + '\\.claude.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 5
+      },
+      {
+        id: 'win:codex',
+        env: 'windows',
+        distro: null,
+        user: 'dev',
+        client: 'codex',
+        clientName: 'Codex',
+        label: 'Codex',
+        homeDir: winHome,
+        baseDir: winHome + '\\.codex',
+        skillsDir: winHome + '\\.codex\\skills',
+        rulesFile: winHome + '\\.codex\\AGENTS.md',
+        mcpConfigFile: winHome + '\\.codex\\config.toml',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 3
+      },
+      {
+        id: 'win:antigravity',
+        env: 'windows',
+        distro: null,
+        user: 'dev',
+        client: 'antigravity',
+        clientName: 'Antigravity',
+        label: 'Antigravity',
+        homeDir: winHome,
+        baseDir: winHome + '\\.gemini',
+        skillsDir: winHome + '\\.gemini\\config\\skills',
+        rulesFile: winHome + '\\.gemini\\GEMINI.md',
+        mcpConfigFile: winHome + '\\.gemini\\antigravity\\mcp_config.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 4
+      },
+      {
+        id: 'win:cursor',
+        env: 'windows',
+        distro: null,
+        user: 'dev',
+        client: 'cursor',
+        clientName: 'Cursor',
+        label: 'Cursor',
+        homeDir: winHome,
+        baseDir: winHome + '\\.cursor',
+        skillsDir: winHome + '\\.cursor\\skills',
+        rulesFile: winHome + '\\.cursor\\rules\\agent-nexus.mdc',
+        mcpConfigFile: winHome + '\\.cursor\\mcp.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 2
+      },
+      {
+        id: 'win:agents',
+        env: 'windows',
+        distro: null,
+        user: 'dev',
+        client: 'agents',
+        clientName: 'Shared .agents',
+        label: 'Shared .agents',
+        homeDir: winHome,
+        baseDir: winHome + '\\.agents',
+        skillsDir: winHome + '\\.agents\\skills',
+        rulesFile: winHome + '\\.agents\\AGENTS.md',
+        mcpConfigFile: null,
+        supportsMcp: false,
+        detected: true,
+        existingSkillsCount: 6
+      },
+      {
+        id: 'wsl:Rocky-EDA:eda:claude',
+        env: 'wsl',
+        distro: 'Rocky-EDA',
+        user: 'eda',
+        client: 'claude',
+        clientName: 'Claude Code',
+        label: 'Claude Code',
+        homeDir: wslHome,
+        baseDir: wslHome + '\\.claude',
+        skillsDir: wslHome + '\\.claude\\skills',
+        rulesFile: wslHome + '\\.claude\\CLAUDE.md',
+        mcpConfigFile: wslHome + '\\.claude.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 4
+      },
+      {
+        id: 'wsl:Rocky-EDA:eda:codex',
+        env: 'wsl',
+        distro: 'Rocky-EDA',
+        user: 'eda',
+        client: 'codex',
+        clientName: 'Codex',
+        label: 'Codex',
+        homeDir: wslHome,
+        baseDir: wslHome + '\\.codex',
+        skillsDir: wslHome + '\\.codex\\skills',
+        rulesFile: wslHome + '\\.codex\\AGENTS.md',
+        mcpConfigFile: wslHome + '\\.codex\\config.toml',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 3
+      },
+      {
+        id: 'wsl:Rocky-EDA:eda:antigravity',
+        env: 'wsl',
+        distro: 'Rocky-EDA',
+        user: 'eda',
+        client: 'antigravity',
+        clientName: 'Antigravity',
+        label: 'Antigravity',
+        homeDir: wslHome,
+        baseDir: wslHome + '\\.gemini',
+        skillsDir: wslHome + '\\.gemini\\config\\skills',
+        rulesFile: wslHome + '\\.gemini\\GEMINI.md',
+        mcpConfigFile: wslHome + '\\.gemini\\antigravity\\mcp_config.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 2
+      },
+      {
+        id: 'wsl:Rocky-EDA:eda:cursor',
+        env: 'wsl',
+        distro: 'Rocky-EDA',
+        user: 'eda',
+        client: 'cursor',
+        clientName: 'Cursor',
+        label: 'Cursor',
+        homeDir: wslHome,
+        baseDir: wslHome + '\\.cursor',
+        skillsDir: wslHome + '\\.cursor\\skills',
+        rulesFile: wslHome + '\\.cursor\\rules\\agent-nexus.mdc',
+        mcpConfigFile: wslHome + '\\.cursor\\mcp.json',
+        supportsMcp: true,
+        detected: true,
+        existingSkillsCount: 2
+      },
+      {
+        id: 'wsl:Rocky-EDA:eda:agents',
+        env: 'wsl',
+        distro: 'Rocky-EDA',
+        user: 'eda',
+        client: 'agents',
+        clientName: 'Shared .agents',
+        label: 'Shared .agents',
+        homeDir: wslHome,
+        baseDir: wslHome + '\\.agents',
+        skillsDir: wslHome + '\\.agents\\skills',
+        rulesFile: wslHome + '\\.agents\\AGENTS.md',
+        mcpConfigFile: null,
+        supportsMcp: false,
+        detected: true,
+        existingSkillsCount: 5
+      }
+    ];
+    return rawTargets.map(normalizeLocalClientTargetItem);
+  }
+
+  adapter.discoverLocalClients = function (deployerUrl) {
+    var base = normalizeLocalDeployerBaseUrl(deployerUrl);
+    if (typeof global.fetch !== 'function') {
+      if (!isLiveMode()) {
+        var offlineTargets = buildMockLocalClientTargets();
+        return Promise.resolve({
+          ok: true,
+          deployerUrl: base,
+          hostName: 'DEV-WORKSTATION',
+          platform: 'win32',
+          wslDistros: ['Rocky-EDA'],
+          targets: offlineTargets,
+          clients: offlineTargets
+        });
+      }
+      return Promise.reject(buildLocalDeployerUnreachableError(base));
+    }
+
+    return global.fetch(base + '/api/local-clients/discover', {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }).then(
+      function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && (data.error || data.message)) || ('探测本机与 WSL 客户端失败 (HTTP ' + res.status + ')'));
+          }
+          var d = data || {};
+          var rawArr = Array.isArray(d.targets)
+            ? d.targets
+            : (Array.isArray(d.clients) ? d.clients : []);
+          var normTargets = rawArr.map(normalizeLocalClientTargetItem);
+          return Object.assign({
+            ok: true,
+            deployerUrl: base,
+            hostName: d.hostName || 'Local-Workstation',
+            platform: d.platform || 'win32',
+            wslDistros: Array.isArray(d.wslDistros) ? d.wslDistros : [],
+            targets: normTargets,
+            clients: normTargets
+          }, d, {
+            ok: true,
+            deployerUrl: base,
+            targets: normTargets,
+            clients: normTargets
+          });
+        });
+      },
+      function () {
+        if (!isLiveMode()) {
+          var mockTargets = buildMockLocalClientTargets();
+          return {
+            ok: true,
+            mock: true,
+            deployerUrl: base,
+            hostName: 'DEV-WORKSTATION',
+            platform: 'win32',
+            wslDistros: ['Rocky-EDA'],
+            targets: mockTargets,
+            clients: mockTargets
+          };
+        }
+        throw buildLocalDeployerUnreachableError(base);
+      }
+    );
+  };
+
+  adapter.syncToLocalClients = function (deployerUrl, payload) {
+    var base = normalizeLocalDeployerBaseUrl(deployerUrl);
+    var reqBody = (payload && typeof payload === 'object') ? payload : {};
+    var jsonStr = JSON.stringify(reqBody);
+
+    function buildMockSyncResponse() {
+      var mockTargets = buildMockLocalClientTargets();
+      var targetMap = {};
+      mockTargets.forEach(function (t) { targetMap[t.id] = t; });
+      var targetIds = Array.isArray(reqBody.targetIds) ? reqBody.targetIds : [];
+      var skillsArr = Array.isArray(reqBody.skills) ? reqBody.skills : [];
+      var totalSkillFiles = 0;
+      skillsArr.forEach(function (sk) {
+        totalSkillFiles += Array.isArray(sk && sk.files) ? sk.files.length : 1;
+      });
+      var rulesCount = reqBody.rules && typeof reqBody.rules === 'object'
+        ? (Array.isArray(reqBody.rules) ? reqBody.rules.length : Object.keys(reqBody.rules).length)
+        : 0;
+      var gwCount = Array.isArray(reqBody.mcpGateways) ? reqBody.mcpGateways.length : 0;
+      var nowIso = new Date().toISOString();
+      var bakDir = 'C:\\Users\\dev\\.agent-nexus\\client-backups\\' + nowIso.replace(/[:.]/g, '-');
+
+      var results = targetIds.map(function (tid) {
+        var matched = targetMap[tid] || {
+          id: tid,
+          label: tid,
+          env: /^wsl:/i.test(String(tid)) ? 'wsl' : 'windows',
+          distro: /^wsl:([^:]+)/i.test(String(tid)) ? String(tid).split(':')[1] : null,
+          mcpConfigPath: '',
+          supportsMcp: !/agents$/i.test(String(tid))
+        };
+        var injectedGw = matched.supportsMcp ? gwCount : 0;
+        return {
+          id: tid,
+          targetId: tid,
+          label: matched.label,
+          env: matched.env,
+          distro: matched.distro,
+          configPath: matched.mcpConfigPath || matched.skillsDir || '',
+          skillsWritten: skillsArr.length,
+          filesWritten: totalSkillFiles,
+          rulesWritten: rulesCount > 0 ? 1 : 0,
+          gatewaysInjected: injectedGw,
+          backupCreated: true,
+          status: 'ok',
+          ok: true
+        };
+      });
+
+      return {
+        ok: true,
+        mock: true,
+        deployerUrl: base,
+        backupDir: bakDir,
+        syncedAt: nowIso,
+        results: results
+      };
+    }
+
+    if (typeof global.fetch !== 'function') {
+      if (!isLiveMode()) {
+        return sleep(180).then(buildMockSyncResponse);
+      }
+      return Promise.reject(buildLocalDeployerUnreachableError(base));
+    }
+
+    return compressJsonBodyIfLarge(jsonStr, 64 * 1024 + 1).then(function (prepared) {
+      function doPost(useGzip) {
+        var headers = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        };
+        var bodyToSend = jsonStr;
+        if (useGzip && prepared.gzipped) {
+          headers['Content-Encoding'] = 'gzip';
+          bodyToSend = prepared.body;
+        }
+        return global.fetch(base + '/api/local-clients/sync', {
+          method: 'POST',
+          headers: headers,
+          body: bodyToSend
+        }).then(function (res) {
+          if (!res.ok && useGzip && prepared.gzipped && (res.status === 400 || res.status === 415)) {
+            return doPost(false);
+          }
+          return res;
+        });
+      }
+
+      return doPost(Boolean(prepared.gzipped)).then(
+        function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok || (data && data.ok === false)) {
+              throw new Error((data && (data.error || data.message)) || ('同步至本机与 WSL 客户端失败 (HTTP ' + res.status + ')'));
+            }
+            var d = data || {};
+            var rawResults = Array.isArray(d.results) ? d.results : [];
+            var normResults = rawResults.map(function (r) {
+              var item = (r && typeof r === 'object') ? r : {};
+              var status = item.status || (item.ok === false ? 'error' : 'ok');
+              var isOk = item.ok !== undefined ? Boolean(item.ok) : (status !== 'error');
+              return Object.assign({}, item, {
+                id: item.targetId || item.id || '',
+                targetId: item.targetId || item.id || '',
+                status: status,
+                ok: isOk,
+                backupCreated: Boolean(d.backupDir || item.backupCreated || item.backedUp || item.backupPath),
+                message: item.message || (!isOk && item.error ? String(item.error) : '')
+              });
+            });
+            return Object.assign({
+              ok: true,
+              deployerUrl: base,
+              syncedAt: d.syncedAt || new Date().toISOString(),
+              results: normResults
+            }, d, {
+              ok: true,
+              deployerUrl: base,
+              results: normResults
+            });
+          });
+        },
+        function () {
+          if (!isLiveMode()) {
+            return buildMockSyncResponse();
+          }
+          throw buildLocalDeployerUnreachableError(base);
+        }
+      );
+    });
+  };
+
+  /* 4. Scoped Client Tokens (/api/tokens) */
+  var mockScopedTokensByServer = {};
+
+  function getOrSeedMockScopedTokens(srv) {
+    var key = (srv && srv.id) || 'default';
+    if (!mockScopedTokensByServer[key]) {
+      var nowMs = Date.now();
+      mockScopedTokensByServer[key] = [
+        {
+          id: 'tok_win11_dev01',
+          name: 'Desktop-Win11 主力工作站',
+          prefix: 'anx_client_9e4f...',
+          scopes: ['mcp:call', 'webdav:rw', 'skills:read'],
+          allowedMcps: ['*'],
+          expiresAt: new Date(nowMs + 90 * 86400 * 1000).toISOString(),
+          createdAt: new Date(nowMs - 5 * 86400 * 1000).toISOString(),
+          lastUsedAt: new Date(nowMs - 12 * 60 * 1000).toISOString(),
+          lastIp: '10.0.8.24',
+          callCount: 148,
+          enabled: true
+        },
+        {
+          id: 'tok_rocky_eda02',
+          name: 'WSL Rocky-EDA 验证环境',
+          prefix: 'anx_client_3b7a...',
+          scopes: ['mcp:call', 'skills:read'],
+          allowedMcps: ['filesystem', 'git'],
+          expiresAt: null,
+          createdAt: new Date(nowMs - 14 * 86400 * 1000).toISOString(),
+          lastUsedAt: new Date(nowMs - 2 * 3600 * 1000).toISOString(),
+          lastIp: '172.22.144.1',
+          callCount: 63,
+          enabled: true
+        }
+      ];
+    }
+    return mockScopedTokensByServer[key];
+  }
+
+  function normalizeScopedTokenRecord(raw) {
+    var t = (raw && typeof raw === 'object') ? raw : {};
+    var scopes = Array.isArray(t.scopes) && t.scopes.length
+      ? t.scopes.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+      : ['mcp:call'];
+    var allowedMcps = Array.isArray(t.allowedMcps) && t.allowedMcps.length
+      ? t.allowedMcps.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+      : ['*'];
+    return Object.assign({}, t, {
+      id: String(t.id || t.tokenId || ('tok_' + generateRandomHex(6))),
+      name: String(t.name || '未命名客户端令牌').trim() || '未命名客户端令牌',
+      prefix: String(t.prefix || 'anx_client_...'),
+      scopes: scopes,
+      allowedMcps: allowedMcps,
+      expiresAt: t.expiresAt || null,
+      createdAt: t.createdAt || new Date().toISOString(),
+      lastUsedAt: t.lastUsedAt || null,
+      lastIp: t.lastIp || null,
+      callCount: Number(t.callCount) || 0,
+      enabled: t.enabled !== false
+    });
+  }
+
+  function normalizeScopedTokensListResponse(raw) {
+    var d = (raw && typeof raw === 'object') ? raw : {};
+    var rawList = Array.isArray(d.items)
+      ? d.items
+      : (Array.isArray(d.tokens) ? d.tokens : (Array.isArray(raw) ? raw : []));
+    var list = rawList.map(normalizeScopedTokenRecord);
+    return Object.assign({}, d, {
+      ok: true,
+      items: list,
+      tokens: list
+    });
+  }
+
+  adapter.listScopedTokens = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/tokens', { method: 'GET', timeoutMs: 12000 }).then(function (res) {
+        return normalizeScopedTokensListResponse(res.data);
+      });
+    }
+    return sleep(100).then(function () {
+      var list = cloneJsonSafe(getOrSeedMockScopedTokens(srv));
+      return normalizeScopedTokensListResponse({ items: list });
+    });
+  };
+
+  adapter.createScopedToken = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var body = (payload && typeof payload === 'object') ? payload : {};
+    var cleanName = String(body.name || '').trim();
+    if (!cleanName) {
+      return Promise.reject(new Error('令牌名称不能为空'));
+    }
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/tokens', {
+        method: 'POST',
+        body: body,
+        timeoutMs: 15000
+      }).then(function (res) {
+        var d = res.data || {};
+        var rawTok = typeof d.token === 'string'
+          ? d.token
+          : (typeof d.rawToken === 'string' ? d.rawToken : '');
+        var item = d.item
+          ? normalizeScopedTokenRecord(d.item)
+          : (d.token && typeof d.token === 'object' ? normalizeScopedTokenRecord(d.token) : null);
+        var list = Array.isArray(d.items)
+          ? d.items.map(normalizeScopedTokenRecord)
+          : (Array.isArray(d.tokens) ? d.tokens.map(normalizeScopedTokenRecord) : (item ? [item] : []));
+        logConsole('SUCCESS', srv.name, 'vault-tokens', '已签发客户端受限令牌: ' + cleanName, 'logs');
+        return Object.assign({}, d, {
+          ok: true,
+          token: rawTok,
+          rawToken: rawTok,
+          item: item,
+          items: list,
+          tokens: list
+        });
+      });
+    }
+
+    return sleep(150).then(function () {
+      var list = getOrSeedMockScopedTokens(srv);
+      var rawToken = 'anx_client_' + generateRandomHex(18);
+      var expiresAt = null;
+      var days = body.expiresInDays !== undefined ? Number(body.expiresInDays) : Number(body.expireDays || 0);
+      if (isFinite(days) && days > 0) {
+        expiresAt = new Date(Date.now() + Math.round(days * 86400 * 1000)).toISOString();
+      } else if (typeof body.expiresAt === 'string' && body.expiresAt.trim()) {
+        expiresAt = body.expiresAt.trim();
+      }
+      var rec = normalizeScopedTokenRecord({
+        id: 'tok_' + generateRandomHex(6),
+        name: cleanName,
+        prefix: rawToken.slice(0, 15) + '...',
+        scopes: Array.isArray(body.scopes) && body.scopes.length ? body.scopes : ['mcp:call'],
+        allowedMcps: Array.isArray(body.allowedMcps) && body.allowedMcps.length ? body.allowedMcps : ['*'],
+        expiresAt: expiresAt,
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+        lastIp: null,
+        callCount: 0,
+        enabled: true
+      });
+      list.unshift(rec);
+      var clonedList = cloneJsonSafe(list);
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'vault-tokens', '[Mock] 已签发客户端受限令牌: ' + cleanName, 'logs');
+      return {
+        ok: true,
+        token: rawToken,
+        rawToken: rawToken,
+        item: cloneJsonSafe(rec),
+        items: clonedList,
+        tokens: clonedList
+      };
+    });
+  };
+
+  adapter.updateScopedToken = function (serverInput, tokenId, patch) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var id = tokenId;
+    var body = patch;
+    if (tokenId && typeof tokenId === 'object') {
+      body = tokenId;
+      id = tokenId.id || tokenId.tokenId;
+    }
+    var cleanId = String(id || '').trim();
+    if (!cleanId) {
+      return Promise.reject(new Error('缺少待更新的客户端令牌 ID'));
+    }
+    var patchObj = (body && typeof body === 'object') ? Object.assign({}, body) : {};
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/tokens/' + encodeURIComponent(cleanId), {
+        method: 'PATCH',
+        body: patchObj,
+        timeoutMs: 12000
+      }).then(function (res) {
+        var d = res.data || {};
+        var item = d.item ? normalizeScopedTokenRecord(d.item) : null;
+        var list = Array.isArray(d.items)
+          ? d.items.map(normalizeScopedTokenRecord)
+          : (Array.isArray(d.tokens) ? d.tokens.map(normalizeScopedTokenRecord) : (item ? [item] : []));
+        return Object.assign({}, d, {
+          ok: true,
+          item: item,
+          items: list,
+          tokens: list
+        });
+      });
+    }
+
+    return sleep(110).then(function () {
+      var list = getOrSeedMockScopedTokens(srv);
+      var idx = list.findIndex(function (t) { return t.id === cleanId; });
+      if (idx < 0) {
+        throw new Error('未找到指定的客户端令牌: ' + cleanId);
+      }
+      var updated = normalizeScopedTokenRecord(Object.assign({}, list[idx], patchObj, { id: cleanId }));
+      list[idx] = updated;
+      var clonedList = cloneJsonSafe(list);
+      return {
+        ok: true,
+        item: cloneJsonSafe(updated),
+        items: clonedList,
+        tokens: clonedList
+      };
+    });
+  };
+
+  adapter.deleteScopedToken = function (serverInput, tokenId) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var cleanId = String((tokenId && typeof tokenId === 'object') ? (tokenId.id || tokenId.tokenId) : (tokenId || '')).trim();
+    if (!cleanId) {
+      return Promise.reject(new Error('缺少待吊销的客户端令牌 ID'));
+    }
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/tokens/' + encodeURIComponent(cleanId), {
+        method: 'DELETE',
+        timeoutMs: 12000
+      }).then(function (res) {
+        var d = res.data || {};
+        var list = Array.isArray(d.items)
+          ? d.items.map(normalizeScopedTokenRecord)
+          : (Array.isArray(d.tokens) ? d.tokens.map(normalizeScopedTokenRecord) : []);
+        logConsole('WARN', srv.name, 'vault-tokens', '已吊销并删除客户端令牌: ' + cleanId, 'logs');
+        return Object.assign({
+          ok: true,
+          deletedId: cleanId,
+          items: list,
+          tokens: list
+        }, d, {
+          ok: true,
+          deletedId: d.deletedId || cleanId,
+          items: list,
+          tokens: list
+        });
+      });
+    }
+
+    return sleep(110).then(function () {
+      var list = getOrSeedMockScopedTokens(srv);
+      var filtered = list.filter(function (t) { return t.id !== cleanId; });
+      mockScopedTokensByServer[(srv && srv.id) || 'default'] = filtered;
+      var clonedList = cloneJsonSafe(filtered);
+      logConsole('WARN', (srv && srv.name) || 'mock', 'vault-tokens', '[Mock] 已吊销客户端受限令牌: ' + cleanId, 'logs');
+      return {
+        ok: true,
+        deletedId: cleanId,
+        items: clonedList,
+        tokens: clonedList
+      };
+    });
+  };
+
+  /* 5. Reverse-Proxy & SSE Keepalive Health Check (/api/ops/reverse-proxy-check) */
+  function buildMockRecommendedNginxConf(srv) {
+    var host = String((srv && srv.host) || 'agent-nexus.example.com')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/[:/].*$/, '');
+    if (!host || host === '127.0.0.1' || host === 'localhost') {
+      host = 'agent-nexus.example.com';
+    }
+    var port = Number(srv && srv.gatewayPort) || 8443;
+    return [
+      '# AgentNexus (智枢台) Production Nginx Reverse-Proxy Configuration',
+      'server {',
+      '    listen 80;',
+      '    listen [::]:80;',
+      '    server_name ' + host + ';',
+      '    return 301 https://$host$request_uri;',
+      '}',
+      '',
+      'server {',
+      '    listen 443 ssl http2;',
+      '    listen [::]:443 ssl http2;',
+      '    server_name ' + host + ';',
+      '',
+      '    ssl_certificate     /etc/letsencrypt/live/' + host + '/fullchain.pem;',
+      '    ssl_certificate_key /etc/letsencrypt/live/' + host + '/privkey.pem;',
+      '    ssl_protocols       TLSv1.2 TLSv1.3;',
+      '',
+      '    client_max_body_size 10g;',
+      '    chunked_transfer_encoding on;',
+      '',
+      '    location /mcp/ {',
+      '        proxy_pass http://127.0.0.1:' + port + ';',
+      '        proxy_http_version 1.1;',
+      '        proxy_set_header Connection "";',
+      '        proxy_set_header Host $host;',
+      '        proxy_set_header X-Real-IP $remote_addr;',
+      '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+      '        proxy_set_header X-Forwarded-Proto $scheme;',
+      '        proxy_buffering off;',
+      '        proxy_cache off;',
+      '        proxy_request_buffering off;',
+      '        proxy_read_timeout 3600s;',
+      '        proxy_send_timeout 3600s;',
+      '    }',
+      '',
+      '    location /webdav/ {',
+      '        proxy_pass http://127.0.0.1:' + port + ';',
+      '        proxy_http_version 1.1;',
+      '        proxy_set_header Host $host;',
+      '        proxy_set_header X-Real-IP $remote_addr;',
+      '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+      '        proxy_set_header X-Forwarded-Proto $scheme;',
+      '        client_max_body_size 10g;',
+      '        proxy_buffering off;',
+      '        proxy_request_buffering off;',
+      '        proxy_read_timeout 3600s;',
+      '        proxy_send_timeout 3600s;',
+      '    }',
+      '',
+      '    location / {',
+      '        proxy_pass http://127.0.0.1:' + port + ';',
+      '        proxy_http_version 1.1;',
+      '        proxy_set_header Host $host;',
+      '        proxy_set_header X-Real-IP $remote_addr;',
+      '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+      '        proxy_set_header X-Forwarded-Proto $scheme;',
+      '        proxy_buffering off;',
+      '        proxy_read_timeout 3600s;',
+      '    }',
+      '}'
+    ].join('\n');
+  }
+
+  adapter.checkReverseProxy = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/ops/reverse-proxy-check', {
+        method: 'GET',
+        timeoutMs: 15000
+      }).then(function (res) {
+        var d = res.data || {};
+        var ngDetected = Boolean(d.nginxDetected || (d.nginx && d.nginx.installed));
+        var p80 = Boolean(d.port80Listening);
+        var p443 = Boolean(d.port443Listening);
+        var ngRunning = d.nginxRunning !== undefined
+          ? Boolean(d.nginxRunning)
+          : Boolean((d.nginx && d.nginx.running) || (ngDetected && (p80 || p443)));
+        return Object.assign({
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          nginxDetected: ngDetected,
+          nginxRunning: ngRunning,
+          port80Listening: p80,
+          port443Listening: p443,
+          checks: Array.isArray(d.checks) ? d.checks : [],
+          recommendedNginxConf: d.recommendedNginxConf || buildMockRecommendedNginxConf(srv)
+        }, d, {
+          ok: true,
+          nginxDetected: ngDetected,
+          nginxRunning: ngRunning
+        });
+      });
+    }
+
+    return sleep(180).then(function () {
+      return {
+        ok: true,
+        checkedAt: new Date().toISOString(),
+        nginxDetected: true,
+        nginxRunning: true,
+        nginx: {
+          installed: true,
+          running: true,
+          version: 'nginx/1.24.0',
+          configPath: '/etc/nginx/conf.d/agent-nexus.conf'
+        },
+        port80Listening: true,
+        port443Listening: true,
+        checks: [
+          {
+            id: 'nginx_presence',
+            label: 'Nginx 反向代理与端口监听 (80/443)',
+            status: 'pass',
+            currentValue: 'nginx/1.24.0 · 80 & 443 监听中',
+            detail: '已检测到 Nginx (nginx -T) · 端口 80=监听中, 443=监听中'
+          },
+          {
+            id: 'proxy_buffering',
+            label: 'MCP SSE 流式响应零缓冲 (proxy_buffering off / X-Accel-Buffering)',
+            status: 'pass',
+            currentValue: 'proxy_buffering off;',
+            detail: 'Nginx 已配置 proxy_buffering off; 且 AgentNexus 自动输出 X-Accel-Buffering: no 响应头'
+          },
+          {
+            id: 'client_max_body_size',
+            label: '大体积归档与 WebDAV 流式上传限额 (client_max_body_size)',
+            status: 'pass',
+            currentValue: '10g',
+            detail: '已检测到 client_max_body_size 10g;，支持大体积 MCP 归档与 WebDAV 流式备份'
+          },
+          {
+            id: 'proxy_read_timeout',
+            label: '长连接与长耗时工具超时 (proxy_read_timeout)',
+            status: 'pass',
+            currentValue: '3600s',
+            detail: '已检测到 proxy_read_timeout 3600s; (3600s)，长连接 SSE 与长耗时编译/RAG 工具稳定'
+          },
+          {
+            id: 'tls_https',
+            label: 'HTTPS / TLS 与 Cloudflare 边缘代理状态',
+            status: 'pass',
+            currentValue: 'TLSv1.3 Active',
+            detail: 'TLS / HTTPS 已就绪 · HTTP/1.1 长连接透传头正常'
+          }
+        ],
+        recommendedNginxConf: buildMockRecommendedNginxConf(srv)
+      };
+    });
+  };
+
+  /* 6. Automated Server Core Backups (/api/backups) */
+  var mockBackupsByServer = {};
+
+  function formatBackupStampCompact(dateObj) {
+    var d = dateObj || new Date();
+    return (
+      d.getFullYear() +
+      String(d.getMonth() + 1).padStart(2, '0') +
+      String(d.getDate()).padStart(2, '0') +
+      '-' +
+      String(d.getHours()).padStart(2, '0') +
+      String(d.getMinutes()).padStart(2, '0') +
+      String(d.getSeconds()).padStart(2, '0')
+    );
+  }
+
+  function getOrSeedMockBackups(srv) {
+    var key = (srv && srv.id) || 'default';
+    if (!mockBackupsByServer[key]) {
+      var t1 = new Date(Date.now() - 4 * 3600 * 1000);
+      var t2 = new Date(Date.now() - 28 * 3600 * 1000);
+      var f1 = 'backup-' + formatBackupStampCompact(t1) + '.tar.gz';
+      var f2 = 'backup-' + formatBackupStampCompact(t2) + '.tar.gz';
+      mockBackupsByServer[key] = {
+        config: {
+          enabled: true,
+          intervalHours: 24,
+          retentionCount: 7,
+          github: {
+            enabled: false,
+            repo: '',
+            branch: 'main',
+            dir: 'backups',
+            hasToken: false
+          }
+        },
+        items: [
+          {
+            id: f1,
+            filename: f1,
+            sizeBytes: 184320,
+            createdAt: t1.toISOString(),
+            sha256: 'a84c91e307d52b6f1940e82c7d1a5b93c4e2f1089d3b7a6c5e1f2049b8a7c6d5',
+            githubSynced: false
+          },
+          {
+            id: f2,
+            filename: f2,
+            sizeBytes: 176128,
+            createdAt: t2.toISOString(),
+            sha256: '5c2e9f1b4a807d3e6c1a90f2b4d8e7c3a1f5092b6d4c8e1a3f7b902d5e6c4a18',
+            githubSynced: false
+          }
+        ]
+      };
+    }
+    return mockBackupsByServer[key];
+  }
+
+  function normalizeBackupArchiveItem(raw) {
+    var a = (raw && typeof raw === 'object') ? raw : {};
+    var fname = String(a.filename || a.name || a.id || 'backup.tar.gz').trim() || 'backup.tar.gz';
+    return Object.assign({}, a, {
+      id: String(a.id || fname),
+      filename: fname,
+      sizeBytes: Number(a.sizeBytes !== undefined ? a.sizeBytes : (a.size || a.bytes || 0)) || 0,
+      createdAt: a.createdAt || a.ts || a.mtime || new Date().toISOString(),
+      sha256: String(a.sha256 || a.hash || ''),
+      githubSynced: Boolean(a.githubSynced || a.pushedToGithub)
+    });
+  }
+
+  function normalizeBackupsEnvelope(raw, fallbackConfig) {
+    var d = (raw && typeof raw === 'object') ? raw : {};
+    var rawCfg = (d.config && typeof d.config === 'object') ? d.config : (fallbackConfig || {});
+    var gh = (rawCfg.github && typeof rawCfg.github === 'object') ? rawCfg.github : {};
+    var repo = String(gh.repo || rawCfg.githubRepo || '').trim();
+    var config = Object.assign({}, rawCfg, {
+      enabled: rawCfg.enabled !== undefined ? Boolean(rawCfg.enabled) : true,
+      intervalHours: Math.max(1, Number(rawCfg.intervalHours || rawCfg.interval) || 24),
+      retentionCount: Math.max(1, Number(rawCfg.retentionCount || rawCfg.maxBackups || rawCfg.keepCount) || 7),
+      github: Object.assign({}, gh, {
+        enabled: gh.enabled !== undefined ? Boolean(gh.enabled) : Boolean(repo),
+        repo: repo,
+        branch: String(gh.branch || rawCfg.githubBranch || 'main').trim() || 'main',
+        dir: String(gh.dir || gh.subDir || gh.path || rawCfg.githubDir || 'backups').trim() || 'backups',
+        hasToken: Boolean(
+          gh.hasToken ||
+          gh.tokenMasked ||
+          rawCfg.hasGithubToken ||
+          (typeof gh.token === 'string' && gh.token.length > 0) ||
+          (typeof rawCfg.githubToken === 'string' && rawCfg.githubToken.length > 0)
+        )
+      })
+    });
+
+    var rawList = Array.isArray(d.items)
+      ? d.items
+      : (Array.isArray(d.backups)
+          ? d.backups
+          : (Array.isArray(d.archives) ? d.archives : []));
+    var list = rawList.map(normalizeBackupArchiveItem);
+
+    return Object.assign({}, d, {
+      ok: true,
+      config: config,
+      items: list,
+      backups: list
+    });
+  }
+
+  adapter.getBackupsInfo = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/backups', { method: 'GET', timeoutMs: 15000 }).then(function (res) {
+        return normalizeBackupsEnvelope(res.data);
+      });
+    }
+    return sleep(110).then(function () {
+      var mockState = getOrSeedMockBackups(srv);
+      return normalizeBackupsEnvelope(cloneJsonSafe(mockState), mockState.config);
+    });
+  };
+
+  adapter.saveBackupConfig = function (serverInput, payload) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var st = getStore();
+    var rawBody = (payload && typeof payload === 'object') ? cloneJsonSafe(payload) : {};
+    if (st && typeof st.resolveVaultReferences === 'function') {
+      if (typeof rawBody.githubToken === 'string' && rawBody.githubToken) {
+        rawBody.githubToken = st.resolveVaultReferences(rawBody.githubToken);
+      }
+      if (rawBody.github && typeof rawBody.github.token === 'string' && rawBody.github.token) {
+        rawBody.github.token = st.resolveVaultReferences(rawBody.github.token);
+      }
+    }
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/backups/config', {
+        method: 'PUT',
+        body: rawBody,
+        timeoutMs: 15000
+      }).then(function (res) {
+        var d = res.data || {};
+        var hasList = Array.isArray(d.items) || Array.isArray(d.backups) || Array.isArray(d.archives);
+        var norm = normalizeBackupsEnvelope(d, rawBody);
+        logConsole('SUCCESS', srv.name, 'backups', '已更新服务端核心资产自动备份策略', 'logs');
+        if (!hasList) {
+          delete norm.items;
+          delete norm.backups;
+        }
+        return norm;
+      });
+    }
+
+    return sleep(140).then(function () {
+      var mockState = getOrSeedMockBackups(srv);
+      var ghIn = (rawBody.github && typeof rawBody.github === 'object') ? rawBody.github : {};
+      var repo = String(ghIn.repo || rawBody.githubRepo || mockState.config.github.repo || '').trim();
+      var hasTok = Boolean(
+        rawBody.githubToken ||
+        ghIn.token ||
+        ghIn.hasToken ||
+        mockState.config.github.hasToken
+      );
+      mockState.config = {
+        enabled: rawBody.enabled !== undefined ? Boolean(rawBody.enabled) : mockState.config.enabled,
+        intervalHours: Math.max(1, Number(rawBody.intervalHours) || mockState.config.intervalHours || 24),
+        retentionCount: Math.max(1, Number(rawBody.retentionCount || rawBody.maxBackups || rawBody.keepCount) || mockState.config.retentionCount || 7),
+        github: {
+          enabled: Boolean(repo),
+          repo: repo,
+          branch: String(ghIn.branch || rawBody.githubBranch || mockState.config.github.branch || 'main').trim() || 'main',
+          dir: String(ghIn.dir || ghIn.subDir || rawBody.githubDir || mockState.config.github.dir || 'backups').trim() || 'backups',
+          hasToken: hasTok
+        }
+      };
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'backups', '[Mock] 已保存服务端自动备份策略', 'logs');
+      return normalizeBackupsEnvelope(cloneJsonSafe(mockState), mockState.config);
+    });
+  };
+
+  adapter.runBackupNow = function (serverInput) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/backups/run', {
+        method: 'POST',
+        body: {},
+        timeoutMs: 60000
+      }).then(function (res) {
+        var d = res.data || {};
+        var created = (d.backup || d.item) ? normalizeBackupArchiveItem(d.backup || d.item) : null;
+        var hasList = Array.isArray(d.items) || Array.isArray(d.backups) || Array.isArray(d.archives);
+        var norm = normalizeBackupsEnvelope(d);
+        logConsole('SUCCESS', srv.name, 'backups', '已创建服务端核心资产快照' + (created ? (': ' + created.filename) : ''), 'logs');
+        var out = Object.assign({}, d, {
+          ok: true,
+          backup: created,
+          item: created
+        });
+        if (hasList) {
+          out.items = norm.items;
+          out.backups = norm.items;
+        }
+        return out;
+      });
+    }
+
+    return sleep(240).then(function () {
+      var mockState = getOrSeedMockBackups(srv);
+      var now = new Date();
+      var fname = 'backup-' + formatBackupStampCompact(now) + '.tar.gz';
+      var created = normalizeBackupArchiveItem({
+        id: fname,
+        filename: fname,
+        sizeBytes: 188416 + Math.floor(Math.random() * 16384),
+        createdAt: now.toISOString(),
+        sha256: generateRandomHex(32),
+        githubSynced: Boolean(mockState.config.github && mockState.config.github.repo && mockState.config.github.hasToken)
+      });
+      mockState.items.unshift(created);
+      var keep = Math.max(1, Number(mockState.config.retentionCount) || 7);
+      if (mockState.items.length > keep) {
+        mockState.items = mockState.items.slice(0, keep);
+      }
+      var list = cloneJsonSafe(mockState.items);
+      logConsole('SUCCESS', (srv && srv.name) || 'mock', 'backups', '[Mock] 已创建服务端快照: ' + fname, 'logs');
+      return {
+        ok: true,
+        config: cloneJsonSafe(mockState.config),
+        backup: cloneJsonSafe(created),
+        item: cloneJsonSafe(created),
+        items: list,
+        backups: list
+      };
+    });
+  };
+
+  adapter.restoreBackup = function (serverInput, backupId) {
+    var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
+    var cleanId = String((backupId && typeof backupId === 'object') ? (backupId.id || backupId.filename) : (backupId || '')).trim();
+    if (!cleanId) {
+      return Promise.reject(new Error('未指定要回滚恢复的快照归档 ID'));
+    }
+
+    if (isLiveMode()) {
+      if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
+      return liveFetch(srv, '/api/backups/restore/' + encodeURIComponent(cleanId), {
+        method: 'POST',
+        body: {},
+        timeoutMs: 60000
+      }).then(function (res) {
+        var d = res.data || {};
+        logConsole('WARN', srv.name, 'backups', '已从服务端快照归档回滚恢复核心状态: ' + cleanId, 'logs');
+        return Object.assign({
+          ok: true,
+          restoredId: cleanId
+        }, d);
+      });
+    }
+
+    return sleep(260).then(function () {
+      var mockState = getOrSeedMockBackups(srv);
+      var found = mockState.items.find(function (x) {
+        return x.id === cleanId || x.filename === cleanId;
+      });
+      if (!found) {
+        throw new Error('未找到指定的服务端备份快照: ' + cleanId);
+      }
+      logConsole('WARN', (srv && srv.name) || 'mock', 'backups', '[Mock] 已从备份快照回滚恢复: ' + found.filename, 'logs');
+      return {
+        ok: true,
+        restoredId: found.id,
+        restored: found.filename
+      };
+    });
   };
 
   global.MCPRelay.adapter = adapter;

@@ -7,6 +7,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { execFile, spawn } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import {
@@ -123,7 +124,18 @@ const CONFIG_FILE = path.join(config.deployRoot, 'agent-config.json');
 const ADMIN_AUTH_FILE = path.join(config.deployRoot, 'admin-auth.json');
 const REGISTRY_FILE = path.join(config.deployRoot, 'registry.json');
 const WORKBENCH_STATE_FILE = path.join(config.deployRoot, 'workbench-state.json');
+const SKILL_PACKAGES_DIR = path.join(config.deployRoot, 'skill-packages');
+const SCOPED_TOKENS_FILE = path.join(config.deployRoot, 'scoped-tokens.json');
+const GATEWAY_GROUPS_FILE = path.join(config.deployRoot, 'gateway-groups.json');
+const AUDIT_LOG_FILE = path.join(config.deployRoot, 'audit-log.jsonl');
+const BACKUP_CONFIG_FILE = path.join(config.deployRoot, 'backup-config.json');
+const AUTO_BACKUPS_DIR = path.join(config.deployRoot, 'auto-backups');
 const CRON_JOBS_FILE = path.join(config.deployRoot, 'cron-jobs.json');
+try {
+  fs.mkdirSync(SKILL_PACKAGES_DIR, { recursive: true, mode: 0o700 });
+} catch {
+  // Deferred until ensureDirectoriesAndToken() if deployRoot is not writable yet
+}
 const INSTANCES_DIR = path.join(config.deployRoot, 'instances');
 const UPLOADS_DIR = path.join(config.deployRoot, 'uploads');
 const MAGPIE_ROOT_DIR = path.join(config.deployRoot, 'magpie-sync');
@@ -145,6 +157,109 @@ const MAX_OPS_FILE_BYTES = 512 * 1024; // 512 KB
 
 /** @type {Array<{ id: string, ts: string, nodeId: string, type: string, actor: string, target: string, status: string, latencyMs: number, detail: string }>} */
 const auditLog = [];
+let auditLogLoaded = false;
+let auditLogSaveQueue = Promise.resolve();
+let auditLogAppendCount = 0;
+/** @type {string[]} */
+const pendingPreloadAuditLines = [];
+
+async function compactAuditLogFileInternal() {
+  const orderedOldestFirst = [...auditLog].slice(0, MAX_AUDIT_EVENTS).reverse();
+  const payload = orderedOldestFirst.length > 0
+    ? `${orderedOldestFirst.map((item) => JSON.stringify(item)).join('\n')}\n`
+    : '';
+  const tmpPath = `${AUDIT_LOG_FILE}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  await fsp.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+  await fsp.rename(tmpPath, AUDIT_LOG_FILE);
+  if (process.platform !== 'win32') {
+    await fsp.chmod(AUDIT_LOG_FILE, 0o600).catch(() => {});
+  }
+}
+
+function enqueueAuditLogLinePersist(line) {
+  if (!auditLogLoaded) {
+    if (pendingPreloadAuditLines.length < MAX_AUDIT_EVENTS) {
+      pendingPreloadAuditLines.push(line);
+    }
+    return;
+  }
+  auditLogSaveQueue = auditLogSaveQueue
+    .then(async () => {
+      auditLogAppendCount += 1;
+      if (auditLogAppendCount >= 200) {
+        auditLogAppendCount = 0;
+        await compactAuditLogFileInternal();
+      } else {
+        await fsp.appendFile(AUDIT_LOG_FILE, line, { encoding: 'utf8', mode: 0o600 });
+      }
+    })
+    .catch((err) => {
+      console.warn('[mcp-relay-agent] Failed to persist audit-log.jsonl:', err?.message || err);
+    });
+}
+
+async function loadAuditLog() {
+  const prebootEvents = auditLog.splice(0, auditLog.length);
+  const historicalOldestFirst = [];
+  let rawLinesCount = 0;
+
+  try {
+    const raw = await fsp.readFile(AUDIT_LOG_FILE, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      rawLinesCount += 1;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string' && typeof parsed.ts === 'string') {
+          historicalOldestFirst.push(parsed);
+        }
+      } catch {
+        // Ignore malformed tail line
+      }
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      console.warn('[mcp-relay-agent] Failed to load audit-log.jsonl:', err?.message || err);
+    }
+  }
+
+  const seenIds = new Set();
+  for (const ev of prebootEvents) {
+    if (ev && ev.id && !seenIds.has(ev.id)) {
+      seenIds.add(ev.id);
+      auditLog.push(ev);
+    }
+  }
+  for (let i = historicalOldestFirst.length - 1; i >= 0 && auditLog.length < MAX_AUDIT_EVENTS; i--) {
+    const ev = historicalOldestFirst[i];
+    if (!seenIds.has(ev.id)) {
+      seenIds.add(ev.id);
+      auditLog.push(ev);
+    }
+  }
+  if (auditLog.length > MAX_AUDIT_EVENTS) {
+    auditLog.length = MAX_AUDIT_EVENTS;
+  }
+
+  auditLogLoaded = true;
+  const bufferedLines = pendingPreloadAuditLines.splice(0, pendingPreloadAuditLines.length);
+  if (rawLinesCount > MAX_AUDIT_EVENTS * 2) {
+    auditLogSaveQueue = auditLogSaveQueue
+      .then(() => compactAuditLogFileInternal())
+      .catch((err) => {
+        console.warn('[mcp-relay-agent] Failed to compact audit-log.jsonl:', err?.message || err);
+      });
+  } else if (bufferedLines.length > 0) {
+    const chunk = bufferedLines.join('');
+    auditLogSaveQueue = auditLogSaveQueue
+      .then(() => fsp.appendFile(AUDIT_LOG_FILE, chunk, { encoding: 'utf8', mode: 0o600 }))
+      .catch((err) => {
+        console.warn('[mcp-relay-agent] Failed to flush buffered audit-log.jsonl lines:', err?.message || err);
+      });
+  }
+}
 
 function recordAudit({ type, actor, target, status = 'ok', latencyMs = 0, detail = '' }) {
   const normalizedStatus = ['ok', 'warn', 'error'].includes(status) ? status : 'ok';
@@ -163,6 +278,7 @@ function recordAudit({ type, actor, target, status = 'ok', latencyMs = 0, detail
   if (auditLog.length > MAX_AUDIT_EVENTS) {
     auditLog.length = MAX_AUDIT_EVENTS;
   }
+  enqueueAuditLogLinePersist(`${JSON.stringify(ev)}\n`);
   return ev;
 }
 
@@ -193,6 +309,9 @@ function getClientIp(req) {
 }
 
 function getRequestActor(req, urlObj = null) {
+  if (req?.authRole === 'scoped' && req?.scopedToken) {
+    return `token:${req.scopedToken.name || req.scopedToken.id}@${getClientIp(req)}`;
+  }
   let effectiveUrl = urlObj;
   if (!effectiveUrl && req?.url) {
     try {
@@ -204,6 +323,10 @@ function getRequestActor(req, urlObj = null) {
   const token = extractRequestToken(req, effectiveUrl, true);
   const sess = verifySessionToken(token);
   if (sess && sess.u) return `session:${sess.u}`;
+  const scopedMatch = findMatchingScopedToken(token);
+  if (scopedMatch.valid && scopedMatch.record) {
+    return `token:${scopedMatch.record.name || scopedMatch.record.id}@${getClientIp(req)}`;
+  }
   const ip = getClientIp(req);
   return token ? `bearer@${ip}` : `anon@${ip}`;
 }
@@ -616,19 +739,419 @@ function syncSelfHostServerFields(stateObj) {
   return stateObj;
 }
 
+const WORKBENCH_PATCHABLE_DOMAINS = new Set([
+  'settings',
+  'activeServerId',
+  'servers',
+  'mcps',
+  'skills',
+  'agentRules',
+  'agentProfiles',
+  'vaultSecrets',
+  'cronJobs',
+  'playgroundHistory',
+  'auditEvents',
+  'alertWebhooks',
+  'catalogCustom',
+  'aiConfig',
+  'aiReports',
+  'console',
+]);
+
+function normalizeSkillPackageSlug(rawVal, fallbackId = '') {
+  const candidate = String(rawVal || fallbackId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120);
+  if (!candidate || candidate === '.' || candidate === '..') {
+    return `skill-${sha256Buffer(String(rawVal || fallbackId || 'unnamed')).toString('hex').slice(0, 10)}`;
+  }
+  return candidate;
+}
+
+function estimateSkillFileBytes(f) {
+  if (typeof f?.bytes === 'number' && Number.isFinite(f.bytes) && f.bytes >= 0) {
+    return f.bytes;
+  }
+  if (typeof f?.content === 'string') {
+    return f.encoding === 'base64'
+      ? Buffer.byteLength(f.content, 'base64')
+      : Buffer.byteLength(f.content, 'utf8');
+  }
+  return 0;
+}
+
+function filterSkillBloatFiles(slug, rawFiles) {
+  if (!Array.isArray(rawFiles)) return [];
+  const isVividSkill =
+    slug === 'vivid-illustration-skill' || slug.includes('vivid-illustration');
+  if (!isVividSkill || rawFiles.length <= 200) {
+    return rawFiles;
+  }
+  return rawFiles.filter((f) => {
+    if (!f || typeof f !== 'object') return false;
+    const normPath = String(f.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normPath) return false;
+    const lowerBase = path.posix.basename(normPath).toLowerCase();
+    if (/(^|\/)(architecture|catalog|workbench)\//i.test(normPath)) {
+      if (lowerBase !== 'readme.md' && lowerBase !== 'index.html') {
+        return false;
+      }
+    }
+    const bytes = estimateSkillFileBytes(f);
+    if (bytes > 128 * 1024 && lowerBase !== 'skill.md' && lowerBase !== 'readme.md') {
+      return false;
+    }
+    return true;
+  });
+}
+
+function isSkillMdPreviewPath(relPath) {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  return clean.toLowerCase() === 'skill.md';
+}
+
+function stateHasInlineSkillBloat(stateObj) {
+  if (!stateObj || !Array.isArray(stateObj.skills)) return false;
+  for (const sk of stateObj.skills) {
+    if (!sk || !Array.isArray(sk.files)) continue;
+    if (sk.files.length > 200) return true;
+    for (const f of sk.files) {
+      if (!f || typeof f !== 'object') continue;
+      if (!f.offloaded && typeof f.content === 'string') {
+        if (!isSkillMdPreviewPath(f.path) || Buffer.byteLength(f.content, 'utf8') > 8192) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+async function readExistingSkillPackageFilesMap(pkgPath) {
+  const map = new Map();
+  try {
+    const raw = await fsp.readFile(pkgPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.files)) {
+      for (const f of parsed.files) {
+        if (f && typeof f === 'object' && typeof f.path === 'string') {
+          const clean = f.path.replace(/\\/g, '/').replace(/^\/+/, '');
+          if (clean) map.set(clean, f);
+        }
+      }
+    }
+  } catch {
+    // Package file does not exist yet
+  }
+  return map;
+}
+
+async function offloadAndSlimWorkbenchSkills(state) {
+  if (!state || typeof state !== 'object') return state;
+  if (!Array.isArray(state.skills) || state.skills.length === 0) return state;
+
+  await fsp.mkdir(SKILL_PACKAGES_DIR, { recursive: true, mode: 0o700 });
+  const slimSkills = [];
+
+  for (const sk of state.skills) {
+    if (!sk || typeof sk !== 'object') {
+      slimSkills.push(sk);
+      continue;
+    }
+
+    const slug = normalizeSkillPackageSlug(sk.slug, sk.id || sk.name);
+    const pkgPath = path.join(SKILL_PACKAGES_DIR, `${slug}.json`);
+    const rawFiles = filterSkillBloatFiles(slug, Array.isArray(sk.files) ? sk.files : []);
+
+    const hasInlineContent = rawFiles.some(
+      (f) => f && typeof f === 'object' && !f.offloaded && typeof f.content === 'string'
+    );
+    const hasOffloadedStubs = rawFiles.some(
+      (f) => f && typeof f === 'object' && f.offloaded && typeof f.content !== 'string'
+    );
+    const hasNonPreviewInline = rawFiles.some(
+      (f) =>
+        f &&
+        typeof f === 'object' &&
+        !f.offloaded &&
+        typeof f.content === 'string' &&
+        (!isSkillMdPreviewPath(f.path) || Buffer.byteLength(f.content, 'utf8') > 8192)
+    );
+
+    const pkgExists = fs.existsSync(pkgPath);
+
+    if (hasInlineContent && (hasNonPreviewInline || !pkgExists || !hasOffloadedStubs)) {
+      const existingMap = hasOffloadedStubs ? await readExistingSkillPackageFilesMap(pkgPath) : new Map();
+      const fullFiles = [];
+
+      for (const f of rawFiles) {
+        if (!f || typeof f !== 'object') continue;
+        const cleanPath = String(f.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanPath) continue;
+        if (!f.offloaded && typeof f.content === 'string') {
+          const encoding = f.encoding === 'base64' ? 'base64' : 'utf8';
+          const bytes = estimateSkillFileBytes(f);
+          fullFiles.push({
+            path: cleanPath,
+            content: f.content,
+            encoding,
+            bytes,
+          });
+        } else if (existingMap.has(cleanPath)) {
+          fullFiles.push(existingMap.get(cleanPath));
+        } else {
+          fullFiles.push({
+            path: cleanPath,
+            content: typeof f.content === 'string' ? f.content : '',
+            encoding: f.encoding === 'base64' ? 'base64' : 'utf8',
+            bytes: estimateSkillFileBytes(f),
+          });
+        }
+      }
+
+      const computedHash =
+        sk.hash ||
+        (fullFiles.some((x) => typeof x.content === 'string' && x.content.length > 0)
+          ? computeSkillFilesHash(fullFiles)
+          : '');
+
+      await writeSecureJsonAtomic(pkgPath, {
+        slug,
+        hash: computedHash,
+        updatedAt: sk.updatedAt || new Date().toISOString(),
+        files: fullFiles,
+      });
+    } else if (hasInlineContent && hasOffloadedStubs && pkgExists) {
+      // Client sent slimmed skill where only inline SKILL.md preview has content; sync SKILL.md edit if changed
+      const previewFile = rawFiles.find(
+        (f) => f && !f.offloaded && typeof f.content === 'string' && isSkillMdPreviewPath(f.path)
+      );
+      if (previewFile) {
+        const existingMap = await readExistingSkillPackageFilesMap(pkgPath);
+        const cleanPreviewPath = String(previewFile.path || 'SKILL.md').replace(/\\/g, '/').replace(/^\/+/, '');
+        const prevEntry = existingMap.get(cleanPreviewPath) || existingMap.get('SKILL.md');
+        if (prevEntry && prevEntry.content !== previewFile.content) {
+          const updatedFull = [];
+          for (const f of rawFiles) {
+            if (!f || typeof f !== 'object') continue;
+            const cleanPath = String(f.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+            if (!cleanPath) continue;
+            if (isSkillMdPreviewPath(cleanPath) && typeof previewFile.content === 'string') {
+              updatedFull.push({
+                path: cleanPath,
+                content: previewFile.content,
+                encoding: previewFile.encoding || 'utf8',
+                bytes: Buffer.byteLength(previewFile.content, 'utf8'),
+              });
+            } else if (existingMap.has(cleanPath)) {
+              updatedFull.push(existingMap.get(cleanPath));
+            }
+          }
+          if (updatedFull.length > 0) {
+            await writeSecureJsonAtomic(pkgPath, {
+              slug,
+              hash: sk.hash || computeSkillFilesHash(updatedFull),
+              updatedAt: sk.updatedAt || new Date().toISOString(),
+              files: updatedFull,
+            });
+          }
+        }
+      }
+    }
+
+    const slimFiles = [];
+    for (const f of rawFiles) {
+      if (!f || typeof f !== 'object') continue;
+      const cleanPath = String(f.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!cleanPath) continue;
+      const encoding = f.encoding || 'utf8';
+      const bytes = estimateSkillFileBytes(f);
+
+      if (
+        isSkillMdPreviewPath(cleanPath) &&
+        typeof f.content === 'string' &&
+        Buffer.byteLength(f.content, 'utf8') <= 8192
+      ) {
+        slimFiles.push({
+          path: cleanPath,
+          content: f.content,
+          encoding,
+          bytes,
+        });
+      } else {
+        slimFiles.push({
+          path: cleanPath,
+          encoding,
+          bytes,
+          offloaded: true,
+        });
+      }
+    }
+
+    slimSkills.push({
+      ...sk,
+      slug: sk.slug || slug,
+      files: slimFiles,
+      filesOffloaded: true,
+      fileCount: slimFiles.length,
+    });
+  }
+
+  return {
+    ...state,
+    skills: slimSkills,
+  };
+}
+
+async function maybeOffloadWorkbenchStateOnBoot() {
+  try {
+    const st = await fsp.stat(WORKBENCH_STATE_FILE);
+    if (!st.isFile()) return;
+    const raw = await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8');
+    const record = JSON.parse(raw);
+    if (!record || !record.state || typeof record.state !== 'object') return;
+    if (st.size > 512 * 1024 || stateHasInlineSkillBloat(record.state)) {
+      const slimState = await offloadAndSlimWorkbenchSkills(syncSelfHostServerFields(record.state));
+      const nextRecord = {
+        ...record,
+        version: record.version || 2,
+        revision: Number(record.revision) || 1,
+        state: slimState,
+      };
+      const newBytes = await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, nextRecord);
+      console.log(
+        `[mcp-relay-agent] Offloaded inline skill packages on boot: workbench-state.json ${(st.size / 1024).toFixed(1)} KB -> ${(newBytes / 1024).toFixed(1)} KB`
+      );
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      console.warn('[mcp-relay-agent] Boot workbench-state offload check warning:', err?.message || err);
+    }
+  }
+}
+
+async function loadSingleSkillPackageBySlug(rawSlug, cachedFallbackStateRef = { loaded: false, state: null }) {
+  const slug = normalizeSkillPackageSlug(rawSlug);
+  const pkgPath = path.join(SKILL_PACKAGES_DIR, `${slug}.json`);
+  try {
+    const raw = await fsp.readFile(pkgPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.files)) {
+      return {
+        slug,
+        hash: String(parsed.hash || ''),
+        files: parsed.files,
+      };
+    }
+  } catch {
+    // Fall back to workbench-state.json if not yet offloaded
+  }
+
+  if (!cachedFallbackStateRef.loaded) {
+    cachedFallbackStateRef.loaded = true;
+    try {
+      const rawState = await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8');
+      const parsedRecord = JSON.parse(rawState);
+      cachedFallbackStateRef.state = parsedRecord?.state || null;
+    } catch {
+      cachedFallbackStateRef.state = null;
+    }
+  }
+
+  const skills = Array.isArray(cachedFallbackStateRef.state?.skills)
+    ? cachedFallbackStateRef.state.skills
+    : [];
+  const matched = skills.find(
+    (sk) => sk && normalizeSkillPackageSlug(sk.slug, sk.id || sk.name) === slug
+  );
+  if (matched) {
+    return {
+      slug,
+      hash: String(matched.hash || ''),
+      files: Array.isArray(matched.files) ? matched.files : [],
+    };
+  }
+  return null;
+}
+
+async function handleGetWorkbenchSkillFiles(req, res, rawSlug, corsHeaders) {
+  const pkg = await loadSingleSkillPackageBySlug(rawSlug);
+  if (!pkg) {
+    throw new HttpError(404, `Skill package "${rawSlug}" not found`);
+  }
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      slug: pkg.slug,
+      hash: pkg.hash,
+      files: pkg.files,
+    },
+    corsHeaders
+  );
+}
+
+async function handleBatchGetWorkbenchSkillFiles(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  const rawSlugs = Array.isArray(body?.slugs) ? body.slugs : [];
+  const packages = {};
+  const fallbackRef = { loaded: false, state: null };
+
+  for (const item of rawSlugs.slice(0, 200)) {
+    const key = String(item || '').trim();
+    if (!key) continue;
+    const pkg = await loadSingleSkillPackageBySlug(key, fallbackRef);
+    if (pkg) {
+      packages[key] = {
+        hash: pkg.hash,
+        files: pkg.files,
+      };
+      if (pkg.slug !== key && !packages[pkg.slug]) {
+        packages[pkg.slug] = {
+          hash: pkg.hash,
+          files: pkg.files,
+        };
+      }
+    }
+  }
+
+  sendJson(res, 200, { ok: true, packages }, corsHeaders);
+}
+
 async function handleGetWorkbenchState(req, res, corsHeaders) {
   try {
     const raw = await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8');
+    const rawByteLen = Buffer.byteLength(raw, 'utf8');
     const record = JSON.parse(raw);
-    const hydratedState = record.state ? syncSelfHostServerFields(record.state) : null;
+    let hydratedState = record.state ? syncSelfHostServerFields(record.state) : null;
+    const revision = Number(record.revision) || 1;
+    const updatedAt = record.updatedAt || null;
+
+    if (hydratedState && (rawByteLen > 512 * 1024 || stateHasInlineSkillBloat(hydratedState))) {
+      hydratedState = await offloadAndSlimWorkbenchSkills(hydratedState);
+      await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, {
+        ...record,
+        version: record.version || 2,
+        revision,
+        updatedAt,
+        state: hydratedState,
+      });
+    }
+
     sendJson(
       res,
       200,
       {
         ok: true,
         exists: true,
-        revision: Number(record.revision) || 1,
-        updatedAt: record.updatedAt || null,
+        revision,
+        updatedAt,
         state: hydratedState,
       },
       corsHeaders
@@ -1071,6 +1594,36 @@ async function handleGatewayInfo(req, res, corsHeaders) {
   );
 }
 
+function preserveNewerSkillsFromPrevState(prevSkills, incomingSkills) {
+  if (!Array.isArray(prevSkills) || prevSkills.length === 0) {
+    return Array.isArray(incomingSkills) ? incomingSkills : [];
+  }
+  if (!Array.isArray(incomingSkills)) {
+    return prevSkills;
+  }
+
+  const prevByKey = new Map();
+  for (const sk of prevSkills) {
+    if (!sk || typeof sk !== 'object') continue;
+    const slugKey = normalizeSkillPackageSlug(sk.slug, sk.id || sk.name);
+    prevByKey.set(`slug:${slugKey}`, sk);
+    if (sk.id) prevByKey.set(`id:${sk.id}`, sk);
+  }
+
+  return incomingSkills.map((incSk) => {
+    if (!incSk || typeof incSk !== 'object') return incSk;
+    const slugKey = normalizeSkillPackageSlug(incSk.slug, incSk.id || incSk.name);
+    const prevSk = (incSk.id && prevByKey.get(`id:${incSk.id}`)) || prevByKey.get(`slug:${slugKey}`);
+    if (!prevSk) return incSk;
+    const prevTs = Date.parse(prevSk.updatedAt || '');
+    const incTs = Date.parse(incSk.updatedAt || '');
+    if (Number.isFinite(prevTs) && (!Number.isFinite(incTs) || prevTs > incTs)) {
+      return prevSk;
+    }
+    return incSk;
+  });
+}
+
 async function handlePutWorkbenchState(req, res, corsHeaders) {
   const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
   if (!body || typeof body !== 'object' || !body.state || typeof body.state !== 'object') {
@@ -1078,23 +1631,167 @@ async function handlePutWorkbenchState(req, res, corsHeaders) {
   }
 
   let prevRevision = 0;
+  let prevRecord = null;
   try {
     const prevRaw = await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8');
-    const prev = JSON.parse(prevRaw);
-    prevRevision = Number(prev.revision) || 0;
+    prevRecord = JSON.parse(prevRaw);
+    prevRevision = Number(prevRecord?.revision) || 0;
   } catch {
     prevRevision = 0;
+    prevRecord = null;
+  }
+
+  const hasBaseRevision = typeof body.baseRevision === 'number' && body.baseRevision > 0;
+  if (hasBaseRevision && prevRevision > body.baseRevision && !body.force) {
+    const hydratedPrevState = prevRecord?.state
+      ? await offloadAndSlimWorkbenchSkills(syncSelfHostServerFields(prevRecord.state))
+      : null;
+    sendJson(
+      res,
+      409,
+      {
+        ok: false,
+        code: 'REVISION_CONFLICT',
+        error: `Workbench state revision conflict (baseRevision=${body.baseRevision}, currentRevision=${prevRevision})`,
+        currentRevision: prevRevision,
+        revision: prevRevision,
+        updatedAt: prevRecord?.updatedAt || null,
+        state: hydratedPrevState,
+      },
+      corsHeaders
+    );
+    return;
+  }
+
+  const incomingCopy = { ...body.state };
+  if (!hasBaseRevision && !body.force && prevRecord?.state) {
+    incomingCopy.skills = preserveNewerSkillsFromPrevState(
+      prevRecord.state.skills,
+      incomingCopy.skills
+    );
   }
 
   const nextRevision = prevRevision + 1;
-  const updatedAt = typeof body.updatedAt === 'string' ? body.updatedAt : new Date().toISOString();
-  const normalizedState = syncSelfHostServerFields(body.state);
+  const updatedAt = typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : new Date().toISOString();
+  const normalizedState = await offloadAndSlimWorkbenchSkills(syncSelfHostServerFields(incomingCopy));
   const record = {
     version: 2,
     revision: nextRevision,
     updatedAt,
     clientId: typeof body.clientId === 'string' ? body.clientId : null,
     state: normalizedState,
+  };
+
+  const bytes = await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, record);
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      revision: nextRevision,
+      updatedAt,
+      bytes,
+    },
+    corsHeaders
+  );
+}
+
+async function handlePatchWorkbenchState(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
+  if (!body || typeof body !== 'object') {
+    throw new HttpError(400, 'Request body must be a JSON object');
+  }
+
+  let prevRevision = 0;
+  let prevState = null;
+  try {
+    const prevRaw = await fsp.readFile(WORKBENCH_STATE_FILE, 'utf8');
+    const prevRecord = JSON.parse(prevRaw);
+    prevRevision = Number(prevRecord?.revision) || 0;
+    prevState = prevRecord?.state && typeof prevRecord.state === 'object' ? prevRecord.state : null;
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw new HttpError(500, `Failed to read existing workbench state: ${err.message}`);
+    }
+  }
+
+  if (!prevState) {
+    prevState = await createDefaultSeededWorkbenchState();
+  }
+
+  const nextState = { ...prevState };
+  const domains = body.domains && typeof body.domains === 'object' && !Array.isArray(body.domains)
+    ? body.domains
+    : {};
+
+  for (const [domainKey, domainVal] of Object.entries(domains)) {
+    if (!WORKBENCH_PATCHABLE_DOMAINS.has(domainKey) || domainVal === undefined) continue;
+    if (
+      (domainKey === 'settings' || domainKey === 'aiConfig' || domainKey === 'console') &&
+      domainVal &&
+      typeof domainVal === 'object' &&
+      !Array.isArray(domainVal) &&
+      nextState[domainKey] &&
+      typeof nextState[domainKey] === 'object' &&
+      !Array.isArray(nextState[domainKey])
+    ) {
+      nextState[domainKey] = { ...nextState[domainKey], ...domainVal };
+    } else if (
+      domainKey === 'skills' &&
+      typeof body.baseRevision === 'number' &&
+      body.baseRevision > 0 &&
+      prevRevision > body.baseRevision &&
+      !body.force
+    ) {
+      nextState.skills = preserveNewerSkillsFromPrevState(prevState.skills, domainVal);
+    } else {
+      nextState[domainKey] = domainVal;
+    }
+  }
+
+  if (Array.isArray(body.deletedSkillIds) && body.deletedSkillIds.length > 0) {
+    const delSet = new Set(
+      body.deletedSkillIds.map((x) => String(x || '').trim()).filter(Boolean)
+    );
+    const currentSkills = Array.isArray(nextState.skills) ? nextState.skills : [];
+    nextState.skills = currentSkills.filter((sk) => {
+      if (!sk || typeof sk !== 'object') return false;
+      const skId = String(sk.id || '').trim();
+      const skSlug = String(sk.slug || '').trim();
+      const normSlug = normalizeSkillPackageSlug(sk.slug, sk.id || sk.name);
+      return !(delSet.has(skId) || delSet.has(skSlug) || delSet.has(normSlug));
+    });
+  }
+
+  if (Array.isArray(body.upsertedSkills) && body.upsertedSkills.length > 0) {
+    const skillsList = Array.isArray(nextState.skills) ? [...nextState.skills] : [];
+    for (const incomingSk of body.upsertedSkills) {
+      if (!incomingSk || typeof incomingSk !== 'object') continue;
+      const incSlug = normalizeSkillPackageSlug(incomingSk.slug, incomingSk.id || incomingSk.name);
+      const matchIdx = skillsList.findIndex((existingSk) => {
+        if (!existingSk || typeof existingSk !== 'object') return false;
+        if (incomingSk.id && existingSk.id && existingSk.id === incomingSk.id) return true;
+        return normalizeSkillPackageSlug(existingSk.slug, existingSk.id || existingSk.name) === incSlug;
+      });
+      if (matchIdx !== -1) {
+        skillsList[matchIdx] = { ...skillsList[matchIdx], ...incomingSk };
+      } else {
+        skillsList.push(incomingSk);
+      }
+    }
+    nextState.skills = skillsList;
+  }
+
+  const nextRevision = prevRevision + 1;
+  const updatedAt = typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : new Date().toISOString();
+  const slimmedState = await offloadAndSlimWorkbenchSkills(syncSelfHostServerFields(nextState));
+  const record = {
+    version: 2,
+    revision: nextRevision,
+    updatedAt,
+    clientId: typeof body.clientId === 'string' ? body.clientId : null,
+    state: slimmedState,
   };
 
   const bytes = await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, record);
@@ -1433,6 +2130,8 @@ async function handleDeleteRemoteSkill(req, res, slug, urlObj, corsHeaders) {
 async function ensureDirectoriesAndToken() {
   await fsp.mkdir(config.deployRoot, { recursive: true });
   await fsp.mkdir(INSTANCES_DIR, { recursive: true });
+  await fsp.mkdir(SKILL_PACKAGES_DIR, { recursive: true, mode: 0o700 });
+  await fsp.mkdir(AUTO_BACKUPS_DIR, { recursive: true, mode: 0o700 });
 
   if (!config.token) {
     try {
@@ -1492,6 +2191,10 @@ function sha256Buffer(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest();
 }
 
+function sha256Hex(value) {
+  return sha256Buffer(value).toString('hex');
+}
+
 function timingSafeTokenEquals(provided, expected) {
   if (typeof provided !== 'string' || typeof expected !== 'string') return false;
   if (!provided || !expected) return false;
@@ -1500,14 +2203,35 @@ function timingSafeTokenEquals(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function extractRequestToken(req, urlObj, allowQueryFallback = false) {
-  const authHeader = req.headers.authorization;
+function extractBasicAuthCredentials(req) {
+  const authHeader = req?.headers?.authorization;
+  if (typeof authHeader !== 'string') return null;
+  const basicMatch = authHeader.match(/^\s*Basic\s+([A-Za-z0-9+/=_-]+)\s*$/i);
+  if (!basicMatch || !basicMatch[1]) return null;
+  let decoded = '';
+  try {
+    decoded = Buffer.from(basicMatch[1], 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+  const colonIdx = decoded.indexOf(':');
+  if (colonIdx === -1) {
+    return { username: decoded, password: '' };
+  }
+  return {
+    username: decoded.slice(0, colonIdx),
+    password: decoded.slice(colonIdx + 1),
+  };
+}
+
+function extractRequestToken(req, urlObj, allowQueryFallback = false, allowBasicFallback = true) {
+  const authHeader = req?.headers?.authorization;
   if (typeof authHeader === 'string') {
     const match = authHeader.match(/^\s*Bearer\s+(.+?)\s*$/i);
-    if (match && match[1]) return match[1];
+    if (match && match[1]) return match[1].trim();
   }
 
-  const relayHeader = req.headers['x-mcp-relay-token'];
+  const relayHeader = req?.headers?.['x-mcp-relay-token'];
   if (typeof relayHeader === 'string' && relayHeader.trim()) {
     return relayHeader.trim();
   }
@@ -1517,7 +2241,332 @@ function extractRequestToken(req, urlObj, allowQueryFallback = false) {
     if (qToken && qToken.trim()) return qToken.trim();
   }
 
+  if (allowBasicFallback) {
+    const basic = extractBasicAuthCredentials(req);
+    if (basic) {
+      const candidate = (basic.password || basic.username || '').trim();
+      if (candidate) return candidate;
+    }
+  }
+
   return '';
+}
+
+/* ---- Scoped Client API Tokens (<deployRoot>/scoped-tokens.json) ---- */
+
+const VALID_SCOPED_TOKEN_SCOPES = new Set(['mcp:call', 'webdav:rw', 'webdav:ro']);
+/** @type {Map<string, any>} */
+const scopedTokens = new Map();
+let scopedTokensSaveQueue = Promise.resolve();
+let debouncedScopedTokensTimer = null;
+
+function serializeScopedTokenPublic(rec) {
+  const { tokenHash: _omit, ...publicItem } = rec;
+  return publicItem;
+}
+
+function normalizeTokenScopes(rawScopes, fallbackDefault = ['mcp:call']) {
+  if (rawScopes === undefined || rawScopes === null) {
+    return [...fallbackDefault];
+  }
+  if (!Array.isArray(rawScopes)) {
+    throw new HttpError(400, '"scopes" must be an array of scope strings');
+  }
+  const normalized = [
+    ...new Set(
+      rawScopes
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter((s) => VALID_SCOPED_TOKEN_SCOPES.has(s))
+    ),
+  ];
+  if (normalized.length === 0) {
+    throw new HttpError(
+      400,
+      'At least one valid scope is required ("mcp:call", "webdav:rw", or "webdav:ro")'
+    );
+  }
+  return normalized;
+}
+
+function normalizeAllowedMcps(rawAllowed) {
+  if (rawAllowed === undefined || rawAllowed === null) {
+    return ['*'];
+  }
+  if (!Array.isArray(rawAllowed)) {
+    throw new HttpError(400, '"allowedMcps" must be an array of MCP slugs or ["*"]');
+  }
+  const cleaned = [
+    ...new Set(
+      rawAllowed
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean)
+    ),
+  ];
+  if (cleaned.length === 0 || cleaned.includes('*')) {
+    return ['*'];
+  }
+  return cleaned;
+}
+
+async function loadScopedTokens() {
+  scopedTokens.clear();
+  let parsed;
+  try {
+    const raw = await fsp.readFile(SCOPED_TOKENS_FILE, 'utf8');
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    console.warn('[mcp-relay-agent] Failed to load scoped-tokens.json:', err?.message || err);
+    return;
+  }
+  const list = Array.isArray(parsed?.tokens) ? parsed.tokens : [];
+  for (const item of list) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.id !== 'string' ||
+      typeof item.tokenHash !== 'string' ||
+      !/^[0-9a-fA-F]{64}$/.test(item.tokenHash)
+    ) {
+      continue;
+    }
+    const scopes = Array.isArray(item.scopes)
+      ? item.scopes.filter((s) => VALID_SCOPED_TOKEN_SCOPES.has(s))
+      : ['mcp:call'];
+    scopedTokens.set(item.id, {
+      id: item.id,
+      name: String(item.name || item.id).trim() || item.id,
+      prefix: String(item.prefix || 'anx_client_...'),
+      tokenHash: item.tokenHash.toLowerCase(),
+      scopes: scopes.length > 0 ? scopes : ['mcp:call'],
+      allowedMcps: Array.isArray(item.allowedMcps) && item.allowedMcps.length > 0
+        ? item.allowedMcps.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+        : ['*'],
+      expiresAt: typeof item.expiresAt === 'string' && item.expiresAt ? item.expiresAt : null,
+      createdAt: item.createdAt || new Date().toISOString(),
+      lastUsedAt: item.lastUsedAt || null,
+      lastIp: item.lastIp || null,
+      callCount: Number(item.callCount) || 0,
+      enabled: item.enabled !== false,
+    });
+  }
+}
+
+function saveScopedTokens() {
+  if (debouncedScopedTokensTimer) {
+    clearTimeout(debouncedScopedTokensTimer);
+    debouncedScopedTokensTimer = null;
+  }
+  scopedTokensSaveQueue = scopedTokensSaveQueue
+    .then(async () => {
+      await writeSecureJsonAtomic(SCOPED_TOKENS_FILE, {
+        tokens: [...scopedTokens.values()],
+      });
+    })
+    .catch((err) => {
+      console.error('[mcp-relay-agent] Failed to save scoped-tokens.json:', err?.message || err);
+    });
+  return scopedTokensSaveQueue;
+}
+
+function scheduleScopedTokensSave(delayMs = 2500) {
+  if (shuttingDown) return;
+  if (debouncedScopedTokensTimer) return;
+  debouncedScopedTokensTimer = setTimeout(() => {
+    debouncedScopedTokensTimer = null;
+    saveScopedTokens();
+  }, delayMs);
+  debouncedScopedTokensTimer.unref?.();
+}
+
+function findMatchingScopedToken(providedToken) {
+  if (!providedToken || typeof providedToken !== 'string') {
+    return { matched: false, valid: false, record: null, reason: '' };
+  }
+  const providedHashBuf = sha256Buffer(providedToken);
+  for (const rec of scopedTokens.values()) {
+    if (!rec || typeof rec.tokenHash !== 'string' || rec.tokenHash.length !== 64) continue;
+    const expectedBuf = Buffer.from(rec.tokenHash, 'hex');
+    if (expectedBuf.length === 32 && crypto.timingSafeEqual(providedHashBuf, expectedBuf)) {
+      if (rec.enabled === false) {
+        return { matched: true, valid: false, record: rec, reason: 'Scoped client token is disabled' };
+      }
+      if (rec.expiresAt) {
+        const expMs = Date.parse(rec.expiresAt);
+        if (Number.isFinite(expMs) && Date.now() > expMs) {
+          return { matched: true, valid: false, record: rec, reason: 'Scoped client token has expired' };
+        }
+      }
+      return { matched: true, valid: true, record: rec, reason: '' };
+    }
+  }
+  return { matched: false, valid: false, record: null, reason: '' };
+}
+
+function authenticateRequestAuth(req, urlObj, allowQueryFallback = false) {
+  const providedToken = extractRequestToken(req, urlObj, allowQueryFallback, true);
+  if (!providedToken) {
+    return { ok: false, role: null, scopedToken: null, error: 'Unauthorized: invalid or missing Bearer token' };
+  }
+  if (isAuthorizedToken(providedToken)) {
+    return { ok: true, role: 'admin', scopedToken: null };
+  }
+  const scoped = findMatchingScopedToken(providedToken);
+  if (scoped.matched) {
+    if (!scoped.valid) {
+      return { ok: false, role: null, scopedToken: null, error: `Unauthorized: ${scoped.reason}` };
+    }
+    return { ok: true, role: 'scoped', scopedToken: scoped.record };
+  }
+  return { ok: false, role: null, scopedToken: null, error: 'Unauthorized: invalid or missing Bearer token' };
+}
+
+function touchScopedTokenUsage(tokenRec, req) {
+  if (!tokenRec) return;
+  tokenRec.callCount = (Number(tokenRec.callCount) || 0) + 1;
+  tokenRec.lastUsedAt = new Date().toISOString();
+  tokenRec.lastIp = getClientIp(req);
+  scheduleScopedTokensSave(2500);
+}
+
+async function handleListScopedTokens(req, res, corsHeaders) {
+  const items = [...scopedTokens.values()].map(serializeScopedTokenPublic);
+  sendJson(res, 200, { ok: true, items }, corsHeaders);
+}
+
+async function handleCreateScopedToken(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  const name = String(body?.name || '').trim();
+  if (!name || name.length > 120) {
+    throw new HttpError(400, 'Token "name" is required (1–120 characters)');
+  }
+  const scopes = normalizeTokenScopes(body?.scopes, ['mcp:call']);
+  const allowedMcps = normalizeAllowedMcps(body?.allowedMcps);
+
+  let expiresAt = null;
+  if (body?.expiresInDays !== undefined && body?.expiresInDays !== null && body?.expiresInDays !== '') {
+    const days = Number(body.expiresInDays);
+    if (!Number.isFinite(days) || days < 0 || days > 36500) {
+      throw new HttpError(400, '"expiresInDays" must be a positive number (or 0/null for no expiration)');
+    }
+    if (days > 0) {
+      expiresAt = new Date(Date.now() + Math.round(days * 86_400_000)).toISOString();
+    }
+  } else if (typeof body?.expiresAt === 'string' && body.expiresAt.trim()) {
+    const parsedExp = Date.parse(body.expiresAt.trim());
+    if (!Number.isFinite(parsedExp)) {
+      throw new HttpError(400, 'Invalid "expiresAt" ISO date');
+    }
+    expiresAt = new Date(parsedExp).toISOString();
+  }
+
+  const rawToken = `anx_client_${crypto.randomBytes(18).toString('hex')}`;
+  const tokenHash = sha256Hex(rawToken);
+  const prefix = `${rawToken.slice(0, 15)}...`;
+  const nowIso = new Date().toISOString();
+  const id = `tok_${crypto.randomBytes(6).toString('hex')}`;
+
+  const rec = {
+    id,
+    name,
+    prefix,
+    tokenHash,
+    scopes,
+    allowedMcps,
+    expiresAt,
+    createdAt: nowIso,
+    lastUsedAt: null,
+    lastIp: null,
+    callCount: 0,
+    enabled: true,
+  };
+
+  scopedTokens.set(id, rec);
+  await saveScopedTokens();
+
+  const item = serializeScopedTokenPublic(rec);
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: `token:${name} (${id})`,
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Created scoped client token "${name}" [scopes=${scopes.join(',')}, allowedMcps=${allowedMcps.join(',')}]`,
+  });
+
+  sendJson(res, 200, { ok: true, token: rawToken, item }, corsHeaders);
+}
+
+async function handlePatchScopedToken(req, res, tokenId, corsHeaders) {
+  const rec = scopedTokens.get(tokenId);
+  if (!rec) {
+    throw new HttpError(404, `Scoped token "${tokenId}" not found`);
+  }
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (!body || typeof body !== 'object') {
+    throw new HttpError(400, 'Invalid request body');
+  }
+
+  if (body.name !== undefined) {
+    const nextName = String(body.name || '').trim();
+    if (!nextName || nextName.length > 120) {
+      throw new HttpError(400, 'Token "name" must be 1–120 characters');
+    }
+    rec.name = nextName;
+  }
+  if (body.enabled !== undefined) {
+    rec.enabled = Boolean(body.enabled);
+  }
+  if (body.scopes !== undefined) {
+    rec.scopes = normalizeTokenScopes(body.scopes);
+  }
+  if (body.allowedMcps !== undefined) {
+    rec.allowedMcps = normalizeAllowedMcps(body.allowedMcps);
+  }
+  if (body.expiresAt !== undefined) {
+    if (body.expiresAt === null || body.expiresAt === '') {
+      rec.expiresAt = null;
+    } else {
+      const parsedExp = Date.parse(String(body.expiresAt));
+      if (!Number.isFinite(parsedExp)) {
+        throw new HttpError(400, 'Invalid "expiresAt" ISO date');
+      }
+      rec.expiresAt = new Date(parsedExp).toISOString();
+    }
+  }
+
+  await saveScopedTokens();
+  const item = serializeScopedTokenPublic(rec);
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: `token:${rec.name} (${rec.id})`,
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Updated scoped client token "${rec.name}" (enabled=${rec.enabled}, scopes=${rec.scopes.join(',')})`,
+  });
+
+  sendJson(res, 200, { ok: true, item }, corsHeaders);
+}
+
+async function handleDeleteScopedToken(req, res, tokenId, corsHeaders) {
+  const rec = scopedTokens.get(tokenId);
+  if (!rec) {
+    throw new HttpError(404, `Scoped token "${tokenId}" not found`);
+  }
+  scopedTokens.delete(tokenId);
+  await saveScopedTokens();
+
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: `token:${rec.name} (${tokenId})`,
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Revoked and deleted scoped client token "${rec.name}"`,
+  });
+
+  sendJson(res, 200, { ok: true, deletedId: tokenId }, corsHeaders);
 }
 
 function sanitizeSlug(rawSlug, fallbackName = '') {
@@ -1645,7 +2694,7 @@ function buildCorsHeaders(req, requestId) {
 
   const headers = {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
       'Authorization, Content-Type, Content-Encoding, X-MCP-Relay-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-Id, X-File-Name, Accept, Cache-Control',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version, X-Request-Id',
@@ -2637,12 +3686,41 @@ function saveRegistry() {
 }
 
 function broadcastMcpNotification(slug, notification) {
+  if (
+    notification &&
+    typeof notification.method === 'string' &&
+    notification.method.endsWith('/list_changed')
+  ) {
+    invalidateMcpToolsHotCache(slug);
+  }
   const payload = `event: message\ndata: ${JSON.stringify(notification)}\n\n`;
+  const excludedFromAll = new Set(gatewayGroupsState.superGatewayExcludedSlugs || []);
+  const matchingGroupSessionKeys = new Set();
+  for (const grp of gatewayGroupsState.groups || []) {
+    if (grp && grp.enabled !== false && Array.isArray(grp.mcpSlugs) && grp.mcpSlugs.includes(slug)) {
+      matchingGroupSessionKeys.add(`group:${grp.slug}`);
+    }
+  }
+
   for (const [sid, session] of sseSessions.entries()) {
     const isDirect = session.slug === slug;
     const isAllGateway =
-      (session.slug === 'all' || session.slug === '_all') && !findInstanceBySlug(session.slug);
-    if (!isDirect && !isAllGateway) continue;
+      (session.slug === 'all' || session.slug === '_all') &&
+      !findInstanceBySlug(session.slug) &&
+      !excludedFromAll.has(slug);
+    const isGroupGateway = matchingGroupSessionKeys.has(session.slug);
+    if (!isDirect && !isAllGateway && !isGroupGateway) continue;
+    if (
+      session.allowedMcps &&
+      Array.isArray(session.allowedMcps) &&
+      !session.allowedMcps.includes('*') &&
+      !session.allowedMcps.includes(slug)
+    ) {
+      const grpSlug = session.slug.startsWith('group:') ? session.slug.slice('group:'.length) : '';
+      if (!grpSlug || !session.allowedMcps.includes(grpSlug)) {
+        continue;
+      }
+    }
     try {
       if (!session.res.writableEnded) {
         session.res.write(payload);
@@ -3494,6 +4572,7 @@ async function handleDeployMcp(req, res, corsHeaders) {
     });
 
     // Build and register instance record
+    invalidateMcpToolsHotCache(slug);
     const instanceId = (typeof body.id === 'string' && body.id.trim())
       ? body.id.trim()
       : (existing ? existing.id : slug);
@@ -3554,6 +4633,7 @@ async function handleDeployMcp(req, res, corsHeaders) {
       record.resources = discovered.resources;
       record.prompts = discovered.prompts;
       record.lastError = null;
+      invalidateMcpToolsHotCache(record.slug);
       return `Discovered ${discovered.tools.length} tools, ${discovered.resources.length} resources, ${discovered.prompts.length} prompts`;
     });
 
@@ -3624,6 +4704,7 @@ async function handleStartMcp(req, res, idOrSlug, corsHeaders) {
   if (!rec) throw new HttpError(404, `MCP instance "${idOrSlug}" not found`);
 
   rec.desiredState = 'running';
+  invalidateMcpToolsHotCache(rec.slug);
   await rec.proc.start();
   try {
     await rec.proc.initialize(15_000);
@@ -3636,6 +4717,7 @@ async function handleStartMcp(req, res, idOrSlug, corsHeaders) {
     rec.lastError = err.message;
     rec.proc.pushLog('WARN', 'bridge', `Post-start handshake warning: ${err.message}`);
   }
+  invalidateMcpToolsHotCache(rec.slug);
   await saveRegistry();
   recordAudit({
     type: 'lifecycle',
@@ -3654,6 +4736,7 @@ async function handleStopMcp(req, res, idOrSlug, corsHeaders) {
   if (!rec) throw new HttpError(404, `MCP instance "${idOrSlug}" not found`);
 
   rec.desiredState = 'stopped';
+  invalidateMcpToolsHotCache(rec.slug);
   await rec.proc.stop();
   closeSlugSseSessions(rec.slug);
   await saveRegistry();
@@ -3674,11 +4757,13 @@ async function handleRestartMcp(req, res, idOrSlug, corsHeaders) {
   if (!rec) throw new HttpError(404, `MCP instance "${idOrSlug}" not found`);
 
   rec.desiredState = 'running';
+  invalidateMcpToolsHotCache(rec.slug);
   await rec.proc.restart();
   rec.tools = rec.proc.tools;
   rec.resources = rec.proc.resources;
   rec.prompts = rec.proc.prompts;
   rec.lastError = rec.proc.lastError;
+  invalidateMcpToolsHotCache(rec.slug);
   await saveRegistry();
   recordAudit({
     type: 'lifecycle',
@@ -3729,6 +4814,7 @@ async function handleUpdateMcpEnv(req, res, idOrSlug, corsHeaders) {
   if (shouldRestart) {
     try {
       rec.desiredState = 'running';
+      invalidateMcpToolsHotCache(rec.slug);
       closeSlugSseSessions(rec.slug);
       await rec.proc.stop();
       rec.proc.env = { ...nextEnv };
@@ -3745,6 +4831,7 @@ async function handleUpdateMcpEnv(req, res, idOrSlug, corsHeaders) {
         rec.lastError = handshakeErr.message;
         rec.proc.pushLog('WARN', 'bridge', `Post-env-restart handshake warning: ${handshakeErr.message}`);
       }
+      invalidateMcpToolsHotCache(rec.slug);
       restarted = true;
       await saveRegistry();
     } catch (err) {
@@ -3791,6 +4878,7 @@ async function handleDeleteMcp(req, res, idOrSlug, corsHeaders) {
   if (rec.proc) {
     await rec.proc.stop();
   }
+  invalidateMcpToolsHotCache(rec.slug);
   closeSlugSseSessions(rec.slug);
   instances.delete(rec.id);
 
@@ -3826,6 +4914,12 @@ async function handleInspectMcp(req, res, idOrSlug, corsHeaders) {
   rec.resources = inspected.resources;
   rec.prompts = inspected.prompts;
   rec.lastError = null;
+  mcpToolsHotCache.set(rec.slug, {
+    tools: Array.isArray(inspected.tools) ? inspected.tools : [],
+    resources: Array.isArray(inspected.resources) ? inspected.resources : [],
+    prompts: Array.isArray(inspected.prompts) ? inspected.prompts : [],
+    cachedAt: Date.now(),
+  });
   await saveRegistry();
 
   sendJson(
@@ -3982,7 +5076,304 @@ function closeMatchingGatewaySessions(slug, incomingSessionId) {
   }
 }
 
-/* ---- Unified Super-Gateway (/mcp/all & /mcp/_all) ---- */
+/* ---- Virtual Gateway Groups (<deployRoot>/gateway-groups.json) & tools/list Hot Cache ---- */
+
+const MCP_TOOLS_HOT_CACHE_TTL_MS = 45_000;
+/** @type {Map<string, { tools: any[], resources: any[], prompts: any[], cachedAt: number }>} */
+const mcpToolsHotCache = new Map();
+/** @type {Map<string, Promise<{ tools: any[], resources: any[], prompts: any[], cachedAt: number }>>} */
+const mcpToolsHotInflight = new Map();
+
+let gatewayGroupsState = {
+  superGatewayExcludedSlugs: [],
+  groups: [],
+};
+
+function invalidateMcpToolsHotCache(slug = '') {
+  if (!slug) {
+    mcpToolsHotCache.clear();
+    mcpToolsHotInflight.clear();
+    return;
+  }
+  mcpToolsHotCache.delete(slug);
+  mcpToolsHotInflight.delete(slug);
+}
+
+async function getCachedMcpCapabilities(rec) {
+  const now = Date.now();
+  const cached = mcpToolsHotCache.get(rec.slug);
+  if (cached && now - cached.cachedAt < MCP_TOOLS_HOT_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const inflight = mcpToolsHotInflight.get(rec.slug);
+  if (inflight) {
+    return inflight;
+  }
+
+  const fetchPromise = (async () => {
+    let tools = getInstanceLiveTools(rec);
+    let resources = getInstanceLiveResources(rec);
+    let prompts = getInstanceLivePrompts(rec);
+
+    if (rec.proc && rec.proc.status === 'running') {
+      try {
+        if (!rec.proc.initialized) {
+          await rec.proc.initialize(10_000);
+        }
+        const inspected = await rec.proc.inspect(10_000);
+        if (inspected) {
+          tools = Array.isArray(inspected.tools) ? inspected.tools : tools;
+          resources = Array.isArray(inspected.resources) ? inspected.resources : resources;
+          prompts = Array.isArray(inspected.prompts) ? inspected.prompts : prompts;
+          rec.tools = tools;
+          rec.resources = resources;
+          rec.prompts = prompts;
+        }
+      } catch {
+        // Fall back to last known live capabilities on transient child bridge timeout
+      }
+    }
+
+    const entry = {
+      tools: Array.isArray(tools) ? tools : [],
+      resources: Array.isArray(resources) ? resources : [],
+      prompts: Array.isArray(prompts) ? prompts : [],
+      cachedAt: Date.now(),
+    };
+    mcpToolsHotCache.set(rec.slug, entry);
+    return entry;
+  })().finally(() => {
+    mcpToolsHotInflight.delete(rec.slug);
+  });
+
+  mcpToolsHotInflight.set(rec.slug, fetchPromise);
+  return fetchPromise;
+}
+
+function normalizeGatewayGroupsPayload(rawObj, prevGroups = []) {
+  const excluded = [
+    ...new Set(
+      (Array.isArray(rawObj?.superGatewayExcludedSlugs) ? rawObj.superGatewayExcludedSlugs : [])
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter((s) => Boolean(s) && SLUG_REGEX.test(s))
+    ),
+  ];
+
+  const prevByIdOrSlug = new Map();
+  for (const g of prevGroups) {
+    if (!g || typeof g !== 'object') continue;
+    if (g.id) prevByIdOrSlug.set(`id:${g.id}`, g);
+    if (g.slug) prevByIdOrSlug.set(`slug:${g.slug}`, g);
+  }
+
+  const seenSlugs = new Set();
+  const normalizedGroups = [];
+  const nowIso = new Date().toISOString();
+  const rawGroups = Array.isArray(rawObj?.groups) ? rawObj.groups : [];
+
+  for (const item of rawGroups) {
+    if (!item || typeof item !== 'object') continue;
+    const slug = sanitizeSlug(item.slug, item.name || item.id);
+    if (slug === 'all' || slug === '_all' || slug === 'group') {
+      throw new HttpError(400, `Group slug "${slug}" is reserved`);
+    }
+    if (seenSlugs.has(slug)) {
+      throw new HttpError(400, `Duplicate virtual gateway group slug: "${slug}"`);
+    }
+    seenSlugs.add(slug);
+
+    const prev = (item.id && prevByIdOrSlug.get(`id:${item.id}`)) || prevByIdOrSlug.get(`slug:${slug}`);
+    const id =
+      (typeof item.id === 'string' && item.id.trim()) ||
+      prev?.id ||
+      `grp_${crypto.randomBytes(5).toString('hex')}`;
+    const name = (typeof item.name === 'string' && item.name.trim()) || prev?.name || slug;
+    const description = typeof item.description === 'string' ? item.description.trim() : (prev?.description || '');
+    const mcpSlugs = [
+      ...new Set(
+        (Array.isArray(item.mcpSlugs) ? item.mcpSlugs : [])
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter((s) => Boolean(s) && SLUG_REGEX.test(s))
+      ),
+    ];
+
+    normalizedGroups.push({
+      id,
+      slug,
+      name,
+      description,
+      mcpSlugs,
+      enabled: item.enabled !== false,
+      createdAt: prev?.createdAt || item.createdAt || nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  return {
+    superGatewayExcludedSlugs: excluded,
+    groups: normalizedGroups,
+  };
+}
+
+async function loadGatewayGroups() {
+  try {
+    const raw = await fsp.readFile(GATEWAY_GROUPS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    gatewayGroupsState = normalizeGatewayGroupsPayload(parsed, []);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      console.warn('[mcp-relay-agent] Failed to load gateway-groups.json:', err?.message || err);
+    }
+    gatewayGroupsState = { superGatewayExcludedSlugs: [], groups: [] };
+  }
+}
+
+async function saveGatewayGroups() {
+  await writeSecureJsonAtomic(GATEWAY_GROUPS_FILE, gatewayGroupsState);
+}
+
+async function handleGetGatewayGroups(req, res, corsHeaders) {
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      superGatewayExcludedSlugs: gatewayGroupsState.superGatewayExcludedSlugs,
+      groups: gatewayGroupsState.groups,
+    },
+    corsHeaders
+  );
+}
+
+async function handlePutGatewayGroups(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (!body || typeof body !== 'object') {
+    throw new HttpError(400, 'Invalid gateway-groups payload');
+  }
+
+  const nextState = normalizeGatewayGroupsPayload(
+    {
+      superGatewayExcludedSlugs:
+        body.superGatewayExcludedSlugs !== undefined
+          ? body.superGatewayExcludedSlugs
+          : gatewayGroupsState.superGatewayExcludedSlugs,
+      groups: body.groups !== undefined ? body.groups : gatewayGroupsState.groups,
+    },
+    gatewayGroupsState.groups
+  );
+
+  gatewayGroupsState = nextState;
+  await saveGatewayGroups();
+
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: 'PUT /api/gateway-groups',
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Updated gateway groups (${nextState.groups.length} group(s), ${nextState.superGatewayExcludedSlugs.length} excluded from /mcp/all)`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      superGatewayExcludedSlugs: gatewayGroupsState.superGatewayExcludedSlugs,
+      groups: gatewayGroupsState.groups,
+    },
+    corsHeaders
+  );
+}
+
+function findGatewayGroupBySlug(groupSlug) {
+  const clean = String(groupSlug || '').trim().toLowerCase();
+  if (!clean) return null;
+  return gatewayGroupsState.groups.find((g) => g && g.slug === clean) || null;
+}
+
+function buildVirtualGatewayContext(req, mode, slugOrGroup) {
+  const isScoped = req?.authRole === 'scoped' && Boolean(req?.scopedToken);
+  const allowedList = isScoped && Array.isArray(req.scopedToken.allowedMcps)
+    ? req.scopedToken.allowedMcps
+    : ['*'];
+  const wildcardAllowed = !isScoped || allowedList.includes('*');
+
+  if (mode === 'group') {
+    const group = findGatewayGroupBySlug(slugOrGroup);
+    if (!group) {
+      return {
+        errorStatus: 404,
+        errorCode: -32004,
+        errorMessage: `Virtual MCP gateway group "/mcp/group/${slugOrGroup}" not found`,
+      };
+    }
+    if (group.enabled === false) {
+      return {
+        errorStatus: 503,
+        errorCode: -32000,
+        errorMessage: `Virtual MCP gateway group "${group.slug}" is disabled`,
+      };
+    }
+
+    const groupSlugExplicitlyAllowed =
+      wildcardAllowed ||
+      allowedList.includes(group.slug) ||
+      allowedList.includes(`group:${group.slug}`);
+
+    const groupMcpSet = new Set(Array.isArray(group.mcpSlugs) ? group.mcpSlugs : []);
+    if (!groupSlugExplicitlyAllowed) {
+      const hasAnyAllowedMember = [...groupMcpSet].some((s) => allowedList.includes(s));
+      if (!hasAnyAllowedMember) {
+        return {
+          errorStatus: 403,
+          errorCode: -32003,
+          errorMessage: `Scoped token is not authorized for virtual gateway group "${group.slug}"`,
+        };
+      }
+    }
+
+    const running = getRunningMcpInstances().filter((rec) => {
+      if (!groupMcpSet.has(rec.slug)) return false;
+      if (!groupSlugExplicitlyAllowed && !allowedList.includes(rec.slug)) return false;
+      return true;
+    });
+
+    return {
+      mode: 'group',
+      group,
+      running,
+      sessionSlug: `group:${group.slug}`,
+      endpointBasePath: `/mcp/group/${group.slug}`,
+      serverName: `mcp-relay-group-${group.slug}`,
+      auditTag: `@group:${group.slug}`,
+      heartbeatMs: 15_000,
+      allowedMcps: wildcardAllowed ? ['*'] : [...allowedList],
+    };
+  }
+
+  const excludedSet = new Set(gatewayGroupsState.superGatewayExcludedSlugs || []);
+  const running = getRunningMcpInstances().filter((rec) => {
+    if (excludedSet.has(rec.slug)) return false;
+    if (!wildcardAllowed && !allowedList.includes(rec.slug)) return false;
+    return true;
+  });
+
+  return {
+    mode: 'all',
+    group: null,
+    running,
+    sessionSlug: slugOrGroup,
+    endpointBasePath: `/mcp/${slugOrGroup}`,
+    serverName: 'mcp-relay-all-gateway',
+    auditTag: '@all',
+    heartbeatMs: 15_000,
+    allowedMcps: wildcardAllowed ? ['*'] : [...allowedList],
+  };
+}
+
+/* ---- Unified Super-Gateway (/mcp/all & /mcp/_all) & Virtual Group Gateway (/mcp/group/:groupSlug) ---- */
 
 function isSuperGatewaySlug(slug) {
   return (slug === 'all' || slug === '_all') && !findInstanceBySlug(slug);
@@ -4072,7 +5463,7 @@ function resolveSuperGatewayPrefixedTarget(calledName, runningList, getItemsFn) 
   };
 }
 
-async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
+async function dispatchSuperGatewaySingleRpc(msg, req, urlObj, gwCtx = null) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
     return {
       jsonrpc: '2.0',
@@ -4081,6 +5472,7 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
     };
   }
 
+  const ctx = gwCtx || buildVirtualGatewayContext(req, 'all', 'all');
   const method = msg.method.trim();
   const hasId =
     Object.prototype.hasOwnProperty.call(msg, 'id') &&
@@ -4109,7 +5501,7 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
           prompts: {},
         },
         serverInfo: {
-          name: 'mcp-relay-all-gateway',
+          name: ctx.serverName || 'mcp-relay-all-gateway',
           version: AGENT_VERSION,
         },
       },
@@ -4120,13 +5512,23 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
     return { jsonrpc: '2.0', id: msg.id, result: {} };
   }
 
-  const running = getRunningMcpInstances();
+  const running = ctx.running;
+  const capsEntries = await Promise.all(
+    running.map(async (rec) => ({
+      rec,
+      caps: await getCachedMcpCapabilities(rec),
+    }))
+  );
+  const capsBySlug = new Map(capsEntries.map((e) => [e.rec.slug, e.caps]));
+  const getCachedToolsFn = (rec) => capsBySlug.get(rec.slug)?.tools || getInstanceLiveTools(rec);
+  const getCachedResourcesFn = (rec) => capsBySlug.get(rec.slug)?.resources || getInstanceLiveResources(rec);
+  const getCachedPromptsFn = (rec) => capsBySlug.get(rec.slug)?.prompts || getInstanceLivePrompts(rec);
 
   if (method === 'tools/list') {
     const mergedTools = [];
-    for (const rec of running) {
+    for (const { rec, caps } of capsEntries) {
       const pfx = rec.slug.replace(/-/g, '_');
-      for (const tool of getInstanceLiveTools(rec)) {
+      for (const tool of caps.tools) {
         if (!tool || !tool.name) continue;
         mergedTools.push({
           ...tool,
@@ -4146,7 +5548,7 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
     const resolved = resolveSuperGatewayPrefixedTarget(
       msg.params?.name,
       running,
-      getInstanceLiveTools
+      getCachedToolsFn
     );
     if (resolved.error) {
       return {
@@ -4158,6 +5560,8 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
 
     const { rec, realName: realToolName } = resolved;
     const actor = getRequestActor(req, urlObj);
+    const auditTag = ctx.auditTag || '@all';
+    const gwLabel = ctx.endpointBasePath || '/mcp/all';
     const t0 = Date.now();
     try {
       if (!rec.proc.initialized) {
@@ -4178,12 +5582,12 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
       recordAudit({
         type: 'tool_call',
         actor,
-        target: `${rec.slug}::${realToolName} (@all)`,
+        target: `${rec.slug}::${realToolName} (${auditTag})`,
         status,
         latencyMs,
         detail: rpcResp?.error
-          ? (rpcResp.error.message || 'Super-Gateway /mcp/all tools/call error')
-          : 'Super-Gateway /mcp/all tools/call',
+          ? (rpcResp.error.message || `Virtual-Gateway ${gwLabel} tools/call error`)
+          : `Virtual-Gateway ${gwLabel} tools/call`,
       });
       return rpcResp || { jsonrpc: '2.0', id: msg.id, result: {} };
     } catch (err) {
@@ -4192,10 +5596,10 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
       recordAudit({
         type: 'tool_call',
         actor,
-        target: `${rec.slug}::${realToolName} (@all)`,
+        target: `${rec.slug}::${realToolName} (${auditTag})`,
         status: 'error',
         latencyMs,
-        detail: err.message || 'Super-Gateway /mcp/all tools/call exception',
+        detail: err.message || `Virtual-Gateway ${gwLabel} tools/call exception`,
       });
       return {
         jsonrpc: '2.0',
@@ -4210,8 +5614,8 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
 
   if (method === 'resources/list') {
     const mergedResources = [];
-    for (const rec of running) {
-      for (const r of getInstanceLiveResources(rec)) {
+    for (const { rec, caps } of capsEntries) {
+      for (const r of caps.resources) {
         if (!r || !r.uri) continue;
         mergedResources.push({
           ...r,
@@ -4244,7 +5648,7 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
       };
     }
     const targetRec = running.find((rec) =>
-      getInstanceLiveResources(rec).some((r) => r && r.uri === uri)
+      getCachedResourcesFn(rec).some((r) => r && r.uri === uri)
     );
     if (!targetRec) {
       return {
@@ -4266,9 +5670,9 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
 
   if (method === 'prompts/list') {
     const mergedPrompts = [];
-    for (const rec of running) {
+    for (const { rec, caps } of capsEntries) {
       const pfx = rec.slug.replace(/-/g, '_');
-      for (const prompt of getInstanceLivePrompts(rec)) {
+      for (const prompt of caps.prompts) {
         if (!prompt || !prompt.name) continue;
         mergedPrompts.push({
           ...prompt,
@@ -4288,7 +5692,7 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
     const resolved = resolveSuperGatewayPrefixedTarget(
       msg.params?.name,
       running,
-      getInstanceLivePrompts
+      getCachedPromptsFn
     );
     if (resolved.error) {
       return {
@@ -4315,11 +5719,33 @@ async function dispatchSuperGatewaySingleRpc(msg, req, urlObj) {
   return {
     jsonrpc: '2.0',
     id: msg.id,
-    error: { code: -32601, message: `Method "${method}" is not supported by /mcp/all Super-Gateway` },
+    error: {
+      code: -32601,
+      message: `Method "${method}" is not supported by ${ctx.endpointBasePath || '/mcp/all'} Gateway`,
+    },
   };
 }
 
-async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
+async function handleVirtualGatewayStreamableHttp(req, res, gwCtx, urlObj, corsHeaders) {
+  if (gwCtx.errorStatus) {
+    sendJson(
+      res,
+      gwCtx.errorStatus,
+      {
+        ok: false,
+        error: gwCtx.errorMessage,
+        jsonrpc: '2.0',
+        id: null,
+      },
+      corsHeaders
+    );
+    return;
+  }
+
+  if (req?.authRole === 'scoped' && req?.scopedToken) {
+    touchScopedTokenUsage(req.scopedToken, req);
+  }
+
   const rawSessionHeader = req.headers['mcp-session-id'];
   const incomingSessionId =
     typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
@@ -4327,7 +5753,7 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
       : '';
 
   if (req.method === 'DELETE') {
-    closeMatchingGatewaySessions(slug, incomingSessionId);
+    closeMatchingGatewaySessions(gwCtx.sessionSlug, incomingSessionId);
     res.writeHead(204, corsHeaders);
     res.end();
     return;
@@ -4344,7 +5770,7 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
           id: null,
           error: {
             code: -32600,
-            message: `Method Not Allowed: GET /mcp/${slug} requires Accept: text/event-stream`,
+            message: `Method Not Allowed: GET ${gwCtx.endpointBasePath} requires Accept: text/event-stream`,
           },
         },
         { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
@@ -4366,19 +5792,20 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
       'MCP-Protocol-Version': '2025-03-26',
       ...corsHeaders,
     });
-    res.write(': streamable-http super-gateway notification stream connected\n\n');
+    res.write(': streamable-http virtual-gateway notification stream connected\n\n');
 
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) {
         res.write(': keepalive\n\n');
       }
-    }, 20_000);
+    }, gwCtx.heartbeatMs || 15_000);
     heartbeat.unref?.();
 
     sseSessions.set(regSessionKey, {
       id: regSessionKey,
       mcpSessionId,
-      slug,
+      slug: gwCtx.sessionSlug,
+      allowedMcps: gwCtx.allowedMcps,
       res,
       heartbeat,
     });
@@ -4424,7 +5851,7 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
       if (msg && typeof msg === 'object' && msg.method === 'initialize' && !sessionId) {
         sessionId = crypto.randomUUID();
       }
-      const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj);
+      const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj, gwCtx);
       if (rpcResp !== null) responses.push(rpcResp);
     }
     const headers = {
@@ -4459,7 +5886,7 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
     sessionId = crypto.randomUUID();
   }
 
-  const rpcResp = await dispatchSuperGatewaySingleRpc(payload, req, urlObj);
+  const rpcResp = await dispatchSuperGatewaySingleRpc(payload, req, urlObj, gwCtx);
   const negotiatedVer = rpcResp?.result?.protocolVersion || '2025-03-26';
   const extraHeaders = {
     ...corsHeaders,
@@ -4474,7 +5901,16 @@ async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHead
   sendJson(res, 200, rpcResp, extraHeaders);
 }
 
-async function handleSuperGatewaySse(req, res, slug, urlObj, corsHeaders) {
+async function handleVirtualGatewaySse(req, res, gwCtx, urlObj, corsHeaders) {
+  if (gwCtx.errorStatus) {
+    sendJson(res, gwCtx.errorStatus, { ok: false, error: gwCtx.errorMessage }, corsHeaders);
+    return;
+  }
+
+  if (req?.authRole === 'scoped' && req?.scopedToken) {
+    touchScopedTokenUsage(req.scopedToken, req);
+  }
+
   const sessionId = crypto.randomUUID();
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -4490,25 +5926,41 @@ async function handleSuperGatewaySse(req, res, slug, urlObj, corsHeaders) {
   const queryToken = urlObj?.searchParams?.get('token')?.trim() || '';
   const tokenQuerySuffix = !hasHeaderToken && queryToken ? `&token=${encodeURIComponent(queryToken)}` : '';
 
-  res.write(`event: endpoint\ndata: /mcp/${slug}/messages?sessionId=${sessionId}${tokenQuerySuffix}\n\n`);
+  res.write(`event: endpoint\ndata: ${gwCtx.endpointBasePath}/messages?sessionId=${sessionId}${tokenQuerySuffix}\n\n`);
 
   const heartbeat = setInterval(() => {
     if (!res.writableEnded) {
       res.write(': keepalive\n\n');
     }
-  }, 20_000);
+  }, gwCtx.heartbeatMs || 15_000);
   heartbeat.unref?.();
 
-  sseSessions.set(sessionId, { id: sessionId, mcpSessionId: sessionId, slug, res, heartbeat });
+  sseSessions.set(sessionId, {
+    id: sessionId,
+    mcpSessionId: sessionId,
+    slug: gwCtx.sessionSlug,
+    allowedMcps: gwCtx.allowedMcps,
+    res,
+    heartbeat,
+  });
 
   req.on('aborted', () => closeSseSession(sessionId));
   res.on('close', () => closeSseSession(sessionId));
 }
 
-async function handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
+async function handleVirtualGatewaySseMessages(req, res, gwCtx, urlObj, corsHeaders) {
+  if (gwCtx.errorStatus) {
+    sendJson(res, gwCtx.errorStatus, { ok: false, error: gwCtx.errorMessage }, corsHeaders);
+    return;
+  }
+
+  if (req?.authRole === 'scoped' && req?.scopedToken) {
+    touchScopedTokenUsage(req.scopedToken, req);
+  }
+
   const sessionId = urlObj.searchParams.get('sessionId') || '';
   const session = sseSessions.get(sessionId);
-  if (!session || session.slug !== slug || session.res.writableEnded) {
+  if (!session || session.slug !== gwCtx.sessionSlug || session.res.writableEnded) {
     throw new HttpError(404, 'Invalid or expired SSE sessionId');
   }
 
@@ -4555,7 +6007,7 @@ async function handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders
       continue;
     }
 
-    const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj);
+    const rpcResp = await dispatchSuperGatewaySingleRpc(msg, req, urlObj, gwCtx);
     if (rpcResp !== null && !session.res.writableEnded) {
       session.res.write(`event: message\ndata: ${JSON.stringify(rpcResp)}\n\n`);
     }
@@ -4568,6 +6020,36 @@ async function handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders
     ...corsHeaders,
   });
   res.end(JSON.stringify({ ok: true, accepted: true }));
+}
+
+async function handleSuperGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'all', slug);
+  await handleVirtualGatewayStreamableHttp(req, res, gwCtx, urlObj, corsHeaders);
+}
+
+async function handleSuperGatewaySse(req, res, slug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'all', slug);
+  await handleVirtualGatewaySse(req, res, gwCtx, urlObj, corsHeaders);
+}
+
+async function handleSuperGatewaySseMessages(req, res, slug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'all', slug);
+  await handleVirtualGatewaySseMessages(req, res, gwCtx, urlObj, corsHeaders);
+}
+
+async function handleGroupGatewayStreamableHttp(req, res, groupSlug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'group', groupSlug);
+  await handleVirtualGatewayStreamableHttp(req, res, gwCtx, urlObj, corsHeaders);
+}
+
+async function handleGroupGatewaySse(req, res, groupSlug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'group', groupSlug);
+  await handleVirtualGatewaySse(req, res, gwCtx, urlObj, corsHeaders);
+}
+
+async function handleGroupGatewaySseMessages(req, res, groupSlug, urlObj, corsHeaders) {
+  const gwCtx = buildVirtualGatewayContext(req, 'group', groupSlug);
+  await handleVirtualGatewaySseMessages(req, res, gwCtx, urlObj, corsHeaders);
 }
 
 async function handleGatewayStreamableHttp(req, res, slug, urlObj, corsHeaders) {
@@ -5655,6 +7137,369 @@ async function handleOpsMetrics(req, res, corsHeaders) {
   );
 }
 
+function parseNginxSizeToBytes(sizeToken) {
+  const m = String(sizeToken || '').trim().match(/^(\d+(?:\.\d+)?)\s*([kmgKMG])?$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num)) return null;
+  if (num === 0) return Infinity; // client_max_body_size 0 disables limit in Nginx
+  const unit = (m[2] || '').toLowerCase();
+  if (unit === 'g') return num * 1024 * 1024 * 1024;
+  if (unit === 'm') return num * 1024 * 1024;
+  if (unit === 'k') return num * 1024;
+  return num;
+}
+
+function parseNginxDurationToSeconds(durToken) {
+  const raw = String(durToken || '').trim();
+  const m = raw.match(/^(\d+)\s*(ms|s|m|h|d)?$/i);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num)) return null;
+  const unit = (m[2] || 's').toLowerCase();
+  if (unit === 'ms') return num / 1000;
+  if (unit === 'm') return num * 60;
+  if (unit === 'h') return num * 3600;
+  if (unit === 'd') return num * 86400;
+  return num;
+}
+
+async function collectNginxConfigFilesText(rootDirs) {
+  const chunks = [];
+  let filesRead = 0;
+  const maxFiles = 60;
+  const maxPerFile = 256 * 1024;
+
+  const walk = async (dir, depth) => {
+    if (filesRead >= maxFiles || depth > 4) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (filesRead >= maxFiles) break;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (ent.isFile() && (ent.name.endsWith('.conf') || ent.name === 'default' || dir.includes('sites-enabled'))) {
+        try {
+          const st = await fsp.stat(full);
+          if (st.size > 0 && st.size <= maxPerFile) {
+            const txt = await fsp.readFile(full, 'utf8');
+            chunks.push(`# FILE: ${full}\n${txt}`);
+            filesRead += 1;
+          }
+        } catch {
+          // Non-fatal if lacking read permission on root-owned vhost file
+        }
+      }
+    }
+  };
+
+  for (const root of rootDirs) {
+    if (fs.existsSync(root)) {
+      await walk(root, 0);
+    }
+  }
+  return { text: chunks.join('\n\n'), filesRead };
+}
+
+function buildRecommendedAgentNexusNginxConf(req) {
+  let domainName = 'agent-nexus.example.com';
+  if (config.publicUrl) {
+    try {
+      const u = new URL(config.publicUrl);
+      if (u.hostname) domainName = u.hostname;
+    } catch {}
+  } else if (typeof req?.headers?.host === 'string' && req.headers.host.trim()) {
+    const h = req.headers.host.split(':')[0].trim();
+    if (h && h !== '127.0.0.1' && h !== 'localhost') domainName = h;
+  }
+
+  return [
+    '# AgentNexus (智枢台) Production Nginx Reverse-Proxy Configuration',
+    'server {',
+    '    listen 80;',
+    '    listen [::]:80;',
+    `    server_name ${domainName};`,
+    '    return 301 https://$host$request_uri;',
+    '}',
+    '',
+    'server {',
+    '    listen 443 ssl http2;',
+    '    listen [::]:443 ssl http2;',
+    `    server_name ${domainName};`,
+    '',
+    `    ssl_certificate     /etc/letsencrypt/live/${domainName}/fullchain.pem;`,
+    `    ssl_certificate_key /etc/letsencrypt/live/${domainName}/privkey.pem;`,
+    '    ssl_protocols       TLSv1.2 TLSv1.3;',
+    '',
+    '    # Allow large MCP runtime archives & zero-memory streaming WebDAV PUTs',
+    '    client_max_body_size 10g;',
+    '    chunked_transfer_encoding on;',
+    '',
+    '    # Unified MCP Gateway (Streamable HTTP + SSE keepalive streams)',
+    '    location /mcp/ {',
+    `        proxy_pass http://127.0.0.1:${config.port};`,
+    '        proxy_http_version 1.1;',
+    '        proxy_set_header Connection "";',
+    '        proxy_set_header Host $host;',
+    '        proxy_set_header X-Real-IP $remote_addr;',
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    '        proxy_set_header X-Forwarded-Proto $scheme;',
+    '        proxy_buffering off;',
+    '        proxy_cache off;',
+    '        proxy_request_buffering off;',
+    '        proxy_read_timeout 3600s;',
+    '        proxy_send_timeout 3600s;',
+    '        chunked_transfer_encoding on;',
+    '    }',
+    '',
+    '    # Zero-Memory Streaming WebDAV & Magpie Sync',
+    '    location /webdav/ {',
+    `        proxy_pass http://127.0.0.1:${config.port};`,
+    '        proxy_http_version 1.1;',
+    '        proxy_set_header Host $host;',
+    '        proxy_set_header X-Real-IP $remote_addr;',
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    '        proxy_set_header X-Forwarded-Proto $scheme;',
+    '        client_max_body_size 10g;',
+    '        proxy_buffering off;',
+    '        proxy_cache off;',
+    '        proxy_request_buffering off;',
+    '        proxy_read_timeout 3600s;',
+    '        proxy_send_timeout 3600s;',
+    '        chunked_transfer_encoding on;',
+    '    }',
+    '',
+    '    # Control-Plane REST API & Log Streams',
+    '    location /api/ {',
+    `        proxy_pass http://127.0.0.1:${config.port};`,
+    '        proxy_http_version 1.1;',
+    '        proxy_set_header Connection "";',
+    '        proxy_set_header Host $host;',
+    '        proxy_set_header X-Real-IP $remote_addr;',
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    '        proxy_set_header X-Forwarded-Proto $scheme;',
+    '        client_max_body_size 10g;',
+    '        proxy_buffering off;',
+    '        proxy_cache off;',
+    '        proxy_request_buffering off;',
+    '        proxy_read_timeout 3600s;',
+    '        proxy_send_timeout 3600s;',
+    '        chunked_transfer_encoding on;',
+    '    }',
+    '',
+    '    # Static Workbench Web UI',
+    '    location / {',
+    `        proxy_pass http://127.0.0.1:${config.port};`,
+    '        proxy_http_version 1.1;',
+    '        proxy_set_header Host $host;',
+    '        proxy_set_header X-Real-IP $remote_addr;',
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    '        proxy_set_header X-Forwarded-Proto $scheme;',
+    '    }',
+    '}',
+  ].join('\n');
+}
+
+async function handleReverseProxyCheck(req, res, corsHeaders) {
+  const nginxRoots = [
+    '/etc/nginx',
+    '/www/server/panel/vhost/nginx',
+    '/www/server/nginx/conf',
+    '/usr/local/nginx/conf',
+  ];
+
+  const [p80, p443, nginxDumpPrimary] = await Promise.all([
+    probeTcpSocket('127.0.0.1', 80, 600).catch(() => ({ ok: false })),
+    probeTcpSocket('127.0.0.1', 443, 600).catch(() => ({ ok: false })),
+    process.platform !== 'win32'
+      ? execCommandText('nginx', ['-T'], 3000).then((out) =>
+          out || (fs.existsSync('/www/server/nginx/sbin/nginx')
+            ? execCommandText('/www/server/nginx/sbin/nginx', ['-T'], 3000)
+            : null)
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const port80Listening = Boolean(p80?.ok);
+  const port443Listening = Boolean(p443?.ok);
+  const anyNginxDirExists = nginxRoots.some((d) => {
+    try { return fs.existsSync(d); } catch { return false; }
+  });
+
+  let rawNginxText = nginxDumpPrimary || '';
+  let configSource = nginxDumpPrimary ? 'nginx -T' : '';
+  if (!rawNginxText && anyNginxDirExists) {
+    const scanned = await collectNginxConfigFilesText(nginxRoots);
+    rawNginxText = scanned.text;
+    if (scanned.filesRead > 0) {
+      configSource = `filesystem (${scanned.filesRead} conf files)`;
+    }
+  }
+
+  const cleanConf = rawNginxText
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, '').trim())
+    .filter(Boolean)
+    .join('\n');
+
+  const nginxVersionOut =
+    !nginxDumpPrimary && process.platform !== 'win32'
+      ? await execCommandText('nginx', ['-v'], 1500)
+      : null;
+  const nginxDetected = Boolean(nginxDumpPrimary || nginxVersionOut || anyNginxDirExists);
+  const cfRay = String(req.headers['cf-ray'] || '').trim();
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const isHttpsActive =
+    port443Listening ||
+    xfProto === 'https' ||
+    Boolean(req.socket?.encrypted) ||
+    config.publicUrl.toLowerCase().startsWith('https://');
+
+  const checks = [];
+
+  // 1. Nginx & listening ports check
+  if (nginxDetected) {
+    checks.push({
+      id: 'nginx_presence',
+      label: 'Nginx 反向代理与端口监听 (80/443)',
+      status: port80Listening || port443Listening ? 'pass' : 'warn',
+      detail:
+        port80Listening || port443Listening
+          ? `已检测到 Nginx (${configSource || 'installed'}) · 端口 80=${port80Listening ? '监听中' : '未监听'}, 443=${port443Listening ? '监听中' : '未监听'}`
+          : '检测到 Nginx 目录/程序，但本机 80 / 443 端口均未处于监听状态',
+    });
+  } else {
+    checks.push({
+      id: 'nginx_presence',
+      label: 'Nginx 反向代理与端口监听 (80/443)',
+      status: 'info',
+      detail: `当前节点未安装本机 Nginx（直连端口 :${config.port}${cfRay ? ' 或由外部 Cloudflare / 边缘网关代理' : ''}）`,
+    });
+  }
+
+  // 2. SSE & stream buffering (proxy_buffering off + X-Accel-Buffering)
+  const hasProxyBufferingOff = /\bproxy_buffering\s+off\s*;/i.test(cleanConf);
+  checks.push({
+    id: 'proxy_buffering',
+    label: 'MCP SSE 流式响应零缓冲 (proxy_buffering off / X-Accel-Buffering)',
+    status: !nginxDetected || !cleanConf ? 'info' : (hasProxyBufferingOff ? 'pass' : 'warn'),
+    detail: hasProxyBufferingOff
+      ? 'Nginx 已配置 proxy_buffering off; 且 AgentNexus 自动输出 X-Accel-Buffering: no 响应头'
+      : (nginxDetected && cleanConf
+        ? '未在 Nginx 配置中检测到 proxy_buffering off;（虽然服务端已发送 X-Accel-Buffering: no，仍建议在 /mcp/ 与 /api/ 显式关闭缓冲）'
+        : 'AgentNexus 所有 SSE 端点均已原生携带 X-Accel-Buffering: no 与 Cache-Control: no-cache, no-transform'),
+  });
+
+  // 3. Large upload body limit (client_max_body_size)
+  const bodySizeMatches = [...cleanConf.matchAll(/\bclient_max_body_size\s+([^\s;]+)\s*;/gi)];
+  let maxBodyBytes = null;
+  let maxBodyToken = '';
+  for (const m of bodySizeMatches) {
+    const parsed = parseNginxSizeToBytes(m[1]);
+    if (parsed !== null && (maxBodyBytes === null || parsed > maxBodyBytes)) {
+      maxBodyBytes = parsed;
+      maxBodyToken = m[1];
+    }
+  }
+  if (!nginxDetected || !cleanConf) {
+    checks.push({
+      id: 'client_max_body_size',
+      label: '大体积归档与 WebDAV 流式上传限额 (client_max_body_size)',
+      status: 'info',
+      detail: 'Node 原生流式接收上限为 10 GB（若前置 Nginx，请设置 client_max_body_size 10g; 避免 413 错误）',
+    });
+  } else if (maxBodyBytes !== null && maxBodyBytes >= 512 * 1024 * 1024) {
+    checks.push({
+      id: 'client_max_body_size',
+      label: '大体积归档与 WebDAV 流式上传限额 (client_max_body_size)',
+      status: 'pass',
+      detail: `已检测到 client_max_body_size ${maxBodyToken};，支持大体积 MCP 归档与 WebDAV 流式备份`,
+    });
+  } else {
+    checks.push({
+      id: 'client_max_body_size',
+      label: '大体积归档与 WebDAV 流式上传限额 (client_max_body_size)',
+      status: 'warn',
+      detail: maxBodyToken
+        ? `当前 Nginx client_max_body_size 为 ${maxBodyToken}（偏小，建议提升至 10g 以免 WebDAV / 迁移包报 413 错误）`
+        : '未检测到 client_max_body_size 配置（Nginx 默认仅 1m，上传 MCP 压缩包或 WebDAV 备份会触发 413 Request Entity Too Large）',
+    });
+  }
+
+  // 4. Long-lived SSE & heavy tool timeout (proxy_read_timeout)
+  const timeoutMatches = [...cleanConf.matchAll(/\bproxy_read_timeout\s+([^\s;]+)\s*;/gi)];
+  let maxReadTimeoutSec = null;
+  let maxTimeoutToken = '';
+  for (const m of timeoutMatches) {
+    const parsed = parseNginxDurationToSeconds(m[1]);
+    if (parsed !== null && (maxReadTimeoutSec === null || parsed > maxReadTimeoutSec)) {
+      maxReadTimeoutSec = parsed;
+      maxTimeoutToken = m[1];
+    }
+  }
+  if (!nginxDetected || !cleanConf) {
+    checks.push({
+      id: 'proxy_read_timeout',
+      label: '长连接与长耗时工具超时 (proxy_read_timeout)',
+      status: 'info',
+      detail: '服务端每 15s–20s 自动发送 SSE keepalive 心跳（前置 Nginx 建议配置 proxy_read_timeout 3600s;）',
+    });
+  } else if (maxReadTimeoutSec !== null && maxReadTimeoutSec >= 300) {
+    checks.push({
+      id: 'proxy_read_timeout',
+      label: '长连接与长耗时工具超时 (proxy_read_timeout)',
+      status: 'pass',
+      detail: `已检测到 proxy_read_timeout ${maxTimeoutToken}; (${Math.round(maxReadTimeoutSec)}s)，长连接 SSE 稳定`,
+    });
+  } else {
+    checks.push({
+      id: 'proxy_read_timeout',
+      label: '长连接与长耗时工具超时 (proxy_read_timeout)',
+      status: 'warn',
+      detail: maxTimeoutToken
+        ? `当前 proxy_read_timeout 为 ${maxTimeoutToken}（低于推荐值 3600s，长耗时 RAG/编译类 MCP 工具可能被网关提前断开）`
+        : '未检测到 proxy_read_timeout（Nginx 默认 60s，建议设为 3600s 以保障长耗时 MCP 工具调用）',
+    });
+  }
+
+  // 5. TLS / HTTPS & Cloudflare Edge status
+  const hasSslCertInConf = /\bssl_certificate\b/i.test(cleanConf);
+  checks.push({
+    id: 'tls_https',
+    label: 'HTTPS / TLS 与 Cloudflare 边缘代理状态',
+    status: isHttpsActive || hasSslCertInConf ? 'pass' : (port80Listening ? 'warn' : 'info'),
+    detail: [
+      isHttpsActive || hasSslCertInConf
+        ? 'TLS / HTTPS 已就绪'
+        : (port80Listening ? '检测到 80 端口开放但未启用 443 HTTPS，建议配置 SSL 证书保护 Bearer Token' : '当前为内网或指定端口直连 HTTP 模式'),
+      cfRay
+        ? `检测到 Cloudflare 边缘代理 (CF-Ray: ${cfRay}，注意免费版单次 HTTP 上传限制 100MB)`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      nginxDetected,
+      port80Listening,
+      port443Listening,
+      checks,
+      recommendedNginxConf: buildRecommendedAgentNexusNginxConf(req),
+    },
+    corsHeaders
+  );
+}
+
 function getOpsAllowedRoots() {
   return [config.deployRoot, os.homedir()];
 }
@@ -6131,6 +7976,7 @@ function collectRuntimeSecretLiterals(extraSecrets = []) {
 
   addCandidate(config.token);
   addCandidate(config.authPass);
+  addCandidate(backupConfigState?.githubToken);
   if (Array.isArray(extraSecrets)) {
     for (const s of extraSecrets) addCandidate(s);
   }
@@ -8149,10 +9995,11 @@ async function restoreImportedWorkbenchState(importedFile, req) {
   }
 
   syncSelfHostServerFields(incomingState);
+  const slimmedIncomingState = await offloadAndSlimWorkbenchSkills(incomingState);
 
   const thisOrigin = resolvePublicOrigin(req);
-  if (Array.isArray(incomingState.mcps)) {
-    for (const m of incomingState.mcps) {
+  if (Array.isArray(slimmedIncomingState.mcps)) {
+    for (const m of slimmedIncomingState.mcps) {
       if (!m || typeof m !== 'object' || !m.slug) continue;
       if (!m.serverId || m.serverId === 'srv-self-host') {
         m.endpointUrl = `${thisOrigin}/mcp/${m.slug}`;
@@ -8174,7 +10021,7 @@ async function restoreImportedWorkbenchState(importedFile, req) {
     revision: nextRevision,
     updatedAt: new Date().toISOString(),
     clientId: 'migration-import',
-    state: incomingState,
+    state: slimmedIncomingState,
   };
   await writeSecureJsonAtomic(WORKBENCH_STATE_FILE, record);
 }
@@ -8500,32 +10347,73 @@ function xmlEscape(str) {
     .replace(/'/g, '&apos;');
 }
 
+function isReservedWebdavTempName(segName) {
+  const s = String(segName || '');
+  return s.startsWith('.put-') || /\.uploading-[0-9a-z-]+\.tmp$/i.test(s);
+}
+
 async function verifyWebdavAuth(req, urlObj) {
-  const bearerOrQuery = extractRequestToken(req, urlObj, true);
-  if (bearerOrQuery && isAuthorizedToken(bearerOrQuery)) {
-    const sess = verifySessionToken(bearerOrQuery);
-    return { ok: true, actor: sess?.u ? `session:${sess.u}` : `bearer@${getClientIp(req)}` };
+  const bearerOrQuery = extractRequestToken(req, urlObj, true, false);
+  if (bearerOrQuery) {
+    if (isAuthorizedToken(bearerOrQuery)) {
+      const sess = verifySessionToken(bearerOrQuery);
+      return {
+        ok: true,
+        role: 'admin',
+        scopedToken: null,
+        actor: sess?.u ? `session:${sess.u}` : `bearer@${getClientIp(req)}`,
+      };
+    }
+    const scoped = findMatchingScopedToken(bearerOrQuery);
+    if (scoped.matched) {
+      if (!scoped.valid) {
+        return { ok: false, actor: getClientIp(req), reason: scoped.reason };
+      }
+      return {
+        ok: true,
+        role: 'scoped',
+        scopedToken: scoped.record,
+        actor: `webdav-scoped:${scoped.record.name || scoped.record.id}@${getClientIp(req)}`,
+      };
+    }
   }
 
-  const authHeader = String(req.headers.authorization || '');
-  const basicMatch = authHeader.match(/^\s*Basic\s+([A-Za-z0-9+/=_-]+)\s*$/i);
-  if (basicMatch && basicMatch[1]) {
-    let decoded = '';
-    try {
-      decoded = Buffer.from(basicMatch[1], 'base64').toString('utf8');
-    } catch {
-      decoded = '';
+  const basic = extractBasicAuthCredentials(req);
+  if (basic) {
+    const user = basic.username || '';
+    const pass = basic.password || '';
+    if (pass && (timingSafeTokenEquals(pass, config.token) || Boolean(verifySessionToken(pass)))) {
+      return {
+        ok: true,
+        role: 'admin',
+        scopedToken: null,
+        actor: `webdav-token:${user || 'client'}@${getClientIp(req)}`,
+      };
     }
-    const colonIdx = decoded.indexOf(':');
-    if (colonIdx !== -1) {
-      const user = decoded.slice(0, colonIdx);
-      const pass = decoded.slice(colonIdx + 1);
-      if (timingSafeTokenEquals(pass, config.token) || Boolean(verifySessionToken(pass))) {
-        return { ok: true, actor: `webdav-token:${user || 'client'}@${getClientIp(req)}` };
+    const candidateScoped = (pass || user).trim();
+    if (candidateScoped) {
+      const scoped = findMatchingScopedToken(candidateScoped);
+      if (scoped.matched) {
+        if (!scoped.valid) {
+          return { ok: false, actor: getClientIp(req), reason: scoped.reason };
+        }
+        return {
+          ok: true,
+          role: 'scoped',
+          scopedToken: scoped.record,
+          actor: `webdav-scoped:${scoped.record.name || scoped.record.id}@${getClientIp(req)}`,
+        };
       }
+    }
+    if (pass) {
       const cred = await verifyAdminCredentials(user, pass);
       if (cred.ok) {
-        return { ok: true, actor: `webdav:${cred.username}` };
+        return {
+          ok: true,
+          role: 'admin',
+          scopedToken: null,
+          actor: `webdav:${cred.username}`,
+        };
       }
     }
   }
@@ -8554,7 +10442,7 @@ async function resolveWebdavPath(rawUrlPathname) {
     if (seg === '.' || seg === '..') {
       throw new HttpError(403, 'WebDAV path traversal ("..") is forbidden');
     }
-    if (seg.startsWith('.put-')) {
+    if (isReservedWebdavTempName(seg)) {
       throw new HttpError(403, 'Reserved temporary WebDAV filename is forbidden');
     }
     cleanSegments.push(seg);
@@ -8635,6 +10523,13 @@ async function pruneWebdavHistory() {
   }
 }
 
+async function streamCopyFileZeroMemory(srcPath, dstPath) {
+  await pipeline(
+    fs.createReadStream(srcPath, { highWaterMark: 64 * 1024 }),
+    fs.createWriteStream(dstPath, { mode: 0o600, highWaterMark: 64 * 1024 })
+  );
+}
+
 async function backupExistingWebdavFileIfEligible(targetPath, relPosix) {
   if (!relPosix) return;
   let st;
@@ -8643,10 +10538,23 @@ async function backupExistingWebdavFileIfEligible(targetPath, relPosix) {
   } catch {
     return;
   }
-  if (!st.isFile() || st.isSymbolicLink() || st.size > WEBDAV_MAX_PUT_HIST_BYTES) return;
+  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_ARCHIVE_STREAM_BYTES) return;
   await fsp.mkdir(MAGPIE_WEBDAV_HIST_DIR, { recursive: true, mode: 0o700 });
   const histId = encodeWebdavHistoryId(relPosix, Date.now());
-  await fsp.copyFile(targetPath, path.join(MAGPIE_WEBDAV_HIST_DIR, histId));
+  const histDestPath = path.join(MAGPIE_WEBDAV_HIST_DIR, histId);
+  const histTmpPath = `${histDestPath}.tmp`;
+  try {
+    await streamCopyFileZeroMemory(targetPath, histTmpPath);
+    try {
+      await fsp.rename(histTmpPath, histDestPath);
+    } catch {
+      await streamCopyFileZeroMemory(histTmpPath, histDestPath);
+      await fsp.unlink(histTmpPath).catch(() => {});
+    }
+  } catch (err) {
+    await fsp.unlink(histTmpPath).catch(() => {});
+    throw err;
+  }
   await pruneWebdavHistory();
 }
 
@@ -8701,7 +10609,7 @@ async function buildPropfindResponsesXml(targetPath, baseSegments, maxDepth) {
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
-        if (ent.name.startsWith('.put-')) continue;
+        if (isReservedWebdavTempName(ent.name)) continue;
         await visit(path.join(curPath, ent.name), [...curSegments, ent.name], depth + 1);
       }
     }
@@ -8735,7 +10643,7 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
       target: `${method} ${urlObj.pathname}`,
       status: 'error',
       latencyMs: 0,
-      detail: 'WebDAV unauthorized (sent 401 Basic challenge)',
+      detail: auth.reason || 'WebDAV unauthorized (sent 401 Basic challenge)',
     });
     res.writeHead(401, {
       ...davHeaders,
@@ -8744,6 +10652,41 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
     });
     res.end('Unauthorized');
     return;
+  }
+
+  req.authRole = auth.role || 'admin';
+  req.scopedToken = auth.scopedToken || null;
+
+  if (auth.role === 'scoped' && auth.scopedToken) {
+    const scopes = Array.isArray(auth.scopedToken.scopes) ? auth.scopedToken.scopes : [];
+    const hasRw = scopes.includes('webdav:rw');
+    const hasRo = scopes.includes('webdav:ro');
+    const isReadOnlyMethod =
+      method === 'GET' || method === 'HEAD' || method === 'PROPFIND' || method === 'OPTIONS';
+
+    if (!hasRw && !(hasRo && isReadOnlyMethod)) {
+      req.resume();
+      recordAudit({
+        type: 'auth_fail',
+        actor: auth.actor,
+        target: `${method} ${urlObj.pathname}`,
+        status: 'warn',
+        latencyMs: 0,
+        detail: `Scoped token forbidden on WebDAV ${method} (scopes=${scopes.join(',')})`,
+      });
+      res.writeHead(403, {
+        ...davHeaders,
+        'Content-Type': 'text/plain; charset=utf-8',
+      });
+      res.end(
+        hasRo
+          ? `Forbidden: scoped token only grants read-only WebDAV access ("webdav:ro"), cannot ${method}`
+          : 'Forbidden: scoped token lacks WebDAV permission ("webdav:ro" or "webdav:rw")'
+      );
+      return;
+    }
+
+    touchScopedTokenUsage(auth.scopedToken, req);
   }
 
   const resolved = await resolveWebdavPath(urlObj.pathname);
@@ -8851,7 +10794,7 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
     if (lst.isDirectory()) {
       const entries = await fsp.readdir(targetPath, { withFileTypes: true });
       const items = entries
-        .filter((e) => !e.name.startsWith('.put-'))
+        .filter((e) => !isReservedWebdavTempName(e.name))
         .map((e) => ({
           name: e.name,
           type: e.isDirectory() ? 'collection' : 'file',
@@ -8871,9 +10814,50 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
 
     const ext = path.extname(targetPath).toLowerCase();
     const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+    const rangeHeader = String(req.headers.range || '').trim();
+    if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader) && lst.size > 0) {
+      const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/i, '').split('-');
+      let start = rawStart === '' ? Math.max(0, lst.size - Number(rawEnd || 0)) : Number(rawStart);
+      let end = rawStart === '' ? lst.size - 1 : (rawEnd === '' ? lst.size - 1 : Number(rawEnd));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= lst.size || end < start) {
+        res.writeHead(416, {
+          ...davHeaders,
+          'Content-Range': `bytes */${lst.size}`,
+          'Content-Length': '0',
+        });
+        res.end();
+        return;
+      }
+      end = Math.min(end, lst.size - 1);
+      const chunkLen = end - start + 1;
+      res.writeHead(206, {
+        ...davHeaders,
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${lst.size}`,
+        'Content-Length': chunkLen,
+        'Last-Modified': lst.mtime.toUTCString(),
+        ETag: computeWebdavEtag(lst),
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const rs = fs.createReadStream(targetPath, { start, end, highWaterMark: 64 * 1024 });
+      res.once('close', () => {
+        if (!rs.destroyed) rs.destroy();
+      });
+      rs.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      rs.pipe(res);
+      return;
+    }
+
     res.writeHead(200, {
       ...davHeaders,
       'Content-Type': mime,
+      'Accept-Ranges': 'bytes',
       'Content-Length': lst.size,
       'Last-Modified': lst.mtime.toUTCString(),
       ETag: computeWebdavEtag(lst),
@@ -8882,7 +10866,10 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
       res.end();
       return;
     }
-    const rs = fs.createReadStream(targetPath);
+    const rs = fs.createReadStream(targetPath, { highWaterMark: 64 * 1024 });
+    res.once('close', () => {
+      if (!rs.destroyed) rs.destroy();
+    });
     rs.on('error', () => {
       if (!res.writableEnded) res.end();
     });
@@ -8912,29 +10899,40 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
 
     const parentDir = path.dirname(targetPath);
     await fsp.mkdir(parentDir, { recursive: true });
-    const tempPutPath = path.join(
-      parentDir,
-      `.put-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
-    );
+    const nonce = `${Date.now().toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
+    const tempPutPath = `${targetPath}.uploading-${nonce}.tmp`;
+    const putStartMs = Date.now();
 
     try {
-      await new Promise((resolve, reject) => {
+      const { sha256 } = await new Promise((resolve, reject) => {
         let total = 0;
         let settled = false;
-        const ws = fs.createWriteStream(tempPutPath, { mode: 0o600 });
+        const hasher = crypto.createHash('sha256');
+        const ws = fs.createWriteStream(tempPutPath, { mode: 0o600, highWaterMark: 64 * 1024 });
         const fail = (err) => {
           if (settled) return;
           settled = true;
-          req.unpipe(ws);
           ws.destroy();
           req.resume();
           reject(err);
         };
         req.on('data', (chunk) => {
+          if (settled) return;
           total += chunk.length;
           if (total > MAX_ARCHIVE_STREAM_BYTES) {
             fail(new HttpError(413, 'WebDAV PUT exceeds size limit'));
+            return;
           }
+          hasher.update(chunk);
+          if (!ws.write(chunk)) {
+            req.pause();
+            ws.once('drain', () => {
+              if (!settled) req.resume();
+            });
+          }
+        });
+        req.on('end', () => {
+          if (!settled) ws.end();
         });
         req.on('aborted', () => fail(new HttpError(499, 'WebDAV PUT aborted by client')));
         req.on('error', fail);
@@ -8942,9 +10940,8 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
         ws.on('finish', () => {
           if (settled) return;
           settled = true;
-          resolve(total);
+          resolve({ total, sha256: hasher.digest('hex') });
         });
-        req.pipe(ws);
       });
 
       const existedBefore = Boolean(existingLst && existingLst.isFile());
@@ -8955,7 +10952,7 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
       try {
         await fsp.rename(tempPutPath, targetPath);
       } catch {
-        await fsp.copyFile(tempPutPath, targetPath);
+        await streamCopyFileZeroMemory(tempPutPath, targetPath);
         await fsp.unlink(tempPutPath).catch(() => {});
       }
 
@@ -8965,13 +10962,14 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
         actor: auth.actor,
         target: `/webdav/${relPosix}`,
         status: 'ok',
-        latencyMs: 1,
-        detail: `WebDAV PUT ${existedBefore ? 'updated' : 'created'} (${newSt.size} bytes)`,
+        latencyMs: Math.max(1, Date.now() - putStartMs),
+        detail: `WebDAV streaming PUT ${existedBefore ? 'updated' : 'created'} (${newSt.size} bytes, sha256=${sha256.slice(0, 12)})`,
       });
 
       res.writeHead(existedBefore ? 204 : 201, {
         ...davHeaders,
         ETag: computeWebdavEtag(newSt),
+        'X-Content-SHA256': sha256,
         'Content-Length': '0',
       });
       res.end();
@@ -10516,9 +12514,1027 @@ async function handleMagpieGithubSync(req, res, corsHeaders) {
   );
 }
 
+/* ---- Automated Core Control-Plane Backups (/api/backups/*) ---- */
+
+const CORE_BACKUP_ARCHIVE_REGEX = /^backup-[0-9]{8}-[0-9]{6}(?:-[a-z0-9-]+)?\.tar\.gz$/;
+const CORE_BACKUP_RESTORABLE_FIXED_FILES = new Set([
+  'workbench-state.json',
+  'registry.json',
+  'scoped-tokens.json',
+  'gateway-groups.json',
+  'cron-jobs.json',
+  'magpie-sync/repo/master.json',
+]);
+
+let backupConfigState = {
+  enabled: true,
+  intervalHours: 24,
+  keepCount: 7,
+  githubRepo: '',
+  githubBranch: 'main',
+  githubFolder: 'agent-nexus-backups',
+  githubToken: '',
+  lastBackupAt: null,
+  lastStatus: null,
+};
+
+/** @type {Map<string, { sizeBytes: number, mtimeMs: number, sha256: string, createdAt: string, githubSynced: boolean }>} */
+const backupItemMetaCache = new Map();
+let autoBackupTimer = null;
+let backupOperationInFlight = false;
+
+function normalizeBackupConfigObject(raw, prev = backupConfigState) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const ghObj = src.github && typeof src.github === 'object' ? src.github : {};
+
+  const enabled = src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled);
+
+  const rawInterval = src.intervalHours !== undefined ? Number(src.intervalHours) : Number(prev.intervalHours);
+  const intervalHours = Number.isFinite(rawInterval) && rawInterval >= 1
+    ? Math.min(720, Math.round(rawInterval))
+    : 24;
+
+  const rawKeep =
+    src.keepCount !== undefined
+      ? Number(src.keepCount)
+      : src.retentionCount !== undefined
+        ? Number(src.retentionCount)
+        : src.maxBackups !== undefined
+          ? Number(src.maxBackups)
+          : Number(prev.keepCount);
+  const keepCount = Number.isFinite(rawKeep) && rawKeep >= 1
+    ? Math.min(100, Math.round(rawKeep))
+    : 7;
+
+  const rawRepoCandidate =
+    src.githubRepo !== undefined
+      ? src.githubRepo
+      : ghObj.repo !== undefined
+        ? ghObj.repo
+        : prev.githubRepo;
+  const githubRepo = String(rawRepoCandidate || '').trim();
+  if (githubRepo && !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(githubRepo)) {
+    throw new HttpError(400, 'Invalid "githubRepo" format: expected "owner/repo"');
+  }
+
+  const rawBranchCandidate =
+    src.githubBranch !== undefined
+      ? src.githubBranch
+      : ghObj.branch !== undefined
+        ? ghObj.branch
+        : prev.githubBranch;
+  const githubBranch = String(rawBranchCandidate || 'main').trim() || 'main';
+  if (
+    !/^[A-Za-z0-9_./-]{1,120}$/.test(githubBranch) ||
+    githubBranch.includes('..') ||
+    githubBranch.startsWith('/') ||
+    githubBranch.endsWith('/')
+  ) {
+    throw new HttpError(400, 'Invalid "githubBranch" value');
+  }
+
+  const rawFolderCandidate =
+    src.githubFolder !== undefined
+      ? src.githubFolder
+      : src.githubDir !== undefined
+        ? src.githubDir
+        : ghObj.folder !== undefined
+          ? ghObj.folder
+          : ghObj.dir !== undefined
+            ? ghObj.dir
+            : prev.githubFolder;
+  const cleanFolder = String(rawFolderCandidate ?? 'agent-nexus-backups')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  if (cleanFolder && (cleanFolder.includes('..') || cleanFolder.includes('\0'))) {
+    throw new HttpError(400, 'Invalid "githubFolder" path');
+  }
+  const githubFolder = cleanFolder || 'agent-nexus-backups';
+
+  let githubToken = String(prev.githubToken || '');
+  const incomingToken =
+    src.githubToken !== undefined
+      ? src.githubToken
+      : ghObj.token !== undefined
+        ? ghObj.token
+        : undefined;
+  if (src.clearGithubToken === true || incomingToken === null) {
+    githubToken = '';
+  } else if (typeof incomingToken === 'string') {
+    const trimmedTok = incomingToken.trim();
+    if (trimmedTok && trimmedTok !== '__SAVED__') {
+      githubToken = trimmedTok;
+    }
+  }
+
+  return {
+    enabled,
+    intervalHours,
+    keepCount,
+    githubRepo,
+    githubBranch,
+    githubFolder,
+    githubToken,
+    lastBackupAt: src.lastBackupAt !== undefined ? src.lastBackupAt : (prev.lastBackupAt || null),
+    lastStatus: src.lastStatus !== undefined ? src.lastStatus : (prev.lastStatus || null),
+  };
+}
+
+function serializePublicBackupConfig(cfg = backupConfigState) {
+  const hasGithubToken = Boolean(cfg.githubToken && String(cfg.githubToken).trim());
+  return {
+    enabled: Boolean(cfg.enabled),
+    intervalHours: Number(cfg.intervalHours) || 24,
+    keepCount: Number(cfg.keepCount) || 7,
+    retentionCount: Number(cfg.keepCount) || 7,
+    githubRepo: String(cfg.githubRepo || ''),
+    githubBranch: String(cfg.githubBranch || 'main'),
+    githubFolder: String(cfg.githubFolder || 'agent-nexus-backups'),
+    githubDir: String(cfg.githubFolder || 'agent-nexus-backups'),
+    hasGithubToken,
+    github: {
+      repo: String(cfg.githubRepo || ''),
+      branch: String(cfg.githubBranch || 'main'),
+      folder: String(cfg.githubFolder || 'agent-nexus-backups'),
+      dir: String(cfg.githubFolder || 'agent-nexus-backups'),
+      hasToken: hasGithubToken,
+    },
+    lastBackupAt: cfg.lastBackupAt || null,
+    lastStatus: cfg.lastStatus || null,
+  };
+}
+
+async function loadBackupConfig() {
+  try {
+    const raw = await fsp.readFile(BACKUP_CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    backupConfigState = normalizeBackupConfigObject(parsed, {
+      enabled: true,
+      intervalHours: 24,
+      keepCount: 7,
+      githubRepo: '',
+      githubBranch: 'main',
+      githubFolder: 'agent-nexus-backups',
+      githubToken: '',
+      lastBackupAt: null,
+      lastStatus: null,
+    });
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      console.warn('[mcp-relay-agent] Failed to load backup-config.json:', err?.message || err);
+    }
+  }
+}
+
+async function saveBackupConfig() {
+  await writeSecureJsonAtomic(BACKUP_CONFIG_FILE, backupConfigState);
+}
+
+function formatBackupTimestampStamp(date = new Date()) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-` +
+    `${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`
+  );
+}
+
+function parseTimestampFromBackupFilename(filename) {
+  const m = String(filename || '').match(/^backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  if (!m) return null;
+  const dt = new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6])
+  );
+  return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+}
+
+async function computeSkillPackagesTotalBytes() {
+  let totalBytes = 0;
+  try {
+    const entries = await fsp.readdir(SKILL_PACKAGES_DIR, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.json')) continue;
+      try {
+        const st = await fsp.stat(path.join(SKILL_PACKAGES_DIR, ent.name));
+        totalBytes += st.size;
+      } catch {
+        // ignore concurrent unlink
+      }
+    }
+  } catch {
+    // directory may be empty or absent
+  }
+  return totalBytes;
+}
+
+async function listCoreBackupItems() {
+  await fsp.mkdir(AUTO_BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  let dirEntries = [];
+  try {
+    dirEntries = await fsp.readdir(AUTO_BACKUPS_DIR, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const items = [];
+  for (const ent of dirEntries) {
+    if (!ent.isFile() || !CORE_BACKUP_ARCHIVE_REGEX.test(ent.name)) continue;
+    const fullPath = path.join(AUTO_BACKUPS_DIR, ent.name);
+    let st;
+    try {
+      st = await fsp.lstat(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+
+    const cached = backupItemMetaCache.get(ent.name);
+    if (cached && cached.sizeBytes === st.size && cached.mtimeMs === st.mtimeMs && cached.sha256) {
+      items.push({
+        id: ent.name,
+        filename: ent.name,
+        sizeBytes: cached.sizeBytes,
+        sha256: cached.sha256,
+        createdAt: cached.createdAt,
+        ...(cached.githubSynced ? { githubSynced: true } : {}),
+      });
+      continue;
+    }
+
+    let sha256 = '';
+    try {
+      const buf = await fsp.readFile(fullPath);
+      sha256 = sha256Hex(buf);
+    } catch {
+      continue;
+    }
+    const createdAt =
+      (cached && cached.createdAt) ||
+      new Date(st.birthtimeMs && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs).toISOString() ||
+      parseTimestampFromBackupFilename(ent.name) ||
+      new Date(st.mtimeMs).toISOString();
+    const meta = {
+      sizeBytes: st.size,
+      mtimeMs: st.mtimeMs,
+      sha256,
+      createdAt,
+      githubSynced: Boolean(cached?.githubSynced),
+    };
+    backupItemMetaCache.set(ent.name, meta);
+    items.push({
+      id: ent.name,
+      filename: ent.name,
+      sizeBytes: st.size,
+      sha256,
+      createdAt,
+      ...(meta.githubSynced ? { githubSynced: true } : {}),
+    });
+  }
+
+  items.sort((a, b) => {
+    const ta = Date.parse(a.createdAt) || 0;
+    const tb = Date.parse(b.createdAt) || 0;
+    if (tb !== ta) return tb - ta;
+    return b.filename.localeCompare(a.filename);
+  });
+
+  return items;
+}
+
+async function collectCoreControlPlaneBackupFiles() {
+  /** @type {Array<{ relPosixPath: string, buf: Buffer, mtimeSec: number, sha256: string }>} */
+  const collected = [];
+
+  const candidateFixed = [
+    { relPosixPath: 'workbench-state.json', absPath: WORKBENCH_STATE_FILE },
+    { relPosixPath: 'registry.json', absPath: REGISTRY_FILE },
+    { relPosixPath: 'scoped-tokens.json', absPath: SCOPED_TOKENS_FILE },
+    { relPosixPath: 'gateway-groups.json', absPath: GATEWAY_GROUPS_FILE },
+    { relPosixPath: 'cron-jobs.json', absPath: CRON_JOBS_FILE },
+    { relPosixPath: 'magpie-sync/repo/master.json', absPath: MAGPIE_REPO_MASTER_FILE },
+  ];
+
+  for (const item of candidateFixed) {
+    try {
+      const st = await fsp.lstat(item.absPath);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      const buf = await fsp.readFile(item.absPath);
+      collected.push({
+        relPosixPath: item.relPosixPath,
+        buf,
+        mtimeSec: Math.max(0, Math.floor(st.mtimeMs / 1000)),
+        sha256: sha256Hex(buf),
+      });
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        console.warn(`[mcp-relay-agent] Skipping unreadable core file "${item.relPosixPath}":`, err?.message || err);
+      }
+    }
+  }
+
+  try {
+    const pkgEntries = await fsp.readdir(SKILL_PACKAGES_DIR, { withFileTypes: true });
+    pkgEntries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of pkgEntries) {
+      if (!ent.isFile() || !/^[a-z0-9][a-z0-9._-]{0,120}\.json$/i.test(ent.name)) continue;
+      const absPath = path.join(SKILL_PACKAGES_DIR, ent.name);
+      try {
+        const st = await fsp.lstat(absPath);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        const buf = await fsp.readFile(absPath);
+        collected.push({
+          relPosixPath: `skill-packages/${ent.name}`,
+          buf,
+          mtimeSec: Math.max(0, Math.floor(st.mtimeMs / 1000)),
+          sha256: sha256Hex(buf),
+        });
+      } catch {
+        // Ignore transient unlink during backup
+      }
+    }
+  } catch {
+    // skill-packages directory may not have entries yet
+  }
+
+  return collected;
+}
+
+function buildPureNodeCoreTarGzBuffer(entries) {
+  /** @type {Buffer[]} */
+  const tarBlocks = [];
+
+  for (const entry of entries) {
+    const clean = String(entry.relPosixPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean) continue;
+    const buf = Buffer.isBuffer(entry.buf) ? entry.buf : Buffer.from(String(entry.buf ?? ''), 'utf8');
+    const mtimeSec = Number.isFinite(entry.mtimeSec) ? Math.max(0, Math.floor(entry.mtimeSec)) : Math.floor(Date.now() / 1000);
+
+    const slashIdx = clean.lastIndexOf('/');
+    const namePart = slashIdx > 0 ? clean.slice(slashIdx + 1) : clean;
+    const prefixPart = slashIdx > 0 ? clean.slice(0, slashIdx) : '';
+    if (Buffer.byteLength(namePart, 'utf8') > 100 || Buffer.byteLength(prefixPart, 'utf8') > 155) {
+      const longPathBuf = Buffer.from(`${clean}\0`, 'utf8');
+      tarBlocks.push(createUstarBlockHeader('././@LongLink', longPathBuf.length, '0000600', mtimeSec, 'L'));
+      tarBlocks.push(longPathBuf);
+      const remLong = longPathBuf.length % 512;
+      if (remLong !== 0) {
+        tarBlocks.push(Buffer.alloc(512 - remLong, 0));
+      }
+    }
+
+    tarBlocks.push(createUstarBlockHeader(clean, buf.length, '0000600', mtimeSec, '0'));
+    tarBlocks.push(buf);
+    const rem = buf.length % 512;
+    if (rem !== 0) {
+      tarBlocks.push(Buffer.alloc(512 - rem, 0));
+    }
+  }
+
+  tarBlocks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(tarBlocks), { level: 6 });
+}
+
+function readTarHeaderCString(buf, start, len) {
+  let end = start;
+  const max = start + len;
+  while (end < max && buf[end] !== 0) {
+    end += 1;
+  }
+  return buf.subarray(start, end).toString('utf8');
+}
+
+function parseTarHeaderSize(hdr) {
+  if ((hdr[124] & 0x80) !== 0) {
+    let val = 0n;
+    for (let i = 125; i < 136; i++) {
+      val = (val << 8n) | BigInt(hdr[i]);
+    }
+    const num = Number(val);
+    if (!Number.isSafeInteger(num) || num < 0) {
+      throw new HttpError(400, 'Corrupt tar header entry size');
+    }
+    return num;
+  }
+  const oct = readTarHeaderCString(hdr, 124, 12).trim();
+  if (!oct) return 0;
+  const parsed = parseInt(oct, 8);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new HttpError(400, `Invalid octal size in tar header: "${oct}"`);
+  }
+  return parsed;
+}
+
+function parsePaxPathOverride(paxBuf) {
+  const text = paxBuf.toString('utf8');
+  let idx = 0;
+  while (idx < text.length) {
+    const sp = text.indexOf(' ', idx);
+    if (sp === -1) break;
+    const recLen = parseInt(text.slice(idx, sp), 10);
+    if (!Number.isFinite(recLen) || recLen <= 0) break;
+    const rec = text.slice(sp + 1, idx + recLen).replace(/\n$/, '');
+    const eq = rec.indexOf('=');
+    if (eq > 0 && rec.slice(0, eq) === 'path') {
+      return rec.slice(eq + 1);
+    }
+    idx += recLen;
+  }
+  return '';
+}
+
+function unpackCoreTarGzBuffer(compressedBuf) {
+  let tarBuf;
+  try {
+    tarBuf = zlib.gunzipSync(compressedBuf, { maxOutputLength: 200 * 1024 * 1024 });
+  } catch (err) {
+    throw new HttpError(400, `Failed to decompress backup .tar.gz archive: ${err.message}`);
+  }
+
+  /** @type {Array<{ path: string, buf: Buffer }>} */
+  const files = [];
+  let offset = 0;
+  let nextLongName = '';
+  let nextPaxPath = '';
+
+  while (offset + 512 <= tarBuf.length) {
+    const hdr = tarBuf.subarray(offset, offset + 512);
+    offset += 512;
+
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (hdr[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const name = readTarHeaderCString(hdr, 0, 100);
+    const magic = readTarHeaderCString(hdr, 257, 6);
+    const prefix = magic.startsWith('ustar') ? readTarHeaderCString(hdr, 345, 155) : '';
+    const size = parseTarHeaderSize(hdr);
+    const typeFlag = hdr[156] === 0 ? '0' : String.fromCharCode(hdr[156]);
+
+    if (offset + size > tarBuf.length) {
+      throw new HttpError(400, 'Truncated backup tar archive');
+    }
+
+    const dataBuf = Buffer.from(tarBuf.subarray(offset, offset + size));
+    const paddedBytes = Math.ceil(size / 512) * 512;
+    offset += paddedBytes;
+
+    if (typeFlag === 'L') {
+      nextLongName = dataBuf.toString('utf8').replace(/\0.*$/, '');
+      continue;
+    }
+    if (typeFlag === 'x') {
+      const paxPath = parsePaxPathOverride(dataBuf);
+      if (paxPath) nextPaxPath = paxPath;
+      continue;
+    }
+    if (typeFlag === 'g') {
+      continue;
+    }
+
+    const rawPath = nextPaxPath || nextLongName || (prefix ? `${prefix}/${name}` : name);
+    nextLongName = '';
+    nextPaxPath = '';
+
+    const cleanPath = String(rawPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^(?:\.\/)+/, '')
+      .replace(/^\/+/, '');
+    if (!cleanPath) continue;
+
+    if (typeFlag === '0') {
+      assertArchiveEntrySafe(cleanPath);
+      files.push({ path: cleanPath, buf: dataBuf });
+    }
+  }
+
+  return files;
+}
+
+function isAllowedCoreBackupRestorePath(relPosix) {
+  if (CORE_BACKUP_RESTORABLE_FIXED_FILES.has(relPosix)) {
+    return true;
+  }
+  if (/^skill-packages\/[a-z0-9][a-z0-9._-]{0,120}\.json$/i.test(relPosix) && !relPosix.includes('..')) {
+    return true;
+  }
+  return false;
+}
+
+async function pruneCoreBackupsBeyondKeepCount(keepCount, excludeFilename = '') {
+  const effectiveKeep = Math.max(1, Number(keepCount) || 7);
+  const items = await listCoreBackupItems();
+  if (items.length <= effectiveKeep) return [];
+
+  const pruned = [];
+  let kept = 0;
+  for (const item of items) {
+    if (excludeFilename && item.filename === excludeFilename) {
+      kept += 1;
+      continue;
+    }
+    if (kept < effectiveKeep) {
+      kept += 1;
+      continue;
+    }
+    const targetPath = path.join(AUTO_BACKUPS_DIR, item.filename);
+    try {
+      await fsp.unlink(targetPath);
+      backupItemMetaCache.delete(item.filename);
+      pruned.push(item.filename);
+    } catch {
+      // Ignore concurrent deletion
+    }
+  }
+  return pruned;
+}
+
+async function pushCoreBackupToGithub(filename, gzBuf, manifestObj, cfg) {
+  const repoSpec = String(cfg.githubRepo || '').trim();
+  const ghToken = String(cfg.githubToken || '').trim();
+  if (!repoSpec || !ghToken) {
+    return { attempted: false, ok: false };
+  }
+
+  const slashIdx = repoSpec.indexOf('/');
+  if (slashIdx <= 0 || slashIdx === repoSpec.length - 1) {
+    throw new Error(`Invalid githubRepo "${repoSpec}"`);
+  }
+  const owner = repoSpec.slice(0, slashIdx).trim();
+  const repo = repoSpec.slice(slashIdx + 1).trim();
+  const branch = String(cfg.githubBranch || 'main').trim() || 'main';
+  const folder = String(cfg.githubFolder || 'agent-nexus-backups')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  const prefix = folder ? `${folder}/` : '';
+  const repoBase = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+  const putRepoContentFile = async (relRepoPath, contentBuf, commitMsg) => {
+    const encodedPath = relRepoPath
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    let existingSha = '';
+    const getRes = await githubApiRequest(
+      'GET',
+      `${repoBase}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
+      ghToken
+    );
+    if (getRes.ok && getRes.data && typeof getRes.data.sha === 'string') {
+      existingSha = getRes.data.sha;
+    }
+    const putRes = await githubApiRequest('PUT', `${repoBase}/contents/${encodedPath}`, ghToken, {
+      message: commitMsg,
+      content: contentBuf.toString('base64'),
+      branch,
+      ...(existingSha ? { sha: existingSha } : {}),
+    });
+    if (!putRes.ok) {
+      const errDetail = redactSecretsInText(putRes.data?.message || `HTTP ${putRes.status}`, [ghToken]);
+      throw new Error(`GitHub Contents PUT ${relRepoPath} failed (${putRes.status}): ${errDetail}`);
+    }
+  };
+
+  await putRepoContentFile(
+    `${prefix}${filename}`,
+    gzBuf,
+    `chore(backup): AgentNexus core backup ${filename}`
+  );
+  await putRepoContentFile(
+    `${prefix}latest-manifest.json`,
+    Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8'),
+    `chore(backup): update AgentNexus backup manifest (${filename})`
+  );
+
+  return { attempted: true, ok: true };
+}
+
+async function allocateUniqueBackupFilename(baseStamp, suffix = '') {
+  const cleanSuffix = suffix ? `-${suffix.replace(/[^a-z0-9-]+/gi, '-').toLowerCase()}` : '';
+  let candidate = `backup-${baseStamp}${cleanSuffix}.tar.gz`;
+  let counter = 1;
+  while (true) {
+    try {
+      await fsp.access(path.join(AUTO_BACKUPS_DIR, candidate));
+      candidate = `backup-${baseStamp}${cleanSuffix}-${counter}.tar.gz`;
+      counter += 1;
+    } catch {
+      return candidate;
+    }
+  }
+}
+
+async function runCoreControlPlaneBackup({
+  reason = 'manual',
+  suffix = '',
+  skipGithubPush = false,
+  excludeFromPruneFilename = '',
+  updateScheduleStatus = true,
+} = {}) {
+  if (backupOperationInFlight) {
+    throw new HttpError(409, 'Another backup or restore operation is currently in progress');
+  }
+  backupOperationInFlight = true;
+  try {
+    await fsp.mkdir(AUTO_BACKUPS_DIR, { recursive: true, mode: 0o700 });
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const stamp = formatBackupTimestampStamp(now);
+    const filename = await allocateUniqueBackupFilename(stamp, suffix);
+    const destPath = path.join(AUTO_BACKUPS_DIR, filename);
+
+    const coreFiles = await collectCoreControlPlaneBackupFiles();
+    const manifestObj = {
+      format: 'agent-nexus-core-backup-v1',
+      filename,
+      reason,
+      createdAt: nowIso,
+      nodeId: config.nodeId,
+      agentVersion: AGENT_VERSION,
+      filesCount: coreFiles.length,
+      files: coreFiles.map((f) => ({
+        path: f.relPosixPath,
+        sizeBytes: f.buf.length,
+        sha256: f.sha256,
+      })),
+    };
+    const manifestBuf = Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8');
+    const archiveEntries = [
+      {
+        relPosixPath: 'backup-manifest.json',
+        buf: manifestBuf,
+        mtimeSec: Math.floor(now.getTime() / 1000),
+      },
+      ...coreFiles,
+    ];
+
+    const gzBuf = buildPureNodeCoreTarGzBuffer(archiveEntries);
+    const sha256 = sha256Hex(gzBuf);
+    const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
+    await fsp.writeFile(tmpPath, gzBuf, { mode: 0o600 });
+    await fsp.rename(tmpPath, destPath);
+    if (process.platform !== 'win32') {
+      await fsp.chmod(destPath, 0o600).catch(() => {});
+    }
+
+    const st = await fsp.stat(destPath);
+    let githubSynced = false;
+    let githubPushError = '';
+
+    if (!skipGithubPush && backupConfigState.githubRepo && backupConfigState.githubToken) {
+      try {
+        const ghRes = await pushCoreBackupToGithub(
+          filename,
+          gzBuf,
+          { ...manifestObj, archiveSha256: sha256, archiveSizeBytes: st.size },
+          backupConfigState
+        );
+        githubSynced = Boolean(ghRes.ok);
+      } catch (ghErr) {
+        githubPushError = redactSecretsInText(
+          ghErr?.message || String(ghErr),
+          [backupConfigState.githubToken]
+        );
+        console.warn('[mcp-relay-agent] GitHub backup push failed:', githubPushError);
+      }
+    }
+
+    backupItemMetaCache.set(filename, {
+      sizeBytes: st.size,
+      mtimeMs: st.mtimeMs,
+      sha256,
+      createdAt: nowIso,
+      githubSynced,
+    });
+
+    await pruneCoreBackupsBeyondKeepCount(backupConfigState.keepCount, excludeFromPruneFilename);
+
+    if (updateScheduleStatus) {
+      backupConfigState.lastBackupAt = nowIso;
+      backupConfigState.lastStatus = githubPushError
+        ? `ok (github_sync_error: ${githubPushError.slice(0, 180)})`
+        : 'ok';
+      await saveBackupConfig();
+    }
+
+    const backup = {
+      id: filename,
+      filename,
+      sizeBytes: st.size,
+      sha256,
+      createdAt: nowIso,
+      filesCount: coreFiles.length,
+      ...(githubSynced ? { githubSynced: true } : {}),
+      ...(githubPushError ? { githubError: githubPushError } : {}),
+    };
+
+    return backup;
+  } finally {
+    backupOperationInFlight = false;
+  }
+}
+
+async function checkAndRunScheduledAutoBackup() {
+  if (shuttingDown || backupOperationInFlight || !backupConfigState.enabled) {
+    return;
+  }
+  const intervalMs = Math.max(1, Number(backupConfigState.intervalHours) || 24) * 3_600_000;
+  let lastBackupMs = backupConfigState.lastBackupAt ? Date.parse(backupConfigState.lastBackupAt) : NaN;
+  if (!Number.isFinite(lastBackupMs)) {
+    const existing = await listCoreBackupItems();
+    if (existing.length > 0) {
+      lastBackupMs = Date.parse(existing[0].createdAt);
+    }
+  }
+  if (Number.isFinite(lastBackupMs) && Date.now() - lastBackupMs < intervalMs) {
+    return;
+  }
+
+  const startMs = Date.now();
+  try {
+    const created = await runCoreControlPlaneBackup({ reason: 'scheduled' });
+    recordAudit({
+      type: 'lifecycle',
+      actor: 'scheduler',
+      target: `backup:${created.filename}`,
+      status: created.githubError ? 'warn' : 'ok',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: `Automated core control-plane backup created (${created.filesCount} files, ${created.sizeBytes} bytes)`,
+    });
+  } catch (err) {
+    backupConfigState.lastStatus = `error: ${String(err?.message || err).slice(0, 200)}`;
+    await saveBackupConfig().catch(() => {});
+    recordAudit({
+      type: 'lifecycle',
+      actor: 'scheduler',
+      target: 'backup:auto',
+      status: 'error',
+      latencyMs: Math.max(1, Date.now() - startMs),
+      detail: `Automated core backup failed: ${err?.message || err}`,
+    });
+  }
+}
+
+function startAutoBackupScheduler() {
+  stopAutoBackupScheduler();
+  autoBackupTimer = setInterval(() => {
+    checkAndRunScheduledAutoBackup().catch((err) => {
+      console.warn('[mcp-relay-agent] Auto-backup scheduler check failed:', err?.message || err);
+    });
+  }, 60 * 60 * 1000);
+  autoBackupTimer.unref?.();
+}
+
+function stopAutoBackupScheduler() {
+  if (autoBackupTimer) {
+    clearInterval(autoBackupTimer);
+    autoBackupTimer = null;
+  }
+}
+
+async function handleGetBackups(req, res, corsHeaders) {
+  const [items, skillsBytes] = await Promise.all([
+    listCoreBackupItems(),
+    computeSkillPackagesTotalBytes(),
+  ]);
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      config: serializePublicBackupConfig(backupConfigState),
+      items,
+      backups: items,
+      storage: { skillsBytes },
+    },
+    corsHeaders
+  );
+}
+
+async function handlePutBackupConfig(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (!body || typeof body !== 'object') {
+    throw new HttpError(400, 'Invalid backup configuration payload');
+  }
+
+  backupConfigState = normalizeBackupConfigObject(body, backupConfigState);
+  await saveBackupConfig();
+
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: 'PUT /api/backups/config',
+    status: 'ok',
+    latencyMs: 1,
+    detail: `Updated core backup config (enabled=${backupConfigState.enabled}, interval=${backupConfigState.intervalHours}h, keep=${backupConfigState.keepCount}, github=${backupConfigState.githubRepo || 'off'})`,
+  });
+
+  const items = await listCoreBackupItems();
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      config: serializePublicBackupConfig(backupConfigState),
+      items,
+      backups: items,
+    },
+    corsHeaders
+  );
+}
+
+async function handleRunBackupNow(req, res, corsHeaders) {
+  const startMs = Date.now();
+  const backup = await runCoreControlPlaneBackup({ reason: 'manual' });
+  const items = await listCoreBackupItems();
+
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: `backup:${backup.filename}`,
+    status: backup.githubError ? 'warn' : 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Created core control-plane backup "${backup.filename}" (${backup.filesCount} files, ${backup.sizeBytes} bytes)`,
+  });
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      backup,
+      items,
+      backups: items,
+      config: serializePublicBackupConfig(backupConfigState),
+    },
+    corsHeaders
+  );
+}
+
+async function handleRestoreBackup(req, res, rawId, corsHeaders) {
+  const startMs = Date.now();
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..') || trimmed.includes('\0')) {
+    throw new HttpError(400, `Invalid backup ID "${rawId}"`);
+  }
+  const safeId = trimmed.endsWith('.tar.gz') ? trimmed : `${trimmed}.tar.gz`;
+  if (!CORE_BACKUP_ARCHIVE_REGEX.test(safeId)) {
+    throw new HttpError(400, `Invalid backup archive filename "${safeId}"`);
+  }
+
+  const archivePath = safeResolveWithin(AUTO_BACKUPS_DIR, safeId);
+  let archiveStat;
+  try {
+    archiveStat = await fsp.lstat(archivePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new HttpError(404, `Backup archive "${safeId}" not found`);
+    }
+    throw err;
+  }
+  if (!archiveStat.isFile() || archiveStat.isSymbolicLink()) {
+    throw new HttpError(404, `Backup archive "${safeId}" not found`);
+  }
+  if (archiveStat.size > 100 * 1024 * 1024) {
+    throw new HttpError(400, 'Backup archive exceeds 100 MB safety ceiling');
+  }
+
+  const compressedBuf = await fsp.readFile(archivePath);
+  const extractedEntries = unpackCoreTarGzBuffer(compressedBuf);
+  const restorableEntries = extractedEntries.filter((e) => isAllowedCoreBackupRestorePath(e.path));
+
+  // Verify JSON validity of all restorable entries BEFORE mutating live control-plane files
+  const parsedValidation = new Map();
+  for (const entry of restorableEntries) {
+    try {
+      const parsed = JSON.parse(entry.buf.toString('utf8'));
+      parsedValidation.set(entry.path, parsed);
+    } catch (err) {
+      throw new HttpError(400, `Corrupt JSON inside backup archive at "${entry.path}": ${err.message}`);
+    }
+  }
+
+  // Create pre-restore safety snapshot (preserving the target archive from retention pruning)
+  const safetyBackup = await runCoreControlPlaneBackup({
+    reason: `pre-restore:${safeId}`,
+    suffix: 'pre-restore',
+    skipGithubPush: true,
+    excludeFromPruneFilename: safeId,
+    updateScheduleStatus: false,
+  });
+
+  if (backupOperationInFlight) {
+    throw new HttpError(409, 'Another backup or restore operation is currently in progress');
+  }
+  backupOperationInFlight = true;
+  const restoredFiles = [];
+  try {
+    const hasManifest = extractedEntries.some((e) => e.path === 'backup-manifest.json');
+    const restoredSkillPkgNames = new Set();
+
+    for (const entry of restorableEntries) {
+      const destPath = safeResolveWithin(config.deployRoot, entry.path);
+      await fsp.mkdir(path.dirname(destPath), { recursive: true, mode: 0o700 });
+      const tmpPath = `${destPath}.restore-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      await fsp.writeFile(tmpPath, entry.buf, { mode: 0o600 });
+      await fsp.rename(tmpPath, destPath);
+      if (process.platform !== 'win32') {
+        await fsp.chmod(destPath, 0o600).catch(() => {});
+      }
+      restoredFiles.push(entry.path);
+      if (entry.path.startsWith('skill-packages/')) {
+        restoredSkillPkgNames.add(path.posix.basename(entry.path));
+      }
+    }
+
+    if (hasManifest) {
+      try {
+        const existingPkgs = await fsp.readdir(SKILL_PACKAGES_DIR, { withFileTypes: true });
+        for (const ent of existingPkgs) {
+          if (ent.isFile() && ent.name.toLowerCase().endsWith('.json') && !restoredSkillPkgNames.has(ent.name)) {
+            await fsp.unlink(path.join(SKILL_PACKAGES_DIR, ent.name)).catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore if skill-packages directory does not exist
+      }
+    }
+
+    // Stop any currently running MCP child processes before reloading registry.json cleanly
+    const stopTasks = [...instances.values()].map((rec) =>
+      rec.proc ? rec.proc.stop(2500).catch(() => {}) : Promise.resolve()
+    );
+    await Promise.allSettled(stopTasks);
+    instances.clear();
+    invalidateMcpToolsHotCache();
+    await restoreRegistry();
+
+    await loadScopedTokens();
+    await loadGatewayGroups();
+    cronJobs.clear();
+    await loadCronJobs();
+    await maybeOffloadWorkbenchStateOnBoot();
+  } finally {
+    backupOperationInFlight = false;
+  }
+
+  recordAudit({
+    type: 'lifecycle',
+    actor: getRequestActor(req),
+    target: `backup:restore:${safeId}`,
+    status: 'ok',
+    latencyMs: Math.max(1, Date.now() - startMs),
+    detail: `Restored ${restoredFiles.length} core control-plane file(s) from "${safeId}" (safety snapshot: ${safetyBackup.filename})`,
+  });
+
+  const items = await listCoreBackupItems();
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      restoredId: safeId,
+      safetyBackupId: safetyBackup.id,
+      restoredFiles,
+      items,
+      backups: items,
+    },
+    corsHeaders
+  );
+}
+
 /* ============================================================================
  * 9. HTTP Router & Server Lifecycle
  * ========================================================================== */
+
+function isScopedTokenAllowedForSingleMcp(tokenRec, slug) {
+  if (!tokenRec) return false;
+  const allowed = Array.isArray(tokenRec.allowedMcps) ? tokenRec.allowedMcps : [];
+  if (allowed.includes('*')) return true;
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug) return false;
+  if (allowed.includes(cleanSlug)) return true;
+  for (const entry of allowed) {
+    if (typeof entry === 'string' && entry.startsWith('group:')) {
+      const grp = findGatewayGroupBySlug(entry.slice(6));
+      if (grp && grp.enabled !== false && Array.isArray(grp.mcpSlugs) && grp.mcpSlugs.includes(cleanSlug)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 async function routeRequest(req, res) {
   const requestId = crypto.randomUUID();
@@ -10597,7 +13613,7 @@ async function routeRequest(req, res) {
     return;
   }
 
-  // Strict Bearer token (or signed session token) verification on every /api/* and /mcp/* route
+  // Strict Bearer token (admin token, signed session token, or scoped client token) verification on every /api/* and /mcp/* route
   const isDirectStreamDownload =
     req.method === 'GET' &&
     (pathname === '/api/migration/export-bundle' ||
@@ -10607,28 +13623,81 @@ async function routeRequest(req, res) {
     isMcp ||
     (req.method === 'GET' && pathname.endsWith('/logs/stream')) ||
     isDirectStreamDownload;
-  const providedToken = extractRequestToken(req, urlObj, allowQueryToken);
+  const auth = authenticateRequestAuth(req, urlObj, allowQueryToken);
 
-  if (!isAuthorizedToken(providedToken)) {
+  if (!auth.ok) {
     recordAudit({
       type: 'auth_fail',
       actor: getClientIp(req),
       target: `${req.method} ${pathname}`,
       status: 'error',
       latencyMs: 0,
-      detail: 'Unauthorized: invalid or missing Bearer token',
+      detail: auth.error || 'Unauthorized: invalid or missing Bearer token',
     });
     sendJson(
       res,
       401,
       {
         ok: false,
-        error: 'Unauthorized: invalid or missing Bearer token',
+        error: auth.error || 'Unauthorized: invalid or missing Bearer token',
         code: 'UNAUTHORIZED',
       },
       corsHeaders
     );
     return;
+  }
+
+  req.authRole = auth.role;
+  req.scopedToken = auth.scopedToken || null;
+
+  // Least-privilege RBAC enforcement for scoped client tokens (anx_client_...)
+  if (req.authRole === 'scoped') {
+    if (isApi) {
+      recordAudit({
+        type: 'auth_fail',
+        actor: getRequestActor(req, urlObj),
+        target: `${req.method} ${pathname}`,
+        status: 'warn',
+        latencyMs: 0,
+        detail: 'Scoped client token rejected on admin /api/* endpoint',
+      });
+      sendJson(
+        res,
+        403,
+        {
+          ok: false,
+          error: 'Scoped client token cannot access admin /api/* endpoints',
+          code: 'FORBIDDEN',
+        },
+        corsHeaders
+      );
+      return;
+    }
+
+    if (isMcp) {
+      const scopes = Array.isArray(req.scopedToken?.scopes) ? req.scopedToken.scopes : [];
+      if (!scopes.includes('mcp:call')) {
+        recordAudit({
+          type: 'auth_fail',
+          actor: getRequestActor(req, urlObj),
+          target: `${req.method} ${pathname}`,
+          status: 'warn',
+          latencyMs: 0,
+          detail: `Scoped client token lacks "mcp:call" scope (scopes=${scopes.join(',')})`,
+        });
+        sendJson(
+          res,
+          403,
+          {
+            ok: false,
+            error: 'Forbidden: scoped client token lacks "mcp:call" permission',
+            code: 'FORBIDDEN',
+          },
+          corsHeaders
+        );
+        return;
+      }
+    }
   }
 
   // ---- Management API (/api/*) ----
@@ -10694,6 +13763,10 @@ async function routeRequest(req, res) {
     await handleOpsMetrics(req, res, corsHeaders);
     return;
   }
+  if (pathname === '/api/ops/reverse-proxy-check' && req.method === 'GET') {
+    await handleReverseProxyCheck(req, res, corsHeaders);
+    return;
+  }
   if (pathname === '/api/ops/files' && req.method === 'GET') {
     await handleOpsListFiles(req, res, urlObj, corsHeaders);
     return;
@@ -10728,6 +13801,64 @@ async function routeRequest(req, res) {
   }
   if (pathname === '/api/workbench/state' && req.method === 'PUT') {
     await handlePutWorkbenchState(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/workbench/state' && req.method === 'PATCH') {
+    await handlePatchWorkbenchState(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/workbench/skill-files/batch' && req.method === 'POST') {
+    await handleBatchGetWorkbenchSkillFiles(req, res, corsHeaders);
+    return;
+  }
+  const wbSkillFilesMatch = pathname.match(/^\/api\/workbench\/skill-files\/([^/]+)$/);
+  if (wbSkillFilesMatch && req.method === 'GET') {
+    await handleGetWorkbenchSkillFiles(req, res, decodeURIComponent(wbSkillFilesMatch[1]), corsHeaders);
+    return;
+  }
+  // ---- Scoped Client API Tokens (/api/tokens) ----
+  if (pathname === '/api/tokens' && req.method === 'GET') {
+    await handleListScopedTokens(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/tokens' && req.method === 'POST') {
+    await handleCreateScopedToken(req, res, corsHeaders);
+    return;
+  }
+  const tokenItemMatch = pathname.match(/^\/api\/tokens\/([^/]+)$/);
+  if (tokenItemMatch && req.method === 'PATCH') {
+    await handlePatchScopedToken(req, res, decodeURIComponent(tokenItemMatch[1]), corsHeaders);
+    return;
+  }
+  if (tokenItemMatch && req.method === 'DELETE') {
+    await handleDeleteScopedToken(req, res, decodeURIComponent(tokenItemMatch[1]), corsHeaders);
+    return;
+  }
+  // ---- Virtual Gateway Groups & /mcp/all Exclusion Filter (/api/gateway-groups) ----
+  if (pathname === '/api/gateway-groups' && req.method === 'GET') {
+    await handleGetGatewayGroups(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/gateway-groups' && req.method === 'PUT') {
+    await handlePutGatewayGroups(req, res, corsHeaders);
+    return;
+  }
+  // ---- Automated Core Control-Plane Backups (/api/backups/*) ----
+  if (pathname === '/api/backups' && req.method === 'GET') {
+    await handleGetBackups(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/backups/config' && req.method === 'PUT') {
+    await handlePutBackupConfig(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/backups/run' && req.method === 'POST') {
+    await handleRunBackupNow(req, res, corsHeaders);
+    return;
+  }
+  const backupRestoreMatch = pathname.match(/^\/api\/backups\/restore\/([^/]+)$/);
+  if (backupRestoreMatch && req.method === 'POST') {
+    await handleRestoreBackup(req, res, decodeURIComponent(backupRestoreMatch[1]), corsHeaders);
     return;
   }
   if (pathname === '/api/skills' && req.method === 'GET') {
@@ -10879,11 +14010,69 @@ async function routeRequest(req, res) {
     }
   }
 
+  // ---- Virtual Scenario Group MCP Gateway (/mcp/group/:groupSlug) ----
+  const groupGwMatch = pathname.match(/^\/mcp\/group\/([^/]+)(?:\/(.*))?$/);
+  if (groupGwMatch) {
+    const groupSlug = decodeURIComponent(groupGwMatch[1]);
+    const sub = groupGwMatch[2] || '';
+
+    if (!sub) {
+      if (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE') {
+        await handleGroupGatewayStreamableHttp(req, res, groupSlug, urlObj, corsHeaders);
+        return;
+      }
+      sendJson(
+        res,
+        405,
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Method ${req.method} Not Allowed` },
+        },
+        { ...corsHeaders, Allow: 'GET, POST, DELETE, OPTIONS' }
+      );
+      return;
+    }
+    if (sub === 'sse' && req.method === 'GET') {
+      await handleGroupGatewaySse(req, res, groupSlug, urlObj, corsHeaders);
+      return;
+    }
+    if (sub === 'messages' && req.method === 'POST') {
+      await handleGroupGatewaySseMessages(req, res, groupSlug, urlObj, corsHeaders);
+      return;
+    }
+  }
+
   // ---- Unified MCP Gateway (/mcp/:slug) ----
   const gwMatch = pathname.match(/^\/mcp\/([^/]+)(?:\/(.*))?$/);
   if (gwMatch) {
     const slug = decodeURIComponent(gwMatch[1]);
     const sub = gwMatch[2] || '';
+
+    if (req.authRole === 'scoped' && !isSuperGatewaySlug(slug)) {
+      if (!isScopedTokenAllowedForSingleMcp(req.scopedToken, slug)) {
+        recordAudit({
+          type: 'auth_fail',
+          actor: getRequestActor(req, urlObj),
+          target: `${req.method} ${pathname}`,
+          status: 'warn',
+          latencyMs: 0,
+          detail: `Scoped client token forbidden for MCP "${slug}"`,
+        });
+        sendJson(
+          res,
+          403,
+          {
+            ok: false,
+            error: `Forbidden: scoped client token is not authorized for MCP "${slug}"`,
+            code: 'FORBIDDEN',
+          },
+          corsHeaders
+        );
+        return;
+      }
+      touchScopedTokenUsage(req.scopedToken, req);
+    }
 
     if (!sub) {
       if (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE') {
@@ -11083,6 +14272,7 @@ async function restartSelf(supervisor) {
   console.log(`\n[mcp-relay-agent] Self-update complete; restarting (supervisor=${supervisor})...`);
 
   stopCronScheduler();
+  stopAutoBackupScheduler();
   for (const sid of [...sseSessions.keys()]) {
     closeSseSession(sid);
   }
@@ -11098,6 +14288,9 @@ async function restartSelf(supervisor) {
   if (debouncedRegistrySaveTimer) {
     clearTimeout(debouncedRegistrySaveTimer);
     debouncedRegistrySaveTimer = null;
+  }
+  if (debouncedScopedTokensTimer) {
+    saveScopedTokens();
   }
 
   const serverClosed = new Promise((resolve) => {
@@ -11123,6 +14316,8 @@ async function restartSelf(supervisor) {
   await Promise.allSettled([
     registrySaveQueue,
     cronSaveQueue,
+    scopedTokensSaveQueue,
+    auditLogSaveQueue,
     serverClosed,
   ]);
 
@@ -11267,6 +14462,7 @@ async function shutdown(signal) {
   console.log(`\n[mcp-relay-agent] Received ${signal}, shutting down cleanly...`);
 
   stopCronScheduler();
+  stopAutoBackupScheduler();
 
   // Close all active SSE streams so server.close() resolves promptly
   for (const sid of [...sseSessions.keys()]) {
@@ -11284,6 +14480,9 @@ async function shutdown(signal) {
   if (debouncedRegistrySaveTimer) {
     clearTimeout(debouncedRegistrySaveTimer);
     debouncedRegistrySaveTimer = null;
+  }
+  if (debouncedScopedTokensTimer) {
+    saveScopedTokens();
   }
 
   const serverClosed = new Promise((resolve) => {
@@ -11309,6 +14508,8 @@ async function shutdown(signal) {
   await Promise.allSettled([
     registrySaveQueue,
     cronSaveQueue,
+    scopedTokensSaveQueue,
+    auditLogSaveQueue,
     serverClosed,
   ]);
 
@@ -11799,9 +15000,15 @@ async function handleCloudSshBootstrap(req, res, corsHeaders) {
 
 async function boot() {
   await ensureDirectoriesAndToken();
+  await loadAuditLog();
+  await loadScopedTokens();
+  await loadGatewayGroups();
+  await loadBackupConfig();
+  await maybeOffloadWorkbenchStateOnBoot();
   await restoreRegistry();
   await loadCronJobs();
   startCronScheduler();
+  startAutoBackupScheduler();
   // Warm runtime probe cache asynchronously
   probeRuntimes(true).catch(() => {});
 

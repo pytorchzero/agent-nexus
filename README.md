@@ -2,12 +2,12 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner.svg" />
-  <img alt="MCP Relay Suite v2.0" src="docs/assets/hero-banner-light.svg" width="100%" />
+  <img alt="AgentNexus（智枢台） v2.0" src="docs/assets/hero-banner-light.svg" width="100%" />
 </picture>
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v2.0.0-0891B2?style=flat-square&logo=github)](https://github.com/pytorchzero/mcp-relay-suite/releases)
+[![Release](https://img.shields.io/badge/Release-v2.0.0-0891B2?style=flat-square&logo=github)](https://github.com/pytorchzero/agent-nexus/releases)
 [![Architecture](https://img.shields.io/badge/Architecture-Server--First-059669?style=flat-square)](#架构设计)
 [![Runtime](https://img.shields.io/badge/Runtime_Deps-Zero_(0_npm)-0284C7?style=flat-square)](#从源码编译单文件-exe)
 [![Bootstrapper](https://img.shields.io/badge/Bootstrapper-Windows_x64_.EXE_(Node_24_SEA)-7C3AED?style=flat-square)](#30-秒快速上手)
@@ -35,9 +35,9 @@
 
 ## 为什么选择 Server-First 架构？
 
-传统的「纯静态网页（如 GitHub Pages）+ 远端节点」分离方案在真实工程落地时会频繁撞上浏览器沙箱与网络限制。**MCP Relay Suite v2.0** 采用 **「本地单文件 `.exe` 引导器 + 远端同源托管 Web 工作台」** 双体架构，从根源上消除所有摩擦：
+传统的「纯静态网页（如 GitHub Pages）+ 远端节点」分离方案在真实工程落地时会频繁撞上浏览器沙箱与网络限制。**AgentNexus（智枢台） v2.0** 采用 **「本地单文件 `.exe` 引导器 + 远端同源托管 Web 工作台」** 双体架构，从根源上消除所有摩擦：
 
-| 核心痛点 | 传统静态前端 + 远端 API 模式 | MCP Relay Suite v2.0（Server-First 双体架构） |
+| 核心痛点 | 传统静态前端 + 远端 API 模式 | AgentNexus（智枢台） v2.0（Server-First 双体架构） |
 | :--- | :--- | :--- |
 | **浏览器混合内容与跨域** | `https://` 静态页直连自建 `http://IP:端口` 会被浏览器直接拦截（Mixed-Content / CORS） | **100% 同源托管（Same-Origin）**：Web 控制台（`/`）、管理 API（`/api/*`）与 MCP 网关（`/mcp/:slug`）共享同一端口与协议，零跨域报错 |
 | **多电脑数据同步** | 配置散落在单机浏览器 `localStorage`，换电脑或清缓存即丢失 | **服务端原生实时持久化**：全量资产自动落盘至服务器 `workbench-state.json`（上限 `100MB`），任意电脑登录同一网址即刻同步 |
@@ -52,14 +52,14 @@
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-flow.svg" />
-  <img alt="MCP Relay Suite Architecture Flow" src="docs/assets/architecture-flow-light.svg" width="100%" />
+  <img alt="AgentNexus（智枢台） Architecture Flow" src="docs/assets/architecture-flow-light.svg" width="100%" />
 </picture>
 </div>
 
-1. **本地引导器 `mcp-relay-deployer.exe`（仅首次装机 / 升级 / SSH 传大包时使用）**
+1. **本地引导器 `agent-nexus-deployer.exe`（仅首次装机 / 升级 / SSH 传大包时使用）**
    - 基于 **Node.js 24 Single Executable Applications (`node:sea`)** 打包，零外部运行时依赖。
    - 支持一键导入本机 **`~/.ssh/config`** 免密主机、PEM 私钥与 SSH 密码；自动检测远端系统资源、端口占用（`ss -tlnp`）并在缺失时自动安装官方 Node.js 22 LTS。
-2. **远端主控服务端 `MCP Relay Server`（`systemd` 24×7 守护常驻）**
+2. **远端主控服务端 `AgentNexus（智枢台） Server`（`systemd` 24×7 守护常驻）**
    - 部署完成后直接输出专属 **线上 Web 工作台网址**（如 `http://<IP或域名>:8443/` 或 `https://<域名>/`）。
    - 自动预置并锁定本机主控节点（`srv-self-host`），管理员密码经 **PBKDF2-SHA256（120,000 次迭代 + 随机盐）** 哈希存储于 `admin-auth.json`（`0600` 权限）。
    - 将任意本地 `stdio` 型 MCP 进程自动桥接为远程可调用的 **Streamable HTTP** 与 **SSE** 双协议网关端点（`/mcp/:slug`）。
@@ -70,10 +70,10 @@
 
 > 默认采用清爽护眼的 **Daylight 白色浅色主题**，右上角或「设置 → 外观」可随时切换至深邃暗黑主题。
 
-### 1. 本地单文件引导部署器（`mcp-relay-deployer.exe`）
+### 1. 本地单文件引导部署器（`agent-nexus-deployer.exe`）
 
 <div align="center">
-  <img alt="MCP Relay Deployer EXE (Daylight White Default)" src="previews/deployer-exe-light.png" width="100%" />
+  <img alt="AgentNexus（智枢台） Deployer EXE (Daylight White Default)" src="previews/deployer-exe-light.png" width="100%" />
 </div>
 
 ### 2. 服务端自托管同源 Web 工作台（10 大模块一体集成）
@@ -105,8 +105,8 @@
 
 ## 30 秒快速上手
 
-### 第一步：下载并运行 `mcp-relay-deployer.exe`
-前往 [**GitHub Releases**](https://github.com/pytorchzero/mcp-relay-suite/releases) 下载最新的 `mcp-relay-deployer-win-x64.exe`，双击启动后会自动在浏览器打开本地安全引导向导（`127.0.0.1:17880`）。
+### 第一步：下载并运行 `agent-nexus-deployer.exe`
+前往 [**GitHub Releases**](https://github.com/pytorchzero/agent-nexus/releases) 下载最新的 `agent-nexus-deployer-win-x64.exe`，双击启动后会自动在浏览器打开本地安全引导向导（`127.0.0.1:17880`）。
 
 ### 第二步：连接 Linux 服务器并预检
 1. 点击左侧 **「从本机 `~/.ssh/config` 导入」** 选择已有服务器，或手动填写服务器 IP、SSH 端口与密码/私钥；
@@ -130,7 +130,7 @@
 
 | 通道模式 | 使用方式 | 体积上限与底层机制 |
 | :--- | :--- | :--- |
-| **⚡ 1. 走本机 SSH 通道直传**<br>*(推荐超大离线包)* | 本机保持 `mcp-relay-deployer.exe` 开启，在网页部署页点击 **「走 SSH 通道直传」** | **无体积上限** · 直接唤起 Windows 原生文件对话框读取磁盘路径（**0 浏览器内存占用**），通过本机原生 OpenSSH `scp` 加密直传至服务端 `/opt/mcp-relay/uploads/` 并实时回传 `MB/s` 进度 |
+| **⚡ 1. 走本机 SSH 通道直传**<br>*(推荐超大离线包)* | 本机保持 `agent-nexus-deployer.exe` 开启，在网页部署页点击 **「走 SSH 通道直传」** | **无体积上限** · 直接唤起 Windows 原生文件对话框读取磁盘路径（**0 浏览器内存占用**），通过本机原生 OpenSSH `scp` 加密直传至服务端 `/opt/mcp-relay/uploads/` 并实时回传 `MB/s` 进度 |
 | **🌊 2. 网页二进制流式直传** | 直接拖拽或点击 **「选择文件/大包」** 选中 `.tar.gz` / `.tgz` / `.zip` / `.tar` | **最高 `10 GB`** · 采用原始二进制流（`Content-Type: application/octet-stream` -> `fs.createWriteStream`）直写服务端磁盘，彻底告别传统 Base64 JSON 的 `48MB` 限制与内存膨胀 |
 | **📂 3. 服务端路径原地挂载** | 点击 **「服务端路径」**，点选 `/opt/mcp-relay/uploads/` 中已传文件或输入任意服务端路径 | **零网络重传** · 直接原地解包；自动剥离单层嵌套顶层目录，并自动识别执行 `deploy.sh`、`package.json` 或 Python 入口 |
 
@@ -236,11 +236,11 @@
 # 1. 安装构建期依赖（仅开发期使用 postject 注入 Node SEA 资源段，运行时零依赖）
 npm install
 
-# 2. 一键打包内嵌 server/ + web/ 并编译生成 release/mcp-relay-deployer.exe
+# 2. 一键打包内嵌 server/ + web/ 并编译生成 release/agent-nexus-deployer.exe
 npm run build:exe
 
 # 3. 校验独立二进制内嵌资产完整性
-.\release\mcp-relay-deployer.exe --self-test
+.\release\agent-nexus-deployer.exe --self-test
 ```
 
 <details>
@@ -250,7 +250,7 @@ npm run build:exe
 
 ```powershell
 # 无头 CLI 模式：在 CI/CD 或终端一行命令直接完成远端服务器部署
-.\release\mcp-relay-deployer.exe --deploy `
+.\release\agent-nexus-deployer.exe --deploy `
   --host 203.0.113.10 `
   --ssh-port 22 `
   --user root `
@@ -276,7 +276,7 @@ npm run server
 <br />
 
 ```text
-mcp-relay-suite/
+agent-nexus/
 ├── deployer/                  # 本地单文件引导器 + SSH 大文件直传桥接服务
 │   ├── deployer.cjs           # 零依赖 CJS 核心（兼容 Node 24 SEA、OpenSSH 预检/SCP 通道、6 步装机）
 │   └── ui.html                # 本地引导器可视化界面（默认清爽浅色 + 暗黑切换）

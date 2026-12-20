@@ -258,8 +258,8 @@
     }, 0);
     var lines = [
       shellType === 'powershell'
-        ? '# MCP Relay — Cross-Machine Skill Sync Script Preview (Windows PowerShell)'
-        : '#!/usr/bin/env bash\n# MCP Relay — Cross-Machine Skill Sync Script Preview (Linux / macOS)',
+        ? '# AgentNexus (智枢台) — Cross-Machine Skill Sync Script Preview (Windows PowerShell)'
+        : '#!/usr/bin/env bash\n# AgentNexus (智枢台) — Cross-Machine Skill Sync Script Preview (Linux / macOS)',
       '# [轻量摘要预览] 待同步总大小 ' + formatBytes(totalBytes) + ' (> 256 KB)，共 ' + list.length + ' 个 Skill / ' + fileCount + ' 个文件。',
       '# 为避免大体积 Base64 阻塞页面渲染，此处仅展示脚本摘要；点击右上角「复制脚本」即可按需即时生成完整可执行脚本。',
       '#',
@@ -291,7 +291,7 @@
 
     if (shellType === 'powershell') {
       var psLines = [
-        '# MCP Relay — Cross-Machine Skill Sync Script (Windows PowerShell)',
+        '# AgentNexus (智枢台) — Cross-Machine Skill Sync Script (Windows PowerShell)',
         '# Skills: ' + list.map(function (s) { return sanitizeSlug(s.slug); }).join(', '),
         "$ErrorActionPreference = 'Stop'",
         '$TargetDirs = @(' + dirs.map(formatPsTargetDir).join(', ') + ')',
@@ -324,7 +324,7 @@
     // Default: Linux / macOS Bash
     var shLines = [
       '#!/usr/bin/env bash',
-      '# MCP Relay — Cross-Machine Skill Sync Script (Linux / macOS)',
+      '# AgentNexus (智枢台) — Cross-Machine Skill Sync Script (Linux / macOS)',
       '# Skills: ' + list.map(function (s) { return sanitizeSlug(s.slug); }).join(', '),
       'set -euo pipefail',
       'TARGET_DIRS=(' + dirs.map(formatBashTargetDir).join(' ') + ')',
@@ -2416,7 +2416,7 @@
           throw new Error(
             (err && err.message && err.message.indexOf('Deployer') !== -1)
               ? err.message
-              : ('无法连接本机 Deployer (' + base + ')，请启动 mcp-relay-deployer 或切换至「📂 选择本机 Magpie 目录」免服务导入')
+              : ('无法连接本机 Deployer (' + base + ')，请启动 agent-nexus-deployer 或切换至「📂 选择本机 Magpie 目录」免服务导入')
           );
         });
       }

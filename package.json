@@ -1,7 +1,7 @@
 {
-  "name": "mcp-relay-suite",
+  "name": "agent-nexus",
   "version": "2.0.0",
-  "description": "Standalone EXE Bootstrapper + Server-Hosted MCP Relay Web Workbench",
+  "description": "AgentNexus (智枢台) — Standalone EXE Deployer + Self-Hosted AI Agent Gateway, Skills, Rules & Multi-Machine Config Control Plane",
   "private": true,
   "engines": {
     "node": ">=22.0.0"

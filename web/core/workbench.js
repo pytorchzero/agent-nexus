@@ -52,7 +52,7 @@
   }
 
   function getPageDisplayTitle(page) {
-    if (!page) return 'MCP Relay';
+    if (!page) return tr('智枢台', 'AgentNexus');
     var i18n = getI18n();
     if (isEn()) {
       return page.enTitle || (i18n && i18n.toEn(page.title)) || page.title || page.id;
@@ -71,6 +71,7 @@
   var els = {
     app: null,
     sidebar: null,
+    brandName: null,
     brandSub: null,
     collapseBtn: null,
     nav: null,
@@ -796,7 +797,7 @@
             '<div class="wb-brand-id">' +
               '<div class="wb-brand-logo"><span class="material-symbols-outlined">hub</span></div>' +
               '<div class="wb-brand-copy">' +
-                '<span class="wb-brand-name">MCP Relay</span>' +
+                '<span class="wb-brand-name" id="wb-brand-name" data-i18n-skip="true">' + escapeHtml(tr('智枢台', 'AgentNexus')) + '</span>' +
                 '<span class="wb-brand-sub" id="wb-brand-sub">prod-hk-01</span>' +
               '</div>' +
             '</div>' +
@@ -816,7 +817,7 @@
             '<div class="wb-breadcrumb">' +
               '<span id="wb-breadcrumb-root">' + escapeHtml(tr('工作台', 'Workbench')) + '</span>' +
               '<span class="wb-breadcrumb-sep">/</span>' +
-              '<span class="wb-breadcrumb-current" id="wb-breadcrumb-current">MCP Relay</span>' +
+              '<span class="wb-breadcrumb-current" id="wb-breadcrumb-current">' + escapeHtml(tr('智枢台', 'AgentNexus')) + '</span>' +
             '</div>' +
             '<div class="wb-topbar-divider" id="wb-server-divider"></div>' +
             '<div class="wb-server-switcher" id="wb-server-switcher">' +
@@ -873,6 +874,7 @@
       '</div>';
 
     els.sidebar = document.getElementById('wb-sidebar');
+    els.brandName = document.getElementById('wb-brand-name');
     els.brandSub = document.getElementById('wb-brand-sub');
     els.collapseBtn = document.getElementById('wb-sidebar-collapse-btn');
     els.nav = document.getElementById('wb-nav');
@@ -1072,6 +1074,9 @@
     els.collapseBtn.querySelector('.material-symbols-outlined').textContent = collapsed ? 'dock_to_left' : 'dock_to_right';
 
     var activeSrv = st.getActiveServer();
+    if (els.brandName) {
+      els.brandName.textContent = tr('智枢台', 'AgentNexus');
+    }
     if (els.brandSub) {
       els.brandSub.textContent = activeSrv ? activeSrv.name : 'no-server';
     }
@@ -1162,7 +1167,7 @@
       els.breadcrumbRoot.textContent = tr('工作台', 'Workbench');
     }
     if (els.breadcrumbCurrent) {
-      els.breadcrumbCurrent.textContent = page ? getPageDisplayTitle(page) : 'MCP Relay';
+      els.breadcrumbCurrent.textContent = page ? getPageDisplayTitle(page) : tr('智枢台', 'AgentNexus');
     }
     if (els.langToggleBtn) {
       var enNow = isEn();
@@ -2055,7 +2060,7 @@
       appEl.innerHTML =
         '<div class="wb-boot-splash">' +
           '<div class="wb-boot-mark"><span class="material-symbols-outlined">hub</span></div>' +
-          '<div class="wb-boot-text">' + escapeHtml(tr('正在从同源服务端加载工作台状态…', 'Loading workbench state from same-origin server…')) + '</div>' +
+          '<div class="wb-boot-text">' + escapeHtml(tr('正在从同源服务端加载智枢台状态…', 'Loading AgentNexus state from same-origin server…')) + '</div>' +
         '</div>';
       if (global.MCPRelayIcons && typeof global.MCPRelayIcons.hydrate === 'function') {
         global.MCPRelayIcons.hydrate(appEl);
@@ -2106,4 +2111,5 @@
   global.MCPRelay.navigate = navigate;
   global.MCPRelay.openPalette = openPalette;
   global.MCPRelay.boot = boot;
+  global.AgentNexus = global.MCPRelay;
 })(window);

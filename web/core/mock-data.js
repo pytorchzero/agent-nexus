@@ -89,7 +89,7 @@
           { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'pass', latencyMs: 24, detail: 'ED25519 SHA256:k9xP2...vQ4' },
           { id: 'auth', label: 'Bearer Token 鉴权', status: 'pass', latencyMs: 4, detail: 'Gateway token verified' },
           { id: 'runtime', label: '远端运行时探测', status: 'pass', latencyMs: 36, detail: 'Node v22.11 · Python 3.12 · uv 0.5' },
-          { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'pass', latencyMs: 5, detail: 'agent v1.2.0 · stdio-bridge active' }
+          { id: 'daemon', label: '智枢台节点服务就绪', status: 'pass', latencyMs: 5, detail: 'agent v1.2.0 · stdio-bridge active' }
         ]
       },
       {
@@ -140,7 +140,7 @@
           { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'pass', latencyMs: 48, detail: 'Via bastion jump.sg-lab.internal' },
           { id: 'auth', label: 'Bearer Token 鉴权', status: 'pass', latencyMs: 6, detail: 'Gateway token verified' },
           { id: 'runtime', label: '远端运行时探测', status: 'pass', latencyMs: 41, detail: 'Node v22.9 · Python 3.12 · Docker 27.3' },
-          { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'pass', latencyMs: 7, detail: 'agent v1.2.0 (containerized)' }
+          { id: 'daemon', label: '智枢台节点服务就绪', status: 'pass', latencyMs: 7, detail: 'agent v1.2.0 (containerized)' }
         ]
       },
       {
@@ -191,7 +191,7 @@
           { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'pass', latencyMs: 12, detail: 'ED25519 SHA256:m4T8...pL1' },
           { id: 'auth', label: 'Bearer Token 鉴权', status: 'warn', latencyMs: 0, detail: 'Agent 网关 :8443 尚未监听' },
           { id: 'runtime', label: '远端运行时探测', status: 'pass', latencyMs: 22, detail: 'Node v20.18 · Python 3.11 · Docker 26.1' },
-          { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '未检测到 mcp-relay-agent，请执行节点初始化' }
+          { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '未检测到 mcp-relay-agent，请执行节点初始化' }
         ]
       },
       {
@@ -242,7 +242,7 @@
           { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'fail', latencyMs: 0, detail: '跳过：主机不可达' },
           { id: 'auth', label: 'Bearer Token 鉴权', status: 'fail', latencyMs: 0, detail: '跳过：网关离线' },
           { id: 'runtime', label: '远端运行时探测', status: 'fail', latencyMs: 0, detail: '跳过：无法建立连接' },
-          { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '心跳超时超过 35 分钟' }
+          { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '心跳超时超过 35 分钟' }
         ]
       }
     ];
@@ -1117,7 +1117,7 @@
         targetPaths: ['~/.agents/AGENTS.md', '~/.codex/AGENTS.md'],
         scope: 'global',
         description: '适用于 Codex / Antigravity / T3 Code 的跨工具共享上下文、命令安全与目录约定。',
-        content: '# Shared AI Agents Contract (AGENTS.md)\n\n## Environment & Safety\n- Always confirm target host before executing destructive remote commands.\n- Store sensitive credentials in MCP Relay Secret Vault and reference via `${VAULT.KEY}`.\n- Prefer Streamable HTTP MCP endpoints over raw ad-hoc shell pipes.\n\n## Communication\n- Default response language: Simplified Chinese with English technical terms.\n',
+        content: '# Shared AI Agents Contract (AGENTS.md)\n\n## Environment & Safety\n- Always confirm target host before executing destructive remote commands.\n- Store sensitive credentials in AgentNexus Secret Vault and reference via `${VAULT.KEY}`.\n- Prefer Streamable HTTP MCP endpoints over raw ad-hoc shell pipes.\n\n## Communication\n- Default response language: Simplified Chinese with English technical terms.\n',
         tags: ['codex', 'antigravity', 'shared'],
         updatedAt: isoAgo(90),
         syncMap: {

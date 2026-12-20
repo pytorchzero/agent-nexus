@@ -1875,7 +1875,7 @@
 
         var chMeta = getChannelMeta(hook.channel);
         var samplePayload = {
-          title: 'MCP Relay 测试告警',
+          title: '智枢台测试告警',
           severity: 'info',
           event: 'test_alert',
           message: '来自审计与告警中心的连通性测试 — 通道「' + hook.name + '」(' + chMeta.label + ') 验证正常。',

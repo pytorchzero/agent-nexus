@@ -1,10 +1,10 @@
-# MCP Relay Server Suite — Architecture Contract (`SUITE_ARCHITECTURE.md`)
+# AgentNexus (智枢台) — Architecture Contract (`SUITE_ARCHITECTURE.md`)
 
 ## 1. Core Architecture (Server-First + Standalone Windows `.exe` Deployer)
 
-This project (`E:\workspace\mcp-relay-suite`) replaces the old static GitHub Pages split architecture with a **2-part Server-First Suite**:
+This project (`E:\workspace\agent-nexus`) replaces the old static GitHub Pages split architecture with a **2-part Server-First Suite**:
 
-1. **Part A — Standalone Bootstrapper Executable (`deployer/` -> `release/mcp-relay-deployer.exe`)**:
+1. **Part A — Standalone Bootstrapper Executable (`deployer/` -> `release/agent-nexus-deployer.exe`)**:
    - Compiled via Node.js 24 Single Executable Applications (`node:sea` + `postject`) into a standalone 64-bit Windows `.exe` with **100% of `server/` and `web/` embedded inside the `.exe` binary**.
    - Purpose: **Server management, native SSH connectivity & environment pre-flight test, and 1-click deployment** onto any Linux server (even bare metal without Node.js or GitHub access).
    - Output of executing deployment: **A live, self-hosted Web Workbench URL** (`http://<ip>:<port>/` or `https://<domain>/`) running 24/7 on the target server. Once deployed, all daily MCP / Skill / Vault / Cron / Ops / Audit management happens directly on that Server-Hosted Web URL!
@@ -19,7 +19,7 @@ This project (`E:\workspace\mcp-relay-suite`) replaces the old static GitHub Pag
 
 ### 2.1 Public & Authentication Endpoints (`server/server.mjs` v2.0.0)
 - `GET /api/public-info` *(Unauthenticated)*:
-  - Returns `{ ok: true, product: 'MCP Relay Server', version: '2.0.0', nodeId, hostname, authRequired: true, initialized: boolean, publicUrl: string }`.
+  - Returns `{ ok: true, product: 'AgentNexus Server', version: '2.0.0', nodeId, hostname, authRequired: true, initialized: boolean, publicUrl: string }`.
   - `initialized` is `true` when an admin account exists (either seeded by the `.exe` deployer in `<deployRoot>/admin-auth.json` or env `MCP_RELAY_AUTH_PASS`, or created via `/api/auth/setup`).
 - `POST /api/auth/setup` *(Unauthenticated ONLY when `initialized === false`)*:
   - Body: `{ username, password }` -> hashes password with PBKDF2-SHA256 (120,000 iterations + 16B random salt), writes `<deployRoot>/admin-auth.json`, returns `{ ok: true, username, token: signedSessionToken, expiresAt }`.

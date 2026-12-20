@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * MCP Relay Deployer — Standalone Windows .exe Bootstrapper & Server Deployer (v2.0.0)
+ * AgentNexus Deployer (智枢台部署器) — Standalone Windows .exe Bootstrapper & Server Deployer (v2.1.0)
  *
  * Self-contained CommonJS entry point using ONLY built-in Node.js modules + optional `node:sea`.
  * Compiles cleanly via Node 24 Single Executable Applications (`--experimental-sea-config`).
@@ -12,7 +12,7 @@ const fs = require('node:fs');
 
 // Internal SSH_ASKPASS helper — must execute immediately before any heavy initialization
 // Works identically when invoked as `node deployer.cjs --internal-askpass <file>`
-// OR as compiled SEA `mcp-relay-deployer.exe --internal-askpass <file>`.
+// OR as compiled SEA `agent-nexus-deployer.exe --internal-askpass <file>`.
 const askPassFlagIdx = process.argv.indexOf('--internal-askpass');
 if (askPassFlagIdx !== -1 && process.argv[askPassFlagIdx + 1]) {
   try {
@@ -49,8 +49,9 @@ const PBKDF2_ITERATIONS = 120_000;
 const MASKED_SECRET = '__MCPR_SAVED__';
 const IS_WINDOWS = process.platform === 'win32';
 
-const CONFIG_DIR = path.join(os.homedir(), '.mcp-relay-deployer');
+const CONFIG_DIR = path.join(os.homedir(), '.agent-nexus-deployer');
 const SERVERS_FILE = path.join(CONFIG_DIR, 'servers.json');
+const LEGACY_SERVERS_FILE = path.join(os.homedir(), '.mcp-relay-deployer', 'servers.json');
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const DEPLOYER_SESSION_TOKEN = crypto.randomBytes(24).toString('hex');
 const STRICT_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -268,7 +269,17 @@ async function readSavedTargetsRaw() {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed.targets) ? parsed.targets : [];
   } catch {
-    return [];
+    try {
+      const legacyRaw = await fsp.readFile(LEGACY_SERVERS_FILE, 'utf8');
+      const legacyParsed = JSON.parse(legacyRaw);
+      const list = Array.isArray(legacyParsed.targets) ? legacyParsed.targets : [];
+      if (list.length > 0) {
+        await writeSavedTargetsRaw(list).catch(() => {});
+      }
+      return list;
+    } catch {
+      return [];
+    }
   }
 }
 
@@ -1177,19 +1188,21 @@ async function runSshPreflightTest(rawBody) {
 
   if (kv.PORT_RAW === 'BUSY') {
     const isMcpRelay =
+      portHttp.includes('AgentNexus') ||
+      portHttp.includes('智枢台') ||
       portHttp.includes('MCP Relay') ||
-      /mcp-relay/i.test(portUnit) ||
-      /mcp-relay|server\.mjs/i.test(portArgs);
+      /mcp-relay|agent-nexus/i.test(portUnit) ||
+      /mcp-relay|agent-nexus|server\.mjs/i.test(portArgs);
 
     if (isMcpRelay) {
       portStatus = 'mcp-relay';
-      portOccupier = `MCP Relay 服务运行中${portPid ? ` (PID ${portPid}` : ''}${portUnit ? `, ${portUnit})` : portPid ? ')' : ''}`;
+      portOccupier = `智枢台服务运行中${portPid ? ` (PID ${portPid}` : ''}${portUnit ? `, ${portUnit})` : portPid ? ')' : ''}`;
       checks.push({
         id: 'port',
         label: `目标网页与网关端口检测 (:${webPort})`,
         status: 'pass',
         latencyMs: 1,
-        detail: `端口 :${webPort} 当前已运行 MCP Relay（一键部署将平滑热更新并保留已有数据与网关 Token）`,
+        detail: `端口 :${webPort} 当前已运行智枢台服务（一键部署将平滑热更新并保留已有数据与网关 Token）`,
       });
     } else {
       portStatus = 'occupied';
@@ -1396,7 +1409,7 @@ function probePublicHttpUrl(targetUrl, timeoutMs = 6500) {
         rejectUnauthorized: false,
         headers: {
           Accept: 'application/json',
-          'User-Agent': `mcp-relay-deployer/${DEPLOYER_VERSION}`,
+          'User-Agent': `agent-nexus-deployer/${DEPLOYER_VERSION}`,
         },
       },
       (res) => {
@@ -1484,7 +1497,7 @@ function buildNginxVhostConfig({ domain, webPort, sslCertPath, sslKeyPath }) {
 
   if (sslCertPath && sslKeyPath) {
     return [
-      `# Managed by MCP Relay Deployer v${DEPLOYER_VERSION}`,
+      `# Managed by AgentNexus Deployer v${DEPLOYER_VERSION}`,
       `map $http_upgrade ${mapVar} {`,
       '    default upgrade;',
       "    ''      close;",
@@ -1513,7 +1526,7 @@ function buildNginxVhostConfig({ domain, webPort, sslCertPath, sslKeyPath }) {
   }
 
   return [
-    `# Managed by MCP Relay Deployer v${DEPLOYER_VERSION}`,
+    `# Managed by AgentNexus Deployer v${DEPLOYER_VERSION}`,
     `map $http_upgrade ${mapVar} {`,
     '    default upgrade;',
     "    ''      close;",
@@ -1894,7 +1907,7 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
 
     const systemdUnitContent = [
       '[Unit]',
-      `Description=MCP Relay Server & Web Workbench (${nodeName})`,
+      `Description=AgentNexus Server & Web Workbench (${nodeName})`,
       'After=network-online.target',
       'Wants=network-online.target',
       '',
@@ -4016,10 +4029,10 @@ function parseCliArgs(argv) {
 }
 
 function printCliHelp() {
-  console.log(`mcp-relay-deployer v${DEPLOYER_VERSION}
+  console.log(`agent-nexus-deployer v${DEPLOYER_VERSION}
 
 Usage:
-  mcp-relay-deployer [options]
+  agent-nexus-deployer [options]
 
 GUI Mode Options:
   --port <n>               Local HTTP port on 127.0.0.1 (default: 0 -> auto from 17880)
@@ -4087,7 +4100,7 @@ async function runSelfTest() {
 async function runHeadlessDeploy(cli) {
   const host = String(cli.host || '').trim();
   if (!host) {
-    console.error('[mcp-relay-deployer] Error: --host <ip> is required with --deploy');
+    console.error('[agent-nexus-deployer] Error: --host <ip> is required with --deploy');
     process.exit(1);
   }
 
@@ -4120,7 +4133,7 @@ async function runHeadlessDeploy(cli) {
     killPortConflict: Boolean(cli['kill-port-conflict']),
   };
 
-  console.log(`=== MCP Relay Deployer v${DEPLOYER_VERSION} (Headless CLI Mode) ===`);
+  console.log(`=== AgentNexus Deployer v${DEPLOYER_VERSION} (Headless CLI Mode) ===`);
   const job = createDeployJob();
   try {
     const result = await executeDeploymentPipeline(job, deployParams, (entry) => {
@@ -4152,7 +4165,7 @@ async function main() {
   const cli = parseCliArgs(rawArgv);
 
   if (cli.version) {
-    console.log(`mcp-relay-deployer v${DEPLOYER_VERSION}`);
+    console.log(`agent-nexus-deployer v${DEPLOYER_VERSION}`);
     process.exit(0);
   }
 
@@ -4173,7 +4186,7 @@ async function main() {
 
   const requestedPort = cli.port !== undefined ? Number(cli.port) : 0;
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
-    console.error(`[mcp-relay-deployer] Invalid --port: ${cli.port}`);
+    console.error(`[agent-nexus-deployer] Invalid --port: ${cli.port}`);
     process.exit(1);
   }
 
@@ -4184,7 +4197,7 @@ async function main() {
 
   console.log('');
   console.log('================================================================');
-  console.log(`  MCP Relay Deployer v${DEPLOYER_VERSION} ${isSeaMode() ? '(Standalone EXE)' : '(Node Mode)'}`);
+  console.log(`  AgentNexus Deployer v${DEPLOYER_VERSION} ${isSeaMode() ? '(Standalone EXE)' : '(Node Mode)'}`);
   console.log('----------------------------------------------------------------');
   console.log(`  Deployer GUI  : ${localUrl}`);
   console.log(`  Embedded Files: ${payload.files.length} suite files ready for offline SCP`);
@@ -4206,6 +4219,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[mcp-relay-deployer] Fatal error:', err);
+  console.error('[agent-nexus-deployer] Fatal error:', err);
   process.exit(1);
 });

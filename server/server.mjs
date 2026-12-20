@@ -21,7 +21,7 @@ const AGENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WEB_DIR = path.resolve(AGENT_DIR, '../web');
 const DEFAULT_UPDATE_SOURCE_BASE =
   process.env.MCP_RELAY_UPDATE_SOURCE ||
-  'https://raw.githubusercontent.com/pytorchzero/mcp-relay-suite/main/server';
+  'https://raw.githubusercontent.com/pytorchzero/agent-nexus/main/server';
 const MAX_DEPLOY_BODY_BYTES = 100 * 1024 * 1024; // 100 MB
 const MAX_STATE_BODY_BYTES = 100 * 1024 * 1024;  // 100 MB
 const MAX_JSON_BODY_BYTES = 20 * 1024 * 1024;    // 20 MB
@@ -36,7 +36,7 @@ const PBKDF2_KEYLEN = 32;
  * ========================================================================== */
 
 function printHelp() {
-  console.log(`MCP Relay Server v${AGENT_VERSION}
+  console.log(`AgentNexus Server v${AGENT_VERSION}
 
 Usage:
   node server.mjs [options]
@@ -871,7 +871,7 @@ async function handlePublicInfo(req, res, corsHeaders) {
     200,
     {
       ok: true,
-      product: 'MCP Relay Server',
+      product: 'AgentNexus Server',
       version: AGENT_VERSION,
       nodeId: config.nodeId,
       hostname: os.hostname(),
@@ -2876,7 +2876,7 @@ async function handleDiagnostics(req, res, corsHeaders) {
   }
   checks.push({
     id: 'daemon',
-    label: 'MCP Relay Agent & Bridge',
+    label: '智枢台节点服务与桥接器',
     status: 'pass',
     latencyMs: 1,
     detail: `mcp-relay-agent v${AGENT_VERSION} · stdio-bridge ready (${active}/${instances.size} active)`,
@@ -5957,9 +5957,9 @@ async function handleTestAlertWebhook(req, res, corsHeaders) {
   const channel = String(webhook.channel || 'generic').trim().toLowerCase();
   const secret = typeof webhook.secret === 'string' ? webhook.secret.trim() : '';
   const sample = body?.samplePayload && typeof body.samplePayload === 'object' ? body.samplePayload : {};
-  const title = String(sample.title || 'MCP Relay 测试告警');
+  const title = String(sample.title || '智枢台测试告警');
   const severity = String(sample.severity || 'info');
-  const message = String(sample.message || '这是一条来自 MCP Relay Agent 的测试告警通知。');
+  const message = String(sample.message || '这是一条来自智枢台节点服务的测试告警通知。');
   const node = String(sample.node || config.nodeId || os.hostname());
   const ts = String(sample.ts || new Date().toISOString());
   const textBody = `[${severity.toUpperCase()}] ${title}\nNode: ${node}\nTime: ${ts}\n${message}`;
@@ -6800,8 +6800,8 @@ function buildAiDiagnosticsSystemPrompt(snapshot, { mode = 'auto', targetMcpId =
   };
 
   return [
-    '你是 MCP Relay Suite 资深 Linux SRE 运维架构师与 MCP (Model Context Protocol) 协议排障专家。',
-    '当前你直接连接在 MCP Relay 服务端控制平面上，已获取经过严格密钥脱敏的实时服务器遥测快照（包含宿主机 CPU/LoadAvg、RAM/Swap `free -m`、磁盘 `df -h /`、运行时版本、托管 MCP 进程状态、环境变量键名清单 `envKeys`、最近标准输出/错误日志与审计事件）。',
+    '你是 AgentNexus (智枢台) 资深 Linux SRE 运维架构师与 MCP (Model Context Protocol) 协议排障专家。',
+    '当前你直接连接在 AgentNexus (智枢台) 服务端控制平面上，已获取经过严格密钥脱敏的实时服务器遥测快照（包含宿主机 CPU/LoadAvg、RAM/Swap `free -m`、磁盘 `df -h /`、运行时版本、托管 MCP 进程状态、环境变量键名清单 `envKeys`、最近标准输出/错误日志与审计事件）。',
     '',
     '【诊断与输出规范】',
     '1. 必须使用简体中文回答，结论精准、直击根因，严禁空泛套话。',
@@ -8739,7 +8739,7 @@ async function handleWebdavRequest(req, res, urlObj, baseCorsHeaders) {
     });
     res.writeHead(401, {
       ...davHeaders,
-      'WWW-Authenticate': 'Basic realm="MCP Relay Magpie WebDAV", charset="UTF-8"',
+      'WWW-Authenticate': 'Basic realm="AgentNexus Magpie WebDAV", charset="UTF-8"',
       'Content-Type': 'text/plain; charset=utf-8',
     });
     res.end('Unauthorized');
@@ -10152,7 +10152,7 @@ async function githubApiRequest(method, apiPath, ghToken, bodyObj = null, maxByt
         Authorization: `Bearer ${ghToken}`,
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'MCP-Relay-Suite/2.0',
+        'User-Agent': 'AgentNexus/2.1',
         ...(bodyObj ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
       },
       ...(bodyObj ? { body: JSON.stringify(bodyObj) } : {}),
@@ -10273,7 +10273,7 @@ async function handleMagpieGithubSync(req, res, corsHeaders) {
               ? firstFile.content
               : Buffer.from(String(firstFile.content ?? ''), 'utf8').toString('base64');
           const initPut = await githubApiRequest('PUT', `${repoBase}/contents/${firstPath}`, ghToken, {
-            message: `chore(magpie): initialize ${branch} backup from MCP Relay`,
+            message: `chore(magpie): initialize ${branch} backup from AgentNexus`,
             content: firstB64,
             branch,
           });
@@ -10366,7 +10366,7 @@ async function handleMagpieGithubSync(req, res, corsHeaders) {
       );
     }
 
-    const commitMsg = `chore(magpie): sync master r${master.revision || 1} (${master.files.length} files) via MCP Relay`;
+    const commitMsg = `chore(magpie): sync master r${master.revision || 1} (${master.files.length} files) via AgentNexus`;
     const newCommitRes = await githubApiRequest('POST', `${repoBase}/git/commits`, ghToken, {
       message: commitMsg,
       tree: newTreeRes.data.sha,
@@ -11100,7 +11100,20 @@ async function restartSelf(supervisor) {
     debouncedRegistrySaveTimer = null;
   }
 
-  const serverClosed = new Promise((resolve) => server.close(() => resolve()));
+  const serverClosed = new Promise((resolve) => {
+    const t = setTimeout(resolve, 1500);
+    if (typeof t.unref === 'function') t.unref();
+    server.close(() => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+  }
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
   const stopProcs = [...instances.values()].map((rec) =>
     rec.proc ? rec.proc.stop(3000).catch(() => {}) : Promise.resolve()
   );
@@ -11273,7 +11286,20 @@ async function shutdown(signal) {
     debouncedRegistrySaveTimer = null;
   }
 
-  const serverClosed = new Promise((resolve) => server.close(() => resolve()));
+  const serverClosed = new Promise((resolve) => {
+    const t = setTimeout(resolve, 1500);
+    if (typeof t.unref === 'function') t.unref();
+    server.close(() => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+  }
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
   const stopProcs = [...instances.values()].map((rec) =>
     rec.proc ? rec.proc.stop(3000).catch(() => {}) : Promise.resolve()
   );
@@ -11504,7 +11530,7 @@ async function handleCloudSshTest(req, res, corsHeaders) {
     checks.push(
       { id: 'ssh', label: 'SSH 鉴权与登录验证', status: 'fail', latencyMs: 0, detail: '跳过：SSH 端口不可达' },
       { id: 'runtime', label: '远端运行时探测', status: 'fail', latencyMs: 0, detail: '跳过：SSH 未连通' },
-      { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '跳过：主机不可达' }
+      { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '跳过：主机不可达' }
     );
     return sendJson(res, 200, { ok: false, sshOk: false, agentState: 'offline', rttMs: null, checks, runtimes: {}, error: tcpRes.error }, corsHeaders);
   }
@@ -11535,7 +11561,7 @@ async function handleCloudSshTest(req, res, corsHeaders) {
     checks.push(
       { id: 'ssh', label: 'SSH 鉴权与登录验证', status: 'fail', latencyMs: sshRes.durationMs, detail: errText },
       { id: 'runtime', label: '远端运行时探测', status: 'fail', latencyMs: 0, detail: '跳过：SSH 认证未通过' },
-      { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '跳过：SSH 认证未通过' }
+      { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '跳过：SSH 认证未通过' }
     );
     return sendJson(res, 200, { ok: false, sshOk: false, agentState: 'offline', rttMs: tcpRes.latencyMs, checks, runtimes: {}, error: errText }, corsHeaders);
   }
@@ -11598,7 +11624,7 @@ async function handleCloudSshTest(req, res, corsHeaders) {
     });
     checks.push({
       id: 'daemon',
-      label: 'MCP Relay Agent 就绪',
+      label: '智枢台节点服务就绪',
       status: 'pass',
       latencyMs: 2,
       detail: `agent v${agentVersion} 运行中 · ${agentHealth.activeInstances || 0} 个活跃 MCP`,
@@ -11606,7 +11632,7 @@ async function handleCloudSshTest(req, res, corsHeaders) {
   } else {
     checks.push({
       id: 'daemon',
-      label: 'MCP Relay Agent 就绪',
+      label: '智枢台节点服务就绪',
       status: 'warn',
       latencyMs: 0,
       detail: `SSH 已连通！目标机尚未运行 Agent — 点击「一键部署 Agent」将自动安装 Node.js（若缺失）并启动服务`,
@@ -11711,7 +11737,7 @@ async function handleCloudSshBootstrap(req, res, corsHeaders) {
     '  chmod 600 /etc/mcp-relay/agent.env',
     '  cat <<EOF > /etc/systemd/system/mcp-relay-agent.service',
     '[Unit]',
-    `Description=MCP Relay Remote Agent (${nodeName})`,
+    `Description=AgentNexus Remote Agent (${nodeName})`,
     'After=network-online.target',
     'Wants=network-online.target',
     '[Service]',
@@ -11783,7 +11809,7 @@ async function boot() {
     const displayHost = config.host === '0.0.0.0' ? '127.0.0.1' : config.host;
     console.log('');
     console.log('================================================================');
-    console.log(`  MCP Relay Server v${AGENT_VERSION}`);
+    console.log(`  AgentNexus Server v${AGENT_VERSION}`);
     console.log('----------------------------------------------------------------');
     console.log(`  Gateway URL : http://${displayHost}:${config.port} (bind ${config.host}:${config.port})`);
     if (config.publicUrl) {

@@ -1,5 +1,5 @@
 /**
- * MCP Relay — Zero-Build Reversible DOM & String i18n Engine (v2.0.3)
+ * AgentNexus (智枢台) — Zero-Build Reversible DOM & String i18n Engine (v2.1.0)
  *
  * Strictly separates Simplified Chinese (zh-CN) and English (en-US) across
  * the entire workbench shell, login gate, modals, drawers, toasts, and all 12 pages
@@ -9,8 +9,8 @@
   'use strict';
 
   var LANG_STORAGE_KEY = 'mcp_relay_ui_lang_v2';
-  var TITLE_ZH = 'MCP Relay — 远程服务部署与运行时工作台';
-  var TITLE_EN = 'MCP Relay — Remote MCP Deployment & Runtime Workbench';
+  var TITLE_ZH = '智枢台 — 智能体网关、技能与多机配置中枢';
+  var TITLE_EN = 'AgentNexus — AI Agent Gateway, Skills & Config Control Plane';
   var TRACKED_ATTRS = ['placeholder', 'title', 'aria-label'];
   var SKIP_TAGS = {
     SCRIPT: 1,
@@ -33,6 +33,12 @@
      ========================================================================== */
 
   var ZH_CLEAN_EXACT = {
+    'MCP Relay': '智枢台',
+    'MCP Relay Official': '智枢台官方',
+    'MCP Relay Agent 就绪': '智枢台节点服务就绪',
+    'MCP Relay Agent & Bridge': '智枢台节点服务与桥接器',
+    'MCP Relay 测试告警': '智枢台测试告警',
+    'MCP Relay 统一聚合超级网关 (/mcp/all)': '智枢台统一聚合超级网关 (/mcp/all)',
     '简体中文 / 技术术语英文': '简体中文',
     'Skill 技能同步': '技能库同步',
     'Skill 同步': '技能库同步',
@@ -198,9 +204,22 @@
 
   var ZH_TO_EN = {
     /* ---- Boot, Auth & Shell Chrome ---- */
+    '智枢台': 'AgentNexus',
+    '智枢台官方': 'AgentNexus Official',
+    '智枢台 — 智能体网关、技能与多机配置中枢': TITLE_EN,
+    '正在初始化智枢台…': 'Initializing AgentNexus…',
+    '正在从同源服务端加载智枢台状态…': 'Loading AgentNexus state from same-origin server…',
+    '初始化智枢台管理员账号': 'Initialize AgentNexus Admin Account',
+    '登录智枢台服务端': 'Sign In to AgentNexus Server',
+    '请确认智枢台服务端正在运行': 'Ensure AgentNexus Server is running',
+    '智枢台统一聚合超级网关 (/mcp/all)': 'AgentNexus Unified Super Gateway (/mcp/all)',
+    '智枢台节点服务就绪': 'AgentNexus Agent Ready',
+    '智枢台节点服务与桥接器': 'AgentNexus Agent & Bridge',
+    '智枢台测试告警': 'AgentNexus Test Alert',
+    '智枢台节点诊断提示词': 'AgentNexus Node Diagnostic Prompt',
     'MCP Relay — 远程 MCP 部署与运行时工作台': TITLE_EN,
     'MCP Relay — 远程服务部署与运行时工作台': TITLE_EN,
-    '正在初始化 MCP Relay 工作台…': 'Initializing MCP Relay Workbench…',
+    '正在初始化 MCP Relay 工作台…': 'Initializing AgentNexus…',
     '正在从同源服务端加载工作台状态…': 'Loading workbench state from same-origin server…',
     '核心工作区': 'Workspace',
     '扩展模块': 'Extensions',
@@ -668,7 +687,7 @@
     '待输入包名或 Git 地址': 'Enter package name or Git URL',
     '必填参数完整': 'Required fields complete',
     '代码包与入口就绪': 'Package & entrypoint ready',
-    'MCP Relay 统一聚合超级网关 (/mcp/all)': 'MCP Relay Unified Super Gateway (/mcp/all)',
+    'MCP Relay 统一聚合超级网关 (/mcp/all)': 'AgentNexus Unified Super Gateway (/mcp/all)',
     '统一聚合超级网关 (/mcp/all)': 'Unified Super Gateway (/mcp/all)',
     '统一聚合超级网关接入配置 (/mcp/all)': 'Unified Super Gateway Setup (/mcp/all)',
     '只需配置 1 个 /mcp/all 端点，自动动态汇聚该节点全部运行中 MCP 的所有 Tools、Resources 与 Prompts': 'Configure a single /mcp/all endpoint to dynamically aggregate all Tools, Resources, and Prompts across running MCPs on this node',
@@ -988,7 +1007,7 @@
     '远端运行时探测': 'Remote Runtime Probe',
     'TCP 网关可达性': 'TCP Gateway Reachability',
     'Bearer Token 鉴权': 'Bearer Token Auth',
-    'MCP Relay Agent 就绪': 'MCP Relay Agent Ready',
+    'MCP Relay Agent 就绪': 'AgentNexus Agent Ready',
     '等待检测': 'Pending',
     '尚未检测': 'Not Tested',
     '待检测': 'Pending',
@@ -2072,7 +2091,8 @@
     '将任意远程 MCP 工具串联为定时执行管道（如每小时数据库索引巡检、每日 PR 待审汇总），由远端 Agent 守护自动触发并记录执行输出。': 'Chain remote MCP tools into scheduled pipelines executed automatically by the remote Agent daemon.',
     '将在所选节点写入以下路径：': 'Will write to the following paths on selected nodes:',
     '将当前节点运行中的 MCP 服务及 /mcp/all 超级聚合网关无损并入云端主库 library.json，所有电脑同步即享。': 'Merge running MCP endpoints and /mcp/all Super Gateway into Cloud Master library.json for instant cross-machine access.',
-    '尚未初始化 MCP Relay Agent（Bare 状态），无法直接接收部署。': 'MCP Relay Agent is not initialized (Bare host) — bootstrap Agent before deploying.',
+    '尚未初始化 MCP Relay Agent（Bare 状态），无法直接接收部署。': 'AgentNexus Agent is not initialized (Bare host) — bootstrap Agent before deploying.',
+    '尚未初始化智枢台节点服务（裸机状态），无法直接接收部署。': 'AgentNexus Agent is not initialized (Bare host) — bootstrap Agent before deploying.',
     '尚未勾选任何模板。你可以直接选择下方预设套件快速填充装机清单：': 'No templates selected yet. Pick a Starter Pack below to prefill your cart:',
     '尚未安装': 'Not Installed',
     '尚未配置执行步骤': 'No pipeline steps configured',
@@ -2265,8 +2285,8 @@
     '多 Agent 协作总纲': 'Multi-Agent Collaboration Charter',
     'Brave Search API 密钥': 'Brave Search API Key',
     'Discord 发布播报频道': 'Discord Release Alert Channel',
-    'MCP Relay 测试告警': 'MCP Relay Test Alert',
-    'MCP Relay 节点诊断提示词': 'MCP Relay Node Diagnostic Prompt',
+    'MCP Relay 测试告警': 'AgentNexus Test Alert',
+    'MCP Relay 节点诊断提示词': 'AgentNexus Node Diagnostic Prompt',
     'MCP Server 工具定义': 'MCP Server Definitions',
     'Skills 技能目录包': 'Skills Directory Bundle',
     '技能目录包': 'Skills Directory Bundle',
@@ -2446,7 +2466,8 @@
     '后将直连真实远端或本机': 'to connect directly to remote or local',
     '后重新点击「走 SSH 通道直传」，或直接在终端执行下方': 'then click "Transfer via Local SSH" again, or run this command in your terminal',
     '命令（也可以直接点页面上的「选择文件/大包」走 10GB 网页二进制流直传）：': 'command (or click "Select Archive" on the page for 10GB direct HTTP binary streaming):',
-    '命令：客户端在本地将各同步分片（slices）加密封装后直传服务端。MCP Relay 现已内置标准 WebDAV 协议端点，并在每次收到': 'CLI: Magpie encrypts sync slices locally before uploading. MCP Relay provides a built-in WebDAV endpoint and before every',
+    '命令：客户端在本地将各同步分片（slices）加密封装后直传服务端。MCP Relay 现已内置标准 WebDAV 协议端点，并在每次收到': 'CLI: Magpie encrypts sync slices locally before uploading. AgentNexus provides a built-in WebDAV endpoint and before every',
+    '命令：客户端在本地将各同步分片（slices）加密封装后直传服务端。智枢台现已内置标准 WebDAV 协议端点，并在每次收到': 'CLI: Magpie encrypts sync slices locally before uploading. AgentNexus provides a built-in WebDAV endpoint and before every',
     '在 MCP 环境变量或告警 Webhook 配置中填入': 'Reference',
     '基准 A (': 'Base A (',
     '备份）。': 'backup).',

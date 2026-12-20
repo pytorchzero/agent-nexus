@@ -240,7 +240,7 @@
     "      jsonrpc: '2.0',",
     '      id: msg.id,',
     '      result: {',
-    "        description: 'MCP Relay 节点诊断提示词',",
+    "        description: '智枢台节点诊断提示词',",
     '        messages: [{',
     "          role: 'user',",
     '          content: {',
@@ -277,7 +277,7 @@
     name: 'echo-probe-mcp',
     version: '1.0.0',
     private: true,
-    description: 'Zero-dependency self-contained Node.js stdio MCP server for MCP Relay live testing',
+    description: 'Zero-dependency self-contained Node.js stdio MCP server for AgentNexus live testing',
     main: 'index.js',
     scripts: {
       start: 'node index.js'
@@ -433,7 +433,7 @@
         { path: 'package.json', encoding: 'utf8', content: ECHO_PROBE_PKG_JSON }
       ],
       repoUrl: '',
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
 
     /* ---- 6 High-Value Skill Templates ---- */
@@ -487,7 +487,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
     {
       id: 'builtin:skill:docker-ops-helper',
@@ -526,7 +526,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
     {
       id: 'builtin:skill:git-release-flow',
@@ -567,7 +567,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
     {
       id: 'builtin:skill:sql-tuning-guide',
@@ -608,7 +608,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
     {
       id: 'builtin:skill:incident-postmortem',
@@ -645,7 +645,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     },
     {
       id: 'builtin:skill:api-design-spec',
@@ -691,7 +691,7 @@
           ].join('\n')
         }
       ],
-      author: 'MCP Relay Official'
+      author: '智枢台官方'
     }
   ];
 

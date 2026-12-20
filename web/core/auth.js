@@ -1,5 +1,5 @@
 /**
- * MCP Relay Server Suite — Server-Hosted Login & First-Time Setup Gate (v2.0)
+ * AgentNexus (智枢台) — Server-Hosted Login & First-Time Setup Gate (v2.1)
  *
  * Contract (SUITE_ARCHITECTURE.md Section 2.1):
  *  - Same-origin GET /api/public-info -> { ok, version, nodeId, hostname, authRequired, initialized, publicUrl }
@@ -719,8 +719,8 @@
       var savedRemember = draftState ? draftState.remember : true;
 
       var title = isSetup
-        ? tr('初始化服务端管理员账号', 'Initialize Server Admin Account')
-        : tr('登录 MCP Relay 服务端', 'Sign In to MCP Relay Server');
+        ? tr('初始化智枢台管理员账号', 'Initialize AgentNexus Admin Account')
+        : tr('登录智枢台服务端', 'Sign In to AgentNexus Server');
       var subtitle = isSetup
         ? tr(
             '首次访问请创建主控服务端管理员凭据，密码经 PBKDF2-SHA256 加密存储于服务端',
@@ -805,7 +805,7 @@
             '</div>' +
             '<button type="submit" class="wb-btn wb-btn-primary wb-auth-submit"' + (busy ? ' disabled' : '') + '>' +
               '<span class="material-symbols-outlined" style="font-size:17px">key</span>' +
-              '<span>' + escapeHtml(busy ? tr('正在向服务端验证…', 'Authenticating with server…') : tr('登录 MCP Relay 服务端', 'Sign In to MCP Relay Server')) + '</span>' +
+              '<span>' + escapeHtml(busy ? tr('正在向服务端验证…', 'Authenticating with server…') : tr('登录智枢台服务端', 'Sign In to AgentNexus Server')) + '</span>' +
             '</button>' +
           '</form>';
       }
@@ -1069,7 +1069,7 @@
           null,
           null,
           tr('连接服务端 /api/public-info 失败：', 'Failed to reach /api/public-info: ') +
-            ((err && err.message) || tr('请确认 MCP Relay 服务端正在运行', 'Ensure MCP Relay Server is running'))
+            ((err && err.message) || tr('请确认智枢台服务端正在运行', 'Ensure AgentNexus Server is running'))
         );
         return null;
       });

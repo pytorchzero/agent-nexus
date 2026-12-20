@@ -4465,7 +4465,7 @@
               '<div class="mp-panel-title"><span class="material-symbols-outlined" style="color:var(--emerald)">shield_lock</span>Magpie 原生 WebDAV / GitHub 同步架构与内置防覆盖网关</div>' +
               '<div class="mp-panel-desc">' +
                 'Magpie 官方内置 <code class="wb-mono">magpie webdav</code> 与 <code class="wb-mono">magpie github</code> 命令：客户端在本地将各同步分片（slices）加密封装后直传服务端。' +
-                'MCP Relay 现已内置标准 WebDAV 协议端点，并在每次收到 <code class="wb-mono">PUT</code> 覆写前自动在 <code class="wb-mono">webdav-history/</code> 生成时间戳历史快照，彻底杜绝单机误操作覆盖丢失！' +
+                '智枢台现已内置标准 WebDAV 协议端点，并在每次收到 <code class="wb-mono">PUT</code> 覆写前自动在 <code class="wb-mono">webdav-history/</code> 生成时间戳历史快照，彻底杜绝单机误操作覆盖丢失！' +
               '</div>' +
             '</div>' +
             '<span class="wb-badge wb-badge-emerald">PROPFIND / MKCOL / GET / PUT / DELETE</span>' +
@@ -5281,7 +5281,7 @@
         else files.unshift(updatedLib);
 
         return apiCommitMerge(ctx, srv, {
-          label: '注入 ' + toInject.length + ' 个 MCP Relay 托管端点至 library.json',
+          label: '注入 ' + toInject.length + ' 个智枢台托管端点至 library.json',
           sourceDevice: (srv && srv.name) || 'MCP-Relay-Gateway',
           baseSnapshotIds: ['master'],
           files: files

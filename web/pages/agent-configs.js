@@ -69,7 +69,7 @@
         '',
         '## Environment & Safety',
         '- Confirm target host before executing destructive remote commands.',
-        '- Store sensitive credentials in MCP Relay Secret Vault and reference via `${VAULT.KEY}`.',
+        '- Store sensitive credentials in AgentNexus Secret Vault and reference via `${VAULT.KEY}`.',
         '- Prefer Streamable HTTP MCP endpoints over raw ad-hoc shell pipes.',
         '',
         '## Communication',
@@ -103,7 +103,7 @@
         '',
         '## Execution Discipline',
         '- Read architecture contracts before modifying shared modules.',
-        '- Prefer MCP Relay managed endpoints for database, repository, and filesystem access.',
+        '- Prefer AgentNexus managed endpoints for database, repository, and filesystem access.',
         '- Always verify changes with automated syntax or test checks before reporting completion.'
       ].join('\n') + '\n'
     }
@@ -441,7 +441,7 @@
     if (shellType === 'powershell') {
       var hasPsHereClose = /^'@\s*$/m.test(content);
       var psLines = [
-        '# MCP Relay — 安装 Agent 规则: ' + (rule.name || rule.targetFile) + ' (PowerShell)',
+        '# 智枢台 (AgentNexus) — 安装 Agent 规则: ' + (rule.name || rule.targetFile) + ' (PowerShell)',
         '$ErrorActionPreference = "Stop"',
         '$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)'
       ];
@@ -466,7 +466,7 @@
     var tag = pickSafeHeredocTag(content, 'EOF_MCPR_RULE');
     var firstBashPath = normalizeBashPath(paths[0]);
     var shLines = [
-      '# MCP Relay — 安装 Agent 规则: ' + (rule.name || rule.targetFile) + ' (Bash / Zsh)',
+      '# 智枢台 (AgentNexus) — 安装 Agent 规则: ' + (rule.name || rule.targetFile) + ' (Bash / Zsh)',
       'set -euo pipefail',
       'mkdir -p "$(dirname ' + firstBashPath + ')" && cat <<\'' + tag + '\' > ' + firstBashPath,
       contentWithNl + tag
@@ -578,7 +578,7 @@
 
     if (shellType === 'powershell') {
       var ps = [
-        '# MCP Relay — 场景配置档一键同步脚本 (Windows PowerShell)',
+        '# 智枢台 (AgentNexus) — 场景配置档一键同步脚本 (Windows PowerShell)',
         '# Profile: ' + profile.name + ' | Rules: ' + boundRules.length + ' | Skills: ' + boundSkills.length + (hasMcpFile ? (' | MCP: ' + agg.count) : ''),
         '$ErrorActionPreference = "Stop"',
         'function Write-RelayB64([string]$DestPath, [string]$B64) {',
@@ -632,7 +632,7 @@
     // Default: Bash (Linux / macOS)
     var sh = [
       '#!/usr/bin/env bash',
-      '# MCP Relay — 场景配置档一键同步脚本 (Linux / macOS)',
+      '# 智枢台 (AgentNexus) — 场景配置档一键同步脚本 (Linux / macOS)',
       '# Profile: ' + profile.name + ' | Rules: ' + boundRules.length + ' | Skills: ' + boundSkills.length + (hasMcpFile ? (' | MCP: ' + agg.count) : ''),
       'set -euo pipefail',
       'write_relay_b64() {',

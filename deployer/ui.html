@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCP Relay Deployer EXE — 服务端一键搭建器</title>
+  <title>智枢台部署器 — 服务端一键搭建与本地桥接</title>
   <style>
     /* ========================================================================
-       MCP Relay Design System — Obsidian Dark & Daylight Light (Zero CDN)
+       AgentNexus (智枢台) Design System — Obsidian Dark & Daylight Light (Zero CDN)
        ======================================================================== */
     :root,
     html[data-theme="obsidian"] {
@@ -1412,9 +1412,9 @@
             </svg>
           </div>
           <div class="brand-titles">
-            <div class="brand-title">MCP Relay Deployer EXE</div>
+            <div class="brand-title">智枢台部署器</div>
             <div class="brand-sub">
-              <span>服务端一键搭建器</span>
+              <span>服务端一键搭建与本地桥接</span>
               <span id="verLabel">v2.0.0</span>
             </div>
           </div>
@@ -2370,7 +2370,7 @@
             if (hf.portStatus === 'free') {
               portBadgeHtml = `<span class="badge badge-emerald">端口 :${payload.webPort} 空闲可用</span>`;
             } else if (hf.portStatus === 'mcp-relay') {
-              portBadgeHtml = `<span class="badge badge-cyan">端口 :${payload.webPort} 已运行 MCP Relay (支持热更新)</span>`;
+              portBadgeHtml = `<span class="badge badge-cyan">端口 :${payload.webPort} 已运行智枢台 (支持热更新)</span>`;
             } else {
               portBadgeHtml = `<span class="badge badge-amber">端口 :${payload.webPort} 被占用: ${escapeHtml(hf.portOccupier)}</span>`;
             }

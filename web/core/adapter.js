@@ -1166,7 +1166,7 @@
           { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'fail', latencyMs: 0, detail: '跳过：TCP 握手失败' },
           { id: 'auth', label: 'Bearer Token 鉴权', status: 'fail', latencyMs: 0, detail: '跳过：网关不可达' },
           { id: 'runtime', label: '远端运行时探测', status: 'fail', latencyMs: 0, detail: '跳过：节点离线' },
-          { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '远端 Agent 离线' }
+          { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '远端 Agent 离线' }
         ];
         skipped.forEach(function (c) { checks.push(c); notifyStep(c); });
         if (st && server.id) {
@@ -1215,8 +1215,8 @@
         return sleep(200).then(function () { return rt; });
       }).then(function (rt) {
         var step5 = isBare
-          ? { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'fail', latencyMs: 0, detail: '未检测到 mcp-relay-agent，请执行一键初始化' }
-          : { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'pass', latencyMs: 5, detail: 'agent v' + (server.agentVersion || '1.2.0') + ' · stdio-bridge active' };
+          ? { id: 'daemon', label: '智枢台节点服务就绪', status: 'fail', latencyMs: 0, detail: '未检测到 mcp-relay-agent，请执行一键初始化' }
+          : { id: 'daemon', label: '智枢台节点服务就绪', status: 'pass', latencyMs: 5, detail: 'agent v' + (server.agentVersion || '1.2.0') + ' · stdio-bridge active' };
         checks.push(step5);
         notifyStep(step5);
 
@@ -1515,7 +1515,7 @@
                     { id: 'tcp', label: 'TCP 网关可达性', status: 'pass', latencyMs: hRes.elapsed, detail: getServerGatewayBaseUrl(server) + ' reachable' },
                     { id: 'auth', label: 'Bearer Token 鉴权', status: 'pass', latencyMs: 2, detail: 'Token accepted by /api/health' },
                     { id: 'runtime', label: '远端运行时探测', status: 'pass', latencyMs: 8, detail: 'Node ' + ((h.runtimes && h.runtimes.node) || 'detected') },
-                    { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'pass', latencyMs: 2, detail: 'agent v' + (h.agentVersion || '1.3.1') }
+                    { id: 'daemon', label: '智枢台节点服务就绪', status: 'pass', latencyMs: 2, detail: 'agent v' + (h.agentVersion || '1.3.1') }
                   ]
                 }
               };
@@ -1635,7 +1635,7 @@
         { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'pass', latencyMs: latency, detail: 'ED25519 verified' },
         { id: 'auth', label: 'Bearer Token 鉴权', status: 'pass', latencyMs: 3, detail: 'Gateway token verified' },
         { id: 'runtime', label: '远端运行时探测', status: 'pass', latencyMs: 26, detail: 'Node ' + runtimes.node + ' · Python ' + runtimes.python3 + ' · uv ' + runtimes.uv },
-        { id: 'daemon', label: 'MCP Relay Agent 就绪', status: 'pass', latencyMs: 4, detail: 'agent v1.2.0 (' + method + ') · stdio-bridge ready' }
+        { id: 'daemon', label: '智枢台节点服务就绪', status: 'pass', latencyMs: 4, detail: 'agent v1.2.0 (' + method + ') · stdio-bridge ready' }
       ];
 
       if (st && server.id) {
@@ -2694,9 +2694,9 @@
       if (wh.url) wh.url = st.resolveVaultReferences(wh.url);
     }
     var payload = samplePayload || {
-      title: 'MCP Relay 测试告警',
+      title: '智枢台测试告警',
       severity: 'info',
-      message: '这是一条来自 MCP Relay Workbench 的测试告警通知，用于验证通道连通性。',
+      message: '这是一条来自智枢台的测试告警通知，用于验证通道连通性。',
       node: (server && server.name) || 'workbench',
       ts: new Date().toISOString()
     };
@@ -5022,7 +5022,7 @@
             files: sampleFiles
           };
         }
-        throw new Error('无法连接本机 Deployer (' + base + ')，请先在当前电脑启动 mcp-relay-deployer，或直接使用浏览器拖拽/选择本地 ~/.config/magpie 目录');
+        throw new Error('无法连接本机 Deployer (' + base + ')，请先在当前电脑启动 agent-nexus-deployer，或直接使用浏览器拖拽/选择本地 ~/.config/magpie 目录');
       }
     );
   };
@@ -5204,7 +5204,7 @@
             magpieDir: '~/.config/magpie'
           };
         }
-        throw new Error('无法连接本机 Deployer (' + base + ')，请先启动 mcp-relay-deployer 或下载 .tar.gz 解压至 ~/.config/magpie');
+        throw new Error('无法连接本机 Deployer (' + base + ')，请先启动 agent-nexus-deployer 或下载 .tar.gz 解压至 ~/.config/magpie');
       }
     );
   };

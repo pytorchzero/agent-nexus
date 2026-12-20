@@ -78,7 +78,7 @@
     { id: 'ssh', label: 'SSH 协议握手与指纹', status: 'pending', latencyMs: null, detail: '等待检测' },
     { id: 'auth', label: 'Bearer Token 鉴权', status: 'pending', latencyMs: null, detail: '等待检测' },
     { id: 'runtime', label: '远端运行时探测', status: 'pending', latencyMs: null, detail: '等待检测' },
-    { id: 'daemon', label: 'MCP Relay Agent & Bridge', status: 'pending', latencyMs: null, detail: '等待检测' }
+    { id: 'daemon', label: '智枢台节点服务与桥接器', status: 'pending', latencyMs: null, detail: '等待检测' }
   ];
 
   var REMEDIATION_MAP = {
@@ -626,7 +626,7 @@
       },
       {
         id: 'daemon',
-        label: 'MCP Relay Agent & Bridge',
+        label: '智枢台节点服务与桥接器',
         status: 'warn',
         latencyMs: 0,
         detail: '因前置配置校验未通过而跳过',

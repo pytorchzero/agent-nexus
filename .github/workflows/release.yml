@@ -34,18 +34,18 @@ jobs:
       - name: Run compiled executable self-test
         shell: pwsh
         run: |
-          .\release\mcp-relay-deployer.exe --version
-          .\release\mcp-relay-deployer.exe --self-test
+          .\release\agent-nexus-deployer.exe --version
+          .\release\agent-nexus-deployer.exe --self-test
 
       - name: Prepare release binary & SHA256SUMS.txt
         shell: pwsh
         run: |
-          $src = "release/mcp-relay-deployer.exe"
-          $dst = "release/mcp-relay-deployer-win-x64.exe"
+          $src = "release/agent-nexus-deployer.exe"
+          $dst = "release/agent-nexus-deployer-win-x64.exe"
           Copy-Item -Path $src -Destination $dst -Force
 
           $hash = (Get-FileHash -Path $dst -Algorithm SHA256).Hash.ToLowerInvariant()
-          $line = "$hash  mcp-relay-deployer-win-x64.exe`n"
+          $line = "$hash  agent-nexus-deployer-win-x64.exe`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD "release/SHA256SUMS.txt"), $line)
           [System.IO.File]::WriteAllText((Join-Path $PWD "SHA256SUMS.txt"), $line)
 
@@ -55,9 +55,9 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mcp-relay-deployer-win-x64.exe
+          name: agent-nexus-deployer-win-x64.exe
           path: |
-            release/mcp-relay-deployer-win-x64.exe
+            release/agent-nexus-deployer-win-x64.exe
             release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -67,5 +67,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release/mcp-relay-deployer-win-x64.exe
+            release/agent-nexus-deployer-win-x64.exe
             release/SHA256SUMS.txt

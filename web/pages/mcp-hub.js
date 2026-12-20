@@ -80,7 +80,7 @@
     'const PROMPTS = [',
     '  {',
     '    name: "verify_relay_link",',
-    '    description: "生成验证远端 MCP Relay 链路连通性的诊断提示词",',
+    '    description: "生成验证远端智枢台链路连通性的诊断提示词",',
     '    arguments: [{ name: "target", description: "目标节点名称", required: false }]',
     '  }',
     '];',
@@ -1514,8 +1514,8 @@
           '<div style="display:flex;flex-direction:column;gap:14px;">' +
           (showSshGuide
             ? '<div style="padding:12px 14px;border-radius:9px;background:var(--accent-soft);border:1px solid var(--border-accent);font-size:12.5px;line-height:1.6;color:var(--text-primary);">' +
-              '  <div style="font-weight:600;margin-bottom:4px;">方式 A：启动本机 <code class="mh-mono">mcp-relay-deployer.exe</code> 即可一键弹窗选文件走 SSH 直传</div>' +
-              '  <div style="color:var(--text-secondary);">检测到本机 <code class="mh-mono">127.0.0.1:17880</code> 未运行 Deployer。你可双击打开 <code class="mh-mono">mcp-relay-deployer.exe</code> 后重新点击「走 SSH 通道直传」，或直接在终端执行下方 <code class="mh-mono">scp</code> 命令（也可以直接点页面上的「选择文件/大包」走 10GB 网页二进制流直传）：</div>' +
+              '  <div style="font-weight:600;margin-bottom:4px;">方式 A：启动本机 <code class="mh-mono">agent-nexus-deployer.exe</code> 即可一键弹窗选文件走 SSH 直传</div>' +
+              '  <div style="color:var(--text-secondary);">检测到本机 <code class="mh-mono">127.0.0.1:17880</code> 未运行 Deployer。你可双击打开 <code class="mh-mono">agent-nexus-deployer.exe</code> 后重新点击「走 SSH 通道直传」，或直接在终端执行下方 <code class="mh-mono">scp</code> 命令（也可以直接点页面上的「选择文件/大包」走 10GB 网页二进制流直传）：</div>' +
               '  <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">' +
               '    <input type="text" class="wb-input mh-mono" readonly value="' + esc(scpCmd) + '" style="flex:1;font-size:11.5px;" />' +
               '    <button type="button" class="wb-btn wb-btn-sm" data-modal-copy-scp>复制 SCP 命令</button>' +
@@ -2308,7 +2308,7 @@
         '<div class="mh-banner is-amber" style="margin-top:10px;">' +
         '  <div class="mh-banner-main">' +
         '    <span class="material-symbols-outlined">construction</span>' +
-        '    <span>节点 <strong class="mh-mono">' + esc(bare.name) + '</strong> 尚未初始化 MCP Relay Agent（Bare 状态），无法直接接收部署。</span>' +
+        '    <span>节点 <strong class="mh-mono">' + esc(bare.name) + '</strong> 尚未初始化智枢台节点服务（裸机状态），无法直接接收部署。</span>' +
         '  </div>' +
         '  <button type="button" class="mh-btn mh-btn-sm" data-bootstrap-server="' + esc(bare.id) + '" style="border-color:color-mix(in srgb, var(--amber) 45%, transparent);color:var(--amber);">去初始化该节点 Agent →</button>' +
         '</div>';
@@ -3579,7 +3579,7 @@
       } else if (p.type === 'object') {
         out[k] = {};
       } else if (isReq || Object.keys(props).length <= 3) {
-        out[k] = k === 'path' ? '/data/workspace/README.md' : k === 'message' ? 'Hello from MCP Relay' : k === 'query' ? 'mcp protocol' : 'sample_' + k;
+        out[k] = k === 'path' ? '/data/workspace/README.md' : k === 'message' ? 'Hello from AgentNexus' : k === 'query' ? 'mcp protocol' : 'sample_' + k;
       }
     });
     return out;
@@ -4272,7 +4272,7 @@
     var magpieJson = JSON.stringify({
       mcpServers: {
         'mcp-relay-all': {
-          name: 'MCP Relay 统一聚合超级网关 (/mcp/all)',
+          name: '智枢台统一聚合超级网关 (/mcp/all)',
           transport: 'streamable-http',
           url: superUrl,
           headers: authHeader,

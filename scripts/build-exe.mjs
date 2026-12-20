@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * MCP Relay Suite — Pure ESM Node.js 24 SEA Standalone Executable Packager
+ * AgentNexus (智枢台) — Pure ESM Node.js 24 SEA Standalone Executable Packager
  *
  * Packages 100% of `server/` and `web/` into `dist/payload.json`, builds a
  * Node Single Executable Application (SEA) blob from `deployer/deployer.cjs`
@@ -232,7 +232,7 @@ function main() {
   const payloadOnly = args.has('--payload-only');
   const version = readSuiteVersion();
 
-  console.log(`=== MCP Relay Suite v${version} — SEA Packager (Node ${process.version}, ${process.platform}-${process.arch}) ===`);
+  console.log(`=== AgentNexus v${version} — SEA Packager (Node ${process.version}, ${process.platform}-${process.arch}) ===`);
 
   // Step 1: Collect server/ + web/ into dist/payload.json
   buildPayload(version);
@@ -281,10 +281,10 @@ function main() {
   const blobSizeKb = (fs.statSync(blobPath).size / 1024).toFixed(1);
   console.log(`      SEA blob ready (${blobSizeKb} KB)`);
 
-  // Step 4: Copy process.execPath -> release/mcp-relay-deployer(.exe)
+  // Step 4: Copy process.execPath -> release/agent-nexus-deployer(.exe)
   const releaseDir = path.join(ROOT_DIR, 'release');
   fs.mkdirSync(releaseDir, { recursive: true });
-  const exeName = process.platform === 'win32' ? 'mcp-relay-deployer.exe' : 'mcp-relay-deployer';
+  const exeName = process.platform === 'win32' ? 'agent-nexus-deployer.exe' : 'agent-nexus-deployer';
   const outExePath = path.join(releaseDir, exeName);
 
   if (fs.existsSync(outExePath)) {
@@ -297,11 +297,11 @@ function main() {
       if (process.platform === 'win32') {
         try {
           for (const f of fs.readdirSync(distDir)) {
-            if (f.startsWith('mcp-relay-deployer.old-')) {
+            if (f.startsWith('agent-nexus-deployer.old-') || f.startsWith('mcp-relay-deployer.old-')) {
               try { fs.unlinkSync(path.join(distDir, f)); } catch {}
             }
           }
-          const asidePath = path.join(distDir, `mcp-relay-deployer.old-${Date.now()}.exe`);
+          const asidePath = path.join(distDir, `agent-nexus-deployer.old-${Date.now()}.exe`);
           fs.renameSync(outExePath, asidePath);
           renamedAside = true;
           console.log(`      Active binary moved aside to dist/${path.basename(asidePath)} without interrupting running UI`);

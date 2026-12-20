@@ -3032,6 +3032,60 @@
           loadSavedTargets(true),
           loadLocalClientsDiscovery(false),
         ]);
+        checkPendingTrustOriginParam();
+      }
+
+      function checkPendingTrustOriginParam() {
+        try {
+          const params = new URLSearchParams(window.location.search || '');
+          const rawOrigin = (params.get('trustOrigin') || '').trim();
+          if (!rawOrigin) return;
+          const parsed = new URL(rawOrigin);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+          const cleanOrigin = parsed.origin;
+
+          const bar = document.createElement('div');
+          bar.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;max-width:620px;width:calc(100% - 32px);padding:14px 18px;border-radius:12px;background:var(--bg-surface, #ffffff);border:2px solid var(--accent, #0891b2);box-shadow:0 16px 40px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;';
+          bar.innerHTML = `
+            <div style="flex:1;min-width:240px;">
+              <div style="font-weight:700;font-size:13.5px;color:var(--text-primary);margin-bottom:3px;">网页工作台连接授权请求</div>
+              <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">是否信任并允许智枢台网页 <code style="font-family:monospace;padding:1px 6px;border-radius:4px;background:rgba(8,145,178,0.12);color:var(--accent);">${escapeHtml(cleanOrigin)}</code> 连接当前电脑的本机助手？</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn btn-ghost" id="btnCancelTrustOrigin" style="height:32px;padding:0 12px;">取消</button>
+              <button type="button" class="btn btn-primary" id="btnApproveTrustOrigin" style="height:32px;padding:0 14px;">信任并永久绑定</button>
+            </div>
+          `;
+          document.body.appendChild(bar);
+
+          const clearUrlParam = () => {
+            params.delete('trustOrigin');
+            const qs = params.toString();
+            window.history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : ''));
+            bar.remove();
+          };
+          bar.querySelector('#btnCancelTrustOrigin').addEventListener('click', clearUrlParam);
+          bar.querySelector('#btnApproveTrustOrigin').addEventListener('click', async () => {
+            try {
+              const r = await apiFetch('/api/trusted-origins', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ origin: cleanOrigin })
+              });
+              const d = await r.json();
+              if (d && d.ok) {
+                clearUrlParam();
+                if (typeof showToast === 'function') {
+                  showToast(`已成功授权绑定 ${cleanOrigin}，可返回工作台网页继续操作`, 'success');
+                } else {
+                  alert(`已成功授权绑定 ${cleanOrigin}，现在可返回工作台网页继续操作！`);
+                }
+              }
+            } catch (e) {
+              alert('授权保存失败: ' + (e.message || e));
+            }
+          });
+        } catch {}
       }
 
       initApp();

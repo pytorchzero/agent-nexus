@@ -52,11 +52,15 @@ const IS_WINDOWS = process.platform === 'win32';
 const CONFIG_DIR = path.join(os.homedir(), '.agent-nexus-deployer');
 const SERVERS_FILE = path.join(CONFIG_DIR, 'servers.json');
 const LEGACY_SERVERS_FILE = path.join(os.homedir(), '.mcp-relay-deployer', 'servers.json');
+const TRUSTED_ORIGINS_FILE = path.join(CONFIG_DIR, 'trusted-origins.json');
+const LEGACY_TRUSTED_ORIGINS_FILE = path.join(os.homedir(), '.mcp-relay-deployer', 'trusted-origins.json');
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const DEPLOYER_SESSION_TOKEN = crypto.randomBytes(24).toString('hex');
 const STRICT_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const ARCHIVE_EXT_REGEX = /\.(?:tar\.gz|tgz|zip|tar)$/i;
 const approvedPickedPaths = new Set();
+const pendingOriginTrustPrompts = new Map();
+const recentDeniedOrigins = new Map();
 
 function normalizeApprovedPathKey(filePath) {
   const resolved = path.resolve(String(filePath || ''));
@@ -2352,6 +2356,7 @@ function isLoopbackOrigin(originStr) {
 function isWebWorkbenchBridgePath(pathname) {
   return (
     pathname === '/api/bridge/ping' ||
+    pathname === '/api/bridge/request-trust' ||
     pathname === '/api/local/pick-file' ||
     pathname === '/api/ssh/upload-package' ||
     pathname.startsWith('/api/ssh/upload-package/') ||
@@ -2361,6 +2366,182 @@ function isWebWorkbenchBridgePath(pathname) {
     pathname === '/api/local-clients/discover' ||
     pathname === '/api/local-clients/sync'
   );
+}
+
+async function readTrustedOriginsRaw() {
+  for (const fp of [TRUSTED_ORIGINS_FILE, LEGACY_TRUSTED_ORIGINS_FILE]) {
+    try {
+      const raw = await fsp.readFile(fp, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.origins)) return parsed.origins;
+    } catch {}
+  }
+  return [];
+}
+
+async function writeTrustedOriginsRaw(origins) {
+  await ensureConfigDir();
+  const payload = JSON.stringify(
+    {
+      version: DEPLOYER_VERSION,
+      updatedAt: new Date().toISOString(),
+      origins,
+    },
+    null,
+    2
+  );
+  const tmpPath = `${TRUSTED_ORIGINS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+  try {
+    await fsp.rename(tmpPath, TRUSTED_ORIGINS_FILE);
+  } catch {
+    await fsp.writeFile(TRUSTED_ORIGINS_FILE, payload, { encoding: 'utf8', mode: 0o600 });
+    await fsp.unlink(tmpPath).catch(() => {});
+  }
+}
+
+async function addTrustedOriginRecord(originStr, meta = {}) {
+  const u = new URL(String(originStr).trim());
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new HttpError(400, '仅支持 http:// 或 https:// 工作台来源地址');
+  }
+  const norm = u.origin.toLowerCase();
+  const existing = await readTrustedOriginsRaw();
+  const filtered = existing.filter((item) => String(item?.origin || '').toLowerCase() !== norm);
+  filtered.unshift({
+    origin: u.origin,
+    host: u.hostname.toLowerCase(),
+    nodeId: String(meta.nodeId || ''),
+    method: String(meta.method || 'manual'),
+    approvedAt: new Date().toISOString(),
+  });
+  await writeTrustedOriginsRaw(filtered);
+  recentDeniedOrigins.delete(norm);
+  return filtered;
+}
+
+async function removeTrustedOriginRecord(originStr) {
+  let norm = String(originStr || '').trim().toLowerCase();
+  try {
+    norm = new URL(norm).origin.toLowerCase();
+  } catch {}
+  const existing = await readTrustedOriginsRaw();
+  const next = existing.filter((item) => String(item?.origin || '').toLowerCase() !== norm);
+  await writeTrustedOriginsRaw(next);
+  return next;
+}
+
+async function probeAuthenticAgentNexusOrigin(originUrl) {
+  if (typeof fetch !== 'function') return { valid: true, nodeId: '' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`${originUrl.replace(/\/+$/, '')}/api/public-info`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return { valid: false, nodeId: '' };
+    const data = await res.json().catch(() => null);
+    if (data && data.ok === true && (typeof data.initialized === 'boolean' || data.version)) {
+      return { valid: true, nodeId: String(data.nodeId || ''), version: String(data.version || '') };
+    }
+    return { valid: false, nodeId: '' };
+  } catch {
+    return { valid: false, nodeId: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function showWindowsNativeTrustDialog(originUrl, nodeId, version) {
+  return new Promise((resolve) => {
+    if (!IS_WINDOWS) {
+      resolve(false);
+      return;
+    }
+    const nodeLine = nodeId ? `服务端节点：${nodeId}${version ? ` (v${version})` : ''}\n` : '';
+    const msg =
+      `检测到你打开的智枢台网页请求连接本机桥接助手：\n\n` +
+      `网页地址：${originUrl}\n` +
+      nodeLine +
+      `\n授权后将允许该工作台在当前电脑执行 Magpie 配置采集写回、Windows + WSL 技能下发与大包直传。\n\n` +
+      `是否信任并永久记住该智枢台服务端地址？`;
+    const title = '智枢台本机助手 — 首次连接授权';
+    const msgB64 = Buffer.from(msg, 'utf8').toString('base64');
+    const titleB64 = Buffer.from(title, 'utf8').toString('base64');
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      `$m = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${msgB64}'))`,
+      `$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${titleB64}'))`,
+      '$f = New-Object System.Windows.Forms.Form',
+      '$f.TopMost = $true',
+      '$f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+      '$res = [System.Windows.Forms.MessageBox]::Show($f, $m, $t, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)',
+      '$f.Dispose()',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::Yes) { Write-Output "APPROVED" } else { Write-Output "DENIED" }',
+    ].join('; ');
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-NonInteractive', '-EncodedCommand', encoded], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    const killTimer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      resolve(false);
+    }, 60000);
+    child.stdout.on('data', (d) => { out += String(d); });
+    child.on('error', () => {
+      clearTimeout(killTimer);
+      resolve(false);
+    });
+    child.on('close', () => {
+      clearTimeout(killTimer);
+      resolve(out.includes('APPROVED'));
+    });
+  });
+}
+
+async function ensureInteractiveOriginTrust(originStr, forcePrompt = false) {
+  let parsed;
+  try {
+    parsed = new URL(originStr.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const norm = parsed.origin.toLowerCase();
+
+  if (!forcePrompt) {
+    const deniedAt = recentDeniedOrigins.get(norm);
+    if (deniedAt && Date.now() - deniedAt < 12000) {
+      return false;
+    }
+  }
+
+  if (pendingOriginTrustPrompts.has(norm)) {
+    return pendingOriginTrustPrompts.get(norm);
+  }
+
+  const task = (async () => {
+    const probe = await probeAuthenticAgentNexusOrigin(parsed.origin);
+    if (!probe.valid) {
+      return false;
+    }
+    const approved = await showWindowsNativeTrustDialog(parsed.origin, probe.nodeId, probe.version);
+    if (approved) {
+      await addTrustedOriginRecord(parsed.origin, { nodeId: probe.nodeId, method: 'native-dialog' });
+      return true;
+    }
+    recentDeniedOrigins.set(norm, Date.now());
+    return false;
+  })().finally(() => {
+    pendingOriginTrustPrompts.delete(norm);
+  });
+
+  pendingOriginTrustPrompts.set(norm, task);
+  return task;
 }
 
 async function isTrustedSavedServerOrigin(originStr) {
@@ -2377,6 +2558,13 @@ async function isTrustedSavedServerOrigin(originStr) {
   }
   const reqHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const reqOriginNorm = parsed.origin.toLowerCase();
+
+  const trustedList = await readTrustedOriginsRaw();
+  for (const item of trustedList) {
+    if (!item || typeof item !== 'object') continue;
+    if (String(item.origin || '').trim().toLowerCase() === reqOriginNorm) return true;
+  }
+
   const saved = await readSavedTargetsRaw();
   for (const t of saved) {
     if (!t || typeof t !== 'object') continue;
@@ -2395,14 +2583,19 @@ async function isTrustedSavedServerOrigin(originStr) {
   return false;
 }
 
-async function assertTrustedWorkbenchBridgeOrigin(req) {
+async function assertTrustedWorkbenchBridgeOrigin(req, opts = {}) {
+  const localPort = (req.socket && req.socket.localPort) || DEFAULT_START_PORT;
   const origin = String(req.headers.origin || '').trim();
   if (origin) {
-    const trusted = await isTrustedSavedServerOrigin(origin);
+    let trusted = await isTrustedSavedServerOrigin(origin);
     if (!trusted) {
+      trusted = await ensureInteractiveOriginTrust(origin, Boolean(opts.forcePrompt));
+    }
+    if (!trusted) {
+      const pairUrl = `http://127.0.0.1:${localPort}/?trustOrigin=${encodeURIComponent(origin)}`;
       throw new HttpError(
         403,
-        `安全拦截：网页来源 (${origin}) 未在本机 Deployer 已保存的服务器档案 (servers.json) 中受信任`
+        `当前电脑的本机助手尚未授权此工作台地址 (${origin})。请在弹出的授权窗口点击「是」，或打开 ${pairUrl} 一键添加信任`
       );
     }
     return;
@@ -2414,8 +2607,13 @@ async function assertTrustedWorkbenchBridgeOrigin(req) {
     } catch {
       refOrigin = '';
     }
-    if (!refOrigin || !(await isTrustedSavedServerOrigin(refOrigin))) {
-      throw new HttpError(403, '安全拦截：未受信任的跨站 Referer 来源');
+    let trusted = refOrigin ? await isTrustedSavedServerOrigin(refOrigin) : false;
+    if (!trusted && refOrigin) {
+      trusted = await ensureInteractiveOriginTrust(refOrigin, Boolean(opts.forcePrompt));
+    }
+    if (!trusted) {
+      const pairUrl = refOrigin ? `http://127.0.0.1:${localPort}/?trustOrigin=${encodeURIComponent(refOrigin)}` : `http://127.0.0.1:${localPort}/`;
+      throw new HttpError(403, `当前电脑的本机助手尚未授权该网页来源，请打开 ${pairUrl} 一键添加信任`);
     }
     return;
   }
@@ -4771,10 +4969,43 @@ function createLocalHttpServer() {
         return;
       }
 
-      // Non-sensitive Web Workbench bridge discovery ping
+      // Non-sensitive Web Workbench bridge discovery ping & 1-click pairing trigger
       if (method === 'GET' && pathname === '/api/bridge/ping') {
-        sendJson(res, 200, { ok: true, bridge: true, version: DEPLOYER_VERSION }, { bridgeCors: true });
+        const originTrusted = reqOrigin ? await isTrustedSavedServerOrigin(reqOrigin) : true;
+        sendJson(
+          res,
+          200,
+          { ok: true, bridge: true, version: DEPLOYER_VERSION, originTrusted },
+          { bridgeCors: true, reqOrigin }
+        );
         return;
+      }
+
+      if (method === 'POST' && pathname === '/api/bridge/request-trust') {
+        await assertTrustedWorkbenchBridgeOrigin(req, { forcePrompt: true });
+        sendJson(res, 200, { ok: true, trusted: true }, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
+      if (pathname === '/api/trusted-origins') {
+        assertLocalDeployerManagementAuth(req);
+        if (method === 'GET') {
+          const origins = await readTrustedOriginsRaw();
+          sendJson(res, 200, { ok: true, origins }, { reqOrigin });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const origins = await addTrustedOriginRecord(body?.origin, { method: 'deployer-ui' });
+          sendJson(res, 200, { ok: true, origins }, { reqOrigin });
+          return;
+        }
+        if (method === 'DELETE') {
+          const targetOrigin = urlObj.searchParams.get('origin') || (await readJsonBody(req).catch(() => ({})))?.origin;
+          const origins = await removeTrustedOriginRecord(targetOrigin);
+          sendJson(res, 200, { ok: true, origins }, { reqOrigin });
+          return;
+        }
       }
 
       // 2. GET /api/info (protected by X-Deployer-Token + loopback Origin)

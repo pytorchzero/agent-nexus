@@ -2144,6 +2144,8 @@
         var state = {
           loading: true,
           localOnline: false,
+          originTrusted: false,
+          pairing: false,
           serverHosted: false,
           sizeBytes: null,
           directUrl: '/downloads/agent-nexus-deployer.exe',
@@ -2160,7 +2162,9 @@
           var localBadge = state.loading
             ? '<span class="wb-badge wb-badge-neutral">' + escapeHtml(tr('正在检测当前电脑 127.0.0.1:17880 状态…', 'Probing local 127.0.0.1:17880 bridge…')) + '</span>'
             : (state.localOnline
-                ? '<span class="wb-badge wb-badge-emerald"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">check_circle</span>' + escapeHtml(tr('当前电脑本机助手已在线 (127.0.0.1:17880)', 'Local Bridge Online on This PC (127.0.0.1:17880)')) + '</span>'
+                ? (state.originTrusted
+                    ? '<span class="wb-badge wb-badge-emerald"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">check_circle</span>' + escapeHtml(tr('当前电脑本机助手已在线并已授权 (127.0.0.1:17880)', 'Local Bridge Online & Trusted on This PC')) + '</span>'
+                    : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">shield_lock</span>' + escapeHtml(tr('本机助手已运行，首次连接需点击右侧授权当前网页', 'Local Bridge Running — Click Pair on the right to trust this server')) + '</span>')
                 : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">info</span>' + escapeHtml(tr('当前电脑未运行本机助手 (127.0.0.1:17880) — 下载双击即可启用', 'Local Bridge Not Running on This PC — Download & run to enable')) + '</span>');
 
           var cmdText = '.\\agent-nexus-deployer.exe --port 17880';
@@ -2170,7 +2174,12 @@
               '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">' +
                 localBadge +
                 (state.localOnline
-                  ? '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="http://127.0.0.1:17880/" target="_blank" rel="noopener" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">open_in_new</span><span>' + escapeHtml(tr('打开本机部署器面板', 'Open Local Deployer UI')) + '</span></a>'
+                  ? '<div style="display:inline-flex;align-items:center;gap:6px">' +
+                      (!state.originTrusted
+                        ? '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" id="wb-pair-local-bridge-btn"' + (state.pairing ? ' disabled' : '') + '><span class="material-symbols-outlined" style="font-size:14px">verified_user</span><span>' + escapeHtml(state.pairing ? tr('正在弹窗授权…', 'Authorizing…') : tr('一键授权当前网页', 'Authorize This Server')) + '</span></button>'
+                        : '') +
+                      '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="http://127.0.0.1:17880/' + (!state.originTrusted && global.location ? ('?trustOrigin=' + encodeURIComponent(global.location.origin)) : '') + '" target="_blank" rel="noopener" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">open_in_new</span><span>' + escapeHtml(tr('打开本机部署器面板', 'Open Local Deployer UI')) + '</span></a>' +
+                    '</div>'
                   : '') +
               '</div>' +
               '<div style="padding:14px;border-radius:10px;background:var(--bg-elevated, var(--surface-2));border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:10px">' +
@@ -2217,6 +2226,32 @@
               ui.copyText(cmdText, tr('已复制启动命令', 'Copied start command'));
             });
           }
+          var pairBtn = bodyEl.querySelector('#wb-pair-local-bridge-btn');
+          if (pairBtn) {
+            pairBtn.addEventListener('click', function () {
+              state.pairing = true;
+              draw();
+              global.fetch('http://127.0.0.1:17880/api/bridge/request-trust', { method: 'POST', headers: { Accept: 'application/json' } })
+                .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok && d.ok }; }); })
+                .then(function (res) {
+                  state.pairing = false;
+                  if (res.ok) {
+                    state.originTrusted = true;
+                    toast(tr('已成功授权并永久记住当前服务端地址！', 'Trusted and bound current server permanently!'), 'success');
+                  } else if (global.location) {
+                    global.open('http://127.0.0.1:17880/?trustOrigin=' + encodeURIComponent(global.location.origin), '_blank');
+                  }
+                  draw();
+                })
+                .catch(function () {
+                  state.pairing = false;
+                  if (global.location) {
+                    global.open('http://127.0.0.1:17880/?trustOrigin=' + encodeURIComponent(global.location.origin), '_blank');
+                  }
+                  draw();
+                });
+            });
+          }
         }
 
         draw();
@@ -2228,14 +2263,16 @@
           : Promise.resolve(null);
 
         var localP = (typeof global.fetch === 'function')
-          ? global.fetch('http://127.0.0.1:17880/api/magpie/local-scan', { headers: { Accept: 'application/json' } })
-              .then(function (r) { return r.ok; })
-              .catch(function () { return false; })
-          : Promise.resolve(false);
+          ? global.fetch('http://127.0.0.1:17880/api/bridge/ping', { headers: { Accept: 'application/json' } })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .catch(function () { return null; })
+          : Promise.resolve(null);
 
         Promise.all([infoP, localP]).then(function (res) {
           var info = res[0];
-          state.localOnline = Boolean(res[1]);
+          var ping = res[1];
+          state.localOnline = Boolean(ping && ping.ok);
+          state.originTrusted = Boolean(ping && ping.originTrusted !== false);
           if (info && info.ok) {
             state.serverHosted = Boolean(info.localHosted);
             state.sizeBytes = info.sizeBytes || null;

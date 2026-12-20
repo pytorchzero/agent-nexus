@@ -197,7 +197,8 @@
       headers['Authorization'] = 'Bearer ' + authToken;
       headers['X-MCP-Relay-Token'] = authToken;
     }
-    if (opts.body !== undefined && !headers['Content-Type']) {
+    var hasRawBody = opts.rawBody !== undefined && opts.rawBody !== null;
+    if ((hasRawBody || opts.body !== undefined) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
 
@@ -215,7 +216,9 @@
       mode: 'cors',
       signal: controller ? controller.signal : undefined
     };
-    if (opts.body !== undefined) {
+    if (hasRawBody) {
+      fetchOpts.body = opts.rawBody;
+    } else if (opts.body !== undefined) {
       fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
 
@@ -4080,23 +4083,570 @@
     });
   };
 
-  adapter.pushMagpieSnapshot = function (serverInput, payload) {
+  function compressJsonBodyIfLarge(obj, thresholdBytes) {
+    var limit = (typeof thresholdBytes === 'number' && thresholdBytes >= 0) ? thresholdBytes : (64 * 1024);
+    var jsonStr = typeof obj === 'string' ? obj : JSON.stringify(obj);
+    var rawLen = jsonStr.length;
+    if (
+      rawLen >= limit &&
+      typeof global.CompressionStream === 'function' &&
+      typeof global.Response === 'function' &&
+      typeof global.Blob === 'function'
+    ) {
+      return Promise.resolve().then(function () {
+        var rawBlob = new global.Blob([jsonStr]);
+        if (typeof rawBlob.stream !== 'function') {
+          return { body: jsonStr, gzipped: false, rawBytes: rawLen, wireBytes: rawLen };
+        }
+        var stream = rawBlob.stream().pipeThrough(new global.CompressionStream('gzip'));
+        return new global.Response(stream).arrayBuffer().then(function (ab) {
+          var gzBuf = new Uint8Array(ab);
+          return {
+            body: gzBuf,
+            gzipped: true,
+            rawBytes: rawLen,
+            wireBytes: gzBuf.byteLength
+          };
+        });
+      }).catch(function () {
+        return { body: jsonStr, gzipped: false, rawBytes: rawLen, wireBytes: rawLen };
+      });
+    }
+    return Promise.resolve({
+      body: jsonStr,
+      gzipped: false,
+      rawBytes: rawLen,
+      wireBytes: rawLen
+    });
+  }
+
+  function postJsonWithRetryAndGzip(server, path, bodyObj, timeoutMs, maxRetries) {
+    var retries = (typeof maxRetries === 'number' && maxRetries >= 0) ? maxRetries : 2;
+    var backoffs = [600, 1400, 2600];
+
+    return compressJsonBodyIfLarge(bodyObj).then(function (prepared) {
+      var forcePlainFallback = false;
+
+      function attemptSend(attempt) {
+        var useGzip = Boolean(prepared.gzipped && !forcePlainFallback);
+        var reqHeaders = { 'Content-Type': 'application/json' };
+        if (useGzip) {
+          reqHeaders['Content-Encoding'] = 'gzip';
+        }
+        var payloadToSend = useGzip
+          ? prepared.body
+          : (typeof prepared.body === 'string' ? prepared.body : JSON.stringify(bodyObj));
+        var sentWireBytes = useGzip
+          ? prepared.wireBytes
+          : (typeof payloadToSend === 'string' ? payloadToSend.length : prepared.rawBytes);
+
+        return liveFetch(server, path, {
+          method: 'POST',
+          rawBody: payloadToSend,
+          headers: reqHeaders,
+          timeoutMs: timeoutMs || 60000
+        }).then(function (res) {
+          res.gzipped = useGzip;
+          res.rawBytes = prepared.rawBytes;
+          res.wireBytes = sentWireBytes;
+          return res;
+        }).catch(function (err) {
+          if (useGzip && err && err.status === 415) {
+            forcePlainFallback = true;
+            return attemptSend(attempt);
+          }
+          var isRetryable = Boolean(
+            err && (
+              err.code === 'ENETWORK' ||
+              err.code === 'ETIMEDOUT' ||
+              err.status >= 500 ||
+              err.status === 429 ||
+              err.status === 408
+            )
+          );
+          if (isRetryable && attempt < retries) {
+            var delayMs = backoffs[attempt] || 2000;
+            return sleep(delayMs).then(function () {
+              return attemptSend(attempt + 1);
+            });
+          }
+          throw err;
+        });
+      }
+
+      return attemptSend(0);
+    });
+  }
+
+  var HEX64_RE = /^[0-9a-f]{64}$/i;
+
+  function utf8StringToBytesAdapter(str) {
+    var s = String(str == null ? '' : str);
+    if (typeof TextEncoder === 'function') {
+      return new TextEncoder().encode(s);
+    }
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (code < 0x80) out.push(code);
+      else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+        var next = s.charCodeAt(++i);
+        var cp = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff));
+        out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else {
+        out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function base64StringToBytesAdapter(b64) {
+    try {
+      var clean = String(b64 || '').replace(/\s+/g, '');
+      if (typeof global.atob === 'function') {
+        var bin = global.atob(clean);
+        var out = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+        return out;
+      }
+    } catch (_) {}
+    return new Uint8Array(0);
+  }
+
+  function sha256BytesFallbackSync(inputBytes) {
+    function rotr(n, x) { return (x >>> n) | (x << (32 - n)); }
+    var K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+    var src = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes || []);
+    var bitLen = src.length * 8;
+    var padLen = ((src.length + 9 + 63) & ~63);
+    var buf = new Uint8Array(padLen);
+    buf.set(src, 0);
+    buf[src.length] = 0x80;
+    var hiBits = Math.floor(bitLen / 0x100000000);
+    var loBits = bitLen >>> 0;
+    buf[padLen - 8] = (hiBits >>> 24) & 0xff;
+    buf[padLen - 7] = (hiBits >>> 16) & 0xff;
+    buf[padLen - 6] = (hiBits >>> 8) & 0xff;
+    buf[padLen - 5] = hiBits & 0xff;
+    buf[padLen - 4] = (loBits >>> 24) & 0xff;
+    buf[padLen - 3] = (loBits >>> 16) & 0xff;
+    buf[padLen - 2] = (loBits >>> 8) & 0xff;
+    buf[padLen - 1] = loBits & 0xff;
+
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var W = new Int32Array(64);
+    for (var off = 0; off < padLen; off += 64) {
+      for (var t = 0; t < 16; t++) {
+        var idx = off + t * 4;
+        W[t] = (buf[idx] << 24) | (buf[idx + 1] << 16) | (buf[idx + 2] << 8) | buf[idx + 3];
+      }
+      for (var t2 = 16; t2 < 64; t2++) {
+        var s0 = rotr(7, W[t2 - 15]) ^ rotr(18, W[t2 - 15]) ^ (W[t2 - 15] >>> 3);
+        var s1 = rotr(17, W[t2 - 2]) ^ rotr(19, W[t2 - 2]) ^ (W[t2 - 2] >>> 10);
+        W[t2] = (W[t2 - 16] + s0 + W[t2 - 7] + s1) | 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (var j = 0; j < 64; j++) {
+        var S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+        var ch = (e & f) ^ (~e & g);
+        var temp1 = (h + S1 + ch + K[j] + W[j]) | 0;
+        var S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var temp2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    var hex = '';
+    for (var k = 0; k < 8; k++) {
+      hex += (H[k] >>> 0).toString(16).padStart(8, '0');
+    }
+    return hex;
+  }
+
+  function sha256BytesAsyncAdapter(bytes) {
+    if (global.crypto && global.crypto.subtle && typeof global.crypto.subtle.digest === 'function') {
+      try {
+        return global.crypto.subtle.digest('SHA-256', bytes).then(function (ab) {
+          var arr = new Uint8Array(ab);
+          var hex = '';
+          for (var i = 0; i < arr.length; i++) {
+            hex += arr[i].toString(16).padStart(2, '0');
+          }
+          return hex;
+        }).catch(function () {
+          return sha256BytesFallbackSync(bytes);
+        });
+      } catch (_) {}
+    }
+    return Promise.resolve(sha256BytesFallbackSync(bytes));
+  }
+
+  function prepareMagpieFilesWithHashesAsync(body, emitProg) {
+    var rawInput = body.files !== undefined ? body.files : (body.fileMap || []);
+    var rawList = [];
+    if (Array.isArray(rawInput)) {
+      rawList = rawInput;
+    } else if (rawInput && typeof rawInput === 'object') {
+      Object.keys(rawInput).forEach(function (k) {
+        var v = rawInput[k];
+        if (v && typeof v === 'object' && v.content !== undefined) {
+          rawList.push(Object.assign({ path: k }, v));
+        } else {
+          rawList.push({ path: k, content: String(v == null ? '' : v), encoding: 'utf8' });
+        }
+      });
+    }
+
+    var prepared = [];
+    var needHashIndices = [];
+    for (var i = 0; i < rawList.length; i++) {
+      var item = rawList[i];
+      if (!item || !item.path) continue;
+      var p = String(item.path).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!p) continue;
+      var enc = item.encoding === 'base64' ? 'base64' : 'utf8';
+      var content = String(item.content == null ? '' : item.content);
+      var hasValidSha = typeof item.sha256 === 'string' && HEX64_RE.test(item.sha256);
+      var hasValidSize = typeof item.sizeBytes === 'number' && item.sizeBytes >= 0;
+      var rec = {
+        path: p,
+        content: content,
+        encoding: enc,
+        sizeBytes: hasValidSize ? item.sizeBytes : (typeof item.size === 'number' && item.size >= 0 ? item.size : -1),
+        sha256: hasValidSha ? item.sha256.toLowerCase() : ''
+      };
+      if (!hasValidSha || rec.sizeBytes < 0) {
+        needHashIndices.push(prepared.length);
+      }
+      prepared.push(rec);
+    }
+
+    function computeTotalBytes() {
+      var sum = 0;
+      for (var k = 0; k < prepared.length; k++) {
+        sum += Math.max(0, Number(prepared[k].sizeBytes) || 0);
+      }
+      return sum;
+    }
+
+    if (needHashIndices.length === 0) {
+      return Promise.resolve({ files: prepared, totalRawBytes: computeTotalBytes() });
+    }
+
+    var BATCH_SIZE = 50;
+    var totalNeed = needHashIndices.length;
+
+    function runHashBatch(offset) {
+      if (offset >= totalNeed) {
+        return Promise.resolve({ files: prepared, totalRawBytes: computeTotalBytes() });
+      }
+      var slice = needHashIndices.slice(offset, offset + BATCH_SIZE);
+      return Promise.all(slice.map(function (targetIdx) {
+        var r = prepared[targetIdx];
+        var bytes = r.encoding === 'base64'
+          ? base64StringToBytesAdapter(r.content)
+          : utf8StringToBytesAdapter(r.content);
+        r.sizeBytes = bytes.byteLength;
+        return sha256BytesAsyncAdapter(bytes).then(function (hex) {
+          r.sha256 = hex;
+        });
+      })).then(function () {
+        var doneCount = Math.min(totalNeed, offset + slice.length);
+        emitProg({
+          phase: 'hashing',
+          percent: Math.min(4, Math.max(1, Math.round((doneCount / totalNeed) * 4))),
+          done: doneCount,
+          total: totalNeed
+        });
+        if (offset + BATCH_SIZE < totalNeed) {
+          return sleep(0).then(function () {
+            return runHashBatch(offset + BATCH_SIZE);
+          });
+        }
+        return { files: prepared, totalRawBytes: computeTotalBytes() };
+      });
+    }
+
+    return runHashBatch(0);
+  }
+
+  function uploadMagpiePayloadLive(srv, endpointPath, body, onProgress) {
+    function emitProg(info) {
+      if (typeof onProgress === 'function') {
+        try { onProgress(info); } catch (_) {}
+      }
+    }
+
+    return prepareMagpieFilesWithHashesAsync(body, emitProg).then(function (prep) {
+      var files = prep.files;
+      var totalRawBytes = prep.totalRawBytes;
+      var fullBody = Object.assign({}, body, { files: files });
+      delete fullBody.fileMap;
+
+      var useChunked = files.length > 0 && (totalRawBytes > 128 * 1024 || files.length > 20);
+      if (!useChunked) {
+        emitProg({
+          phase: 'uploading',
+          percent: 15,
+          totalFiles: files.length,
+          reusedCount: 0,
+          uploadedFiles: 0,
+          totalMissingFiles: files.length,
+          wireBytesSent: 0
+        });
+        return postJsonWithRetryAndGzip(srv, endpointPath, fullBody, 60000, 2).then(function (res) {
+          emitProg({
+            phase: 'done',
+            percent: 100,
+            totalFiles: files.length,
+            reusedCount: 0,
+            uploadedFiles: files.length,
+            totalMissingFiles: files.length,
+            wireBytesSent: res.wireBytes || 0
+          });
+          return res;
+        });
+      }
+
+      var uniqueHashes = [];
+      var seenHash = {};
+      for (var i = 0; i < files.length; i++) {
+        var h = files[i].sha256;
+        if (h && !seenHash[h]) {
+          seenHash[h] = 1;
+          uniqueHashes.push(h);
+        }
+      }
+
+      var wireBytesSent = 0;
+      emitProg({
+        phase: 'checking',
+        percent: 5,
+        totalFiles: files.length,
+        uniqueHashes: uniqueHashes.length,
+        wireBytesSent: 0
+      });
+
+      return postJsonWithRetryAndGzip(srv, '/api/magpie/check-blobs', { hashes: uniqueHashes }, 30000, 2).then(
+        function (chkRes) {
+          wireBytesSent += (chkRes.wireBytes || 0);
+          var chkData = chkRes.data || {};
+          var missingSet = {};
+          if (Array.isArray(chkData.missing)) {
+            chkData.missing.forEach(function (mh) { if (mh) missingSet[String(mh).toLowerCase()] = 1; });
+          } else if (Array.isArray(chkData.missingHashes)) {
+            chkData.missingHashes.forEach(function (mh) { if (mh) missingSet[String(mh).toLowerCase()] = 1; });
+          } else if (Array.isArray(chkData.present) || Array.isArray(chkData.existing)) {
+            var presentMap = {};
+            (chkData.present || chkData.existing || []).forEach(function (ph) {
+              if (ph) presentMap[String(ph).toLowerCase()] = 1;
+            });
+            uniqueHashes.forEach(function (uh) {
+              if (!presentMap[uh]) missingSet[uh] = 1;
+            });
+          } else {
+            uniqueHashes.forEach(function (uh) { missingSet[uh] = 1; });
+          }
+
+          var missingBlobs = [];
+          var queuedBlobHash = {};
+          for (var fIdx = 0; fIdx < files.length; fIdx++) {
+            var fileRec = files[fIdx];
+            if (missingSet[fileRec.sha256] && !queuedBlobHash[fileRec.sha256]) {
+              queuedBlobHash[fileRec.sha256] = 1;
+              missingBlobs.push({
+                sha256: fileRec.sha256,
+                encoding: fileRec.encoding,
+                sizeBytes: fileRec.sizeBytes,
+                content: fileRec.content
+              });
+            }
+          }
+
+          var totalMissingFiles = missingBlobs.length;
+          var reusedCount = Math.max(0, files.length - totalMissingFiles);
+          var MAX_CHUNK_RAW_BYTES = Math.floor(2.5 * 1024 * 1024);
+          var MAX_CHUNK_FILES = 150;
+          var chunks = [];
+          var curChunk = [];
+          var curBytes = 0;
+
+          for (var bIdx = 0; bIdx < missingBlobs.length; bIdx++) {
+            var blobItem = missingBlobs[bIdx];
+            var itemRawLen = Math.max(Number(blobItem.sizeBytes) || 0, String(blobItem.content || '').length);
+            if (curChunk.length > 0 && (curChunk.length >= MAX_CHUNK_FILES || (curBytes + itemRawLen) > MAX_CHUNK_RAW_BYTES)) {
+              chunks.push(curChunk);
+              curChunk = [];
+              curBytes = 0;
+            }
+            curChunk.push(blobItem);
+            curBytes += itemRawLen;
+          }
+          if (curChunk.length > 0) chunks.push(curChunk);
+
+          var totalChunks = chunks.length;
+          var uploadedFiles = 0;
+
+          function uploadNextChunk(cIdx) {
+            if (cIdx >= totalChunks) {
+              if (totalChunks === 0) {
+                emitProg({
+                  phase: 'uploading',
+                  percent: 88,
+                  chunkIndex: 0,
+                  totalChunks: 0,
+                  reusedCount: reusedCount,
+                  uploadedFiles: 0,
+                  totalMissingFiles: 0,
+                  wireBytesSent: wireBytesSent
+                });
+              }
+              return Promise.resolve();
+            }
+            if (cIdx === 0) {
+              emitProg({
+                phase: 'uploading',
+                percent: 10,
+                chunkIndex: 1,
+                totalChunks: totalChunks,
+                reusedCount: reusedCount,
+                uploadedFiles: 0,
+                totalMissingFiles: totalMissingFiles,
+                wireBytesSent: wireBytesSent
+              });
+            }
+            var chunk = chunks[cIdx];
+            return postJsonWithRetryAndGzip(srv, '/api/magpie/upload-blobs', { blobs: chunk }, 60000, 2).then(function (upRes) {
+              uploadedFiles += chunk.length;
+              wireBytesSent += (upRes.wireBytes || 0);
+              var pct = Math.round(10 + ((cIdx + 1) / totalChunks) * 78);
+              emitProg({
+                phase: 'uploading',
+                percent: pct,
+                chunkIndex: cIdx + 1,
+                totalChunks: totalChunks,
+                reusedCount: reusedCount,
+                uploadedFiles: uploadedFiles,
+                totalMissingFiles: totalMissingFiles,
+                wireBytesSent: wireBytesSent
+              });
+              return uploadNextChunk(cIdx + 1);
+            });
+          }
+
+          return uploadNextChunk(0).then(function () {
+            emitProg({
+              phase: 'committing',
+              percent: 92,
+              chunkIndex: totalChunks,
+              totalChunks: totalChunks,
+              reusedCount: reusedCount,
+              uploadedFiles: totalMissingFiles,
+              totalMissingFiles: totalMissingFiles,
+              wireBytesSent: wireBytesSent
+            });
+
+            var manifestFiles = files.map(function (f) {
+              return {
+                path: f.path,
+                encoding: f.encoding,
+                sizeBytes: f.sizeBytes,
+                sha256: f.sha256,
+                blobOnly: true
+              };
+            });
+            var manifestBody = Object.assign({}, fullBody, { files: manifestFiles });
+
+            return postJsonWithRetryAndGzip(srv, endpointPath, manifestBody, 60000, 2).catch(function (commitErr) {
+              var isMissingBlob = Boolean(
+                commitErr && (
+                  commitErr.status === 409 ||
+                  (commitErr.data && commitErr.data.code === 'MISSING_BLOB') ||
+                  /MISSING_BLOB/i.test(String(commitErr.message || ''))
+                )
+              );
+              if (isMissingBlob) {
+                return postJsonWithRetryAndGzip(srv, endpointPath, fullBody, 120000, 2);
+              }
+              throw commitErr;
+            }).then(function (commitRes) {
+              wireBytesSent += (commitRes.wireBytes || 0);
+              emitProg({
+                phase: 'done',
+                percent: 100,
+                chunkIndex: totalChunks,
+                totalChunks: totalChunks,
+                reusedCount: reusedCount,
+                uploadedFiles: totalMissingFiles,
+                totalMissingFiles: totalMissingFiles,
+                wireBytesSent: wireBytesSent
+              });
+              return commitRes;
+            });
+          });
+        },
+        function (chkErr) {
+          if (chkErr && (chkErr.status === 404 || chkErr.status === 405 || chkErr.status === 501)) {
+            emitProg({
+              phase: 'uploading',
+              percent: 18,
+              totalFiles: files.length,
+              reusedCount: 0,
+              uploadedFiles: 0,
+              totalMissingFiles: files.length,
+              wireBytesSent: 0
+            });
+            return postJsonWithRetryAndGzip(srv, endpointPath, fullBody, 120000, 2).then(function (fallbackRes) {
+              emitProg({
+                phase: 'done',
+                percent: 100,
+                totalFiles: files.length,
+                reusedCount: 0,
+                uploadedFiles: files.length,
+                totalMissingFiles: files.length,
+                wireBytesSent: fallbackRes.wireBytes || 0
+              });
+              return fallbackRes;
+            });
+          }
+          throw chkErr;
+        }
+      );
+    });
+  }
+
+  adapter.pushMagpieSnapshot = function (serverInput, payload, onProgress) {
     var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
     var body = payload && typeof payload === 'object' ? payload : {};
+    function emitProg(info) {
+      if (typeof onProgress === 'function') {
+        try { onProgress(info); } catch (_) {}
+      }
+    }
 
     if (isLiveMode()) {
       if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
-      return liveFetch(srv, '/api/magpie/snapshots', {
-        method: 'POST',
-        body: body,
-        timeoutMs: 60000
-      }).then(function (res) {
+      return uploadMagpiePayloadLive(srv, '/api/magpie/snapshots', body, onProgress).then(function (res) {
         var d = res.data || {};
         logConsole('SUCCESS', srv.name, 'magpie-sync', '已上传设备快照至远端仓库: ' + (body.deviceName || body.name || 'device'), 'logs');
         return Object.assign({ ok: true }, d);
       });
     }
 
+    emitProg({ phase: 'uploading', percent: 25 });
     return sleep(220).then(function () {
       var devName = String(body.deviceName || body.name || body.label || 'Local-Workstation').trim() || 'Local-Workstation';
       var filesInput = body.files !== undefined ? body.files : (body.fileMap || {});
@@ -4153,6 +4703,7 @@
           fileMap: buildMagpieFileMap(filesArr)
         };
       }
+      emitProg({ phase: 'done', percent: 100, uploadedFiles: meta.fileCount, totalMissingFiles: meta.fileCount, wireBytesSent: meta.totalBytes });
       logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] 已推送 Magpie 设备快照: ' + devName + ' (' + meta.fileCount + ' 个文件)', 'logs');
       return {
         ok: true,
@@ -4165,23 +4716,25 @@
     });
   };
 
-  adapter.commitMagpieMerge = function (serverInput, payload) {
+  adapter.commitMagpieMerge = function (serverInput, payload, onProgress) {
     var srv = resolveServer(serverInput) || resolveAiTargetServer(serverInput);
     var body = payload && typeof payload === 'object' ? payload : {};
+    function emitProg(info) {
+      if (typeof onProgress === 'function') {
+        try { onProgress(info); } catch (_) {}
+      }
+    }
 
     if (isLiveMode()) {
       if (!srv) return Promise.reject(new Error('请先选择目标服务器节点'));
-      return liveFetch(srv, '/api/magpie/commit-merge', {
-        method: 'POST',
-        body: body,
-        timeoutMs: 60000
-      }).then(function (res) {
+      return uploadMagpiePayloadLive(srv, '/api/magpie/commit-merge', body, onProgress).then(function (res) {
         var d = res.data || {};
         logConsole('SUCCESS', srv.name, 'magpie-sync', '已提交合并结果至远端 Magpie master 主干', 'logs');
         return Object.assign({ ok: true }, d);
       });
     }
 
+    emitProg({ phase: 'uploading', percent: 25 });
     return sleep(260).then(function () {
       var filesInput = body.files !== undefined ? body.files : (body.fileMap || mockMagpieRepo.master.files);
       var filesArr = normalizeMagpieFilesArray(filesInput);
@@ -4244,6 +4797,7 @@
       };
       mockMagpieRepo.mergeHistory.unshift(commitRec);
 
+      emitProg({ phase: 'done', percent: 100, uploadedFiles: meta.fileCount, totalMissingFiles: meta.fileCount, wireBytesSent: meta.totalBytes });
       logConsole('SUCCESS', (srv && srv.name) || 'mock', 'magpie-sync', '[Mock] Magpie master 合并提交完成 (rev ' + nextRev + ', ' + meta.fileCount + ' 文件)', 'logs');
       return {
         ok: true,
@@ -4423,9 +4977,12 @@
     });
   };
 
-  adapter.scanLocalMagpieViaDeployer = function (deployerUrl) {
+  adapter.scanLocalMagpieViaDeployer = function (deployerUrl, opts) {
     var base = String(deployerUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '');
-    return global.fetch(base + '/api/magpie/local-scan', {
+    var includeSignins = Boolean(opts && opts.includeSignins);
+    var includeSkills = Boolean(opts && opts.includeSkills);
+    var qs = '?includeSignins=' + (includeSignins ? '1' : '0') + '&includeSkills=' + (includeSkills ? '1' : '0');
+    return global.fetch(base + '/api/magpie/local-scan' + qs, {
       method: 'GET',
       headers: { Accept: 'application/json' }
     }).then(
@@ -4442,6 +4999,15 @@
       function () {
         if (!isLiveMode()) {
           var sampleFiles = cloneJsonSafe((mockMagpieRepo.snapshots[0] && mockMagpieRepo.snapshots[0].files) || mockMagpieRepo.master.files);
+          if (includeSkills) {
+            sampleFiles.push({
+              path: 'library/skills/code-review-pro/SKILL.md',
+              encoding: 'utf8',
+              content: '---\nname: code-review-pro\nversion: 1.4.2\ndescription: 自动化 PR 代码审查与安全漏洞检查规范\n---\n\n# Code Review Pro\n',
+              size: 132,
+              bytes: 132
+            });
+          }
           return {
             ok: true,
             exists: true,
@@ -4449,10 +5015,147 @@
             configDir: '~/.config/magpie',
             magpieDir: '~/.config/magpie',
             deviceName: 'Local-Dev-PC',
+            skillsSummary: {
+              skillFoldersCount: 2,
+              totalFiles: 3
+            },
             files: sampleFiles
           };
         }
         throw new Error('无法连接本机 Deployer (' + base + ')，请先在当前电脑启动 mcp-relay-deployer，或直接使用浏览器拖拽/选择本地 ~/.config/magpie 目录');
+      }
+    );
+  };
+
+  adapter.scanLocalMagpieSkills = function (deployerUrl) {
+    var base = String(deployerUrl || 'http://127.0.0.1:17880').trim().replace(/\/+$/, '');
+    function buildMockSkillsResult() {
+      var mockSkills = [
+        {
+          slug: 'code-review-pro',
+          name: 'code-review-pro',
+          version: '1.4.2',
+          description: '从本机 Magpie library/skills 提取的 PR 代码审查、安全漏洞排查与架构异味检查规范',
+          tags: ['magpie', 'review', 'security'],
+          files: [
+            {
+              path: 'SKILL.md',
+              encoding: 'utf8',
+              content: [
+                '---',
+                'name: code-review-pro',
+                'version: 1.4.2',
+                'description: 自动化 PR 代码审查、安全漏洞扫描与架构异味检查规范',
+                'tags: [magpie, review, security]',
+                '---',
+                '',
+                '# Code Review Pro',
+                '',
+                '1. 优先排查权限绕过、命令注入、路径穿越与密钥硬编码。',
+                '2. 核查并发竞态、未关闭句柄与错误处理吞异常。'
+              ].join('\n')
+            },
+            {
+              path: 'references/checklist.md',
+              encoding: 'utf8',
+              content: '# Security Review Checklist\n- Input validation & path normalization\n- Constant-time token verification\n'
+            }
+          ]
+        },
+        {
+          slug: 'rtl-verilator-triage',
+          name: 'rtl-verilator-triage',
+          version: '2.0.1',
+          description: 'SystemVerilog / Verilator 仿真告警分级与时序违例自动定位技能包',
+          tags: ['magpie', 'eda', 'rtl'],
+          files: [
+            {
+              path: 'SKILL.md',
+              encoding: 'utf8',
+              content: [
+                '---',
+                'name: rtl-verilator-triage',
+                'version: 2.0.1',
+                'description: SystemVerilog / Verilator 仿真告警分级与时序违例自动定位技能包',
+                'tags: [magpie, eda, rtl]',
+                '---',
+                '',
+                '# RTL & Verilator Triage',
+                '',
+                '- Run `verilator --lint-only -Wall` before synthesis and classify latch/width warnings.'
+              ].join('\n')
+            }
+          ]
+        }
+      ];
+      var totalFiles = 0;
+      var totalBytes = 0;
+      mockSkills.forEach(function (sk) {
+        (sk.files || []).forEach(function (f) {
+          totalFiles++;
+          totalBytes += String(f.content || '').length;
+        });
+      });
+      return {
+        ok: true,
+        deployerUrl: base,
+        magpieDir: '~/.config/magpie',
+        deviceName: 'Local-Dev-PC',
+        totalSkills: mockSkills.length,
+        totalFiles: totalFiles,
+        totalBytes: totalBytes,
+        skippedBinaryOrLargeCount: 0,
+        skills: mockSkills
+      };
+    }
+
+    return global.fetch(base + '/api/magpie/local-skills', {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }).then(
+      function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || (data && data.ok === false)) {
+            if (!isLiveMode() && res.status === 404) {
+              return buildMockSkillsResult();
+            }
+            throw new Error((data && (data.error || data.message)) || ('扫描本机 Magpie Skills 失败 (HTTP ' + res.status + ')'));
+          }
+          var d = data || {};
+          var skillsArr = Array.isArray(d.skills) ? d.skills : [];
+          var dir = d.magpieDir || d.configDir || d.dir || '~/.config/magpie';
+          var totalFiles = typeof d.totalFiles === 'number'
+            ? d.totalFiles
+            : skillsArr.reduce(function (acc, s) { return acc + (Array.isArray(s && s.files) ? s.files.length : 0); }, 0);
+          var totalBytes = typeof d.totalBytes === 'number'
+            ? d.totalBytes
+            : skillsArr.reduce(function (acc, s) {
+                return acc + (Array.isArray(s && s.files)
+                  ? s.files.reduce(function (a, f) { return a + (Number(f && f.sizeBytes) || String((f && f.content) || '').length); }, 0)
+                  : 0);
+              }, 0);
+          return Object.assign({
+            ok: true,
+            deployerUrl: base,
+            magpieDir: dir,
+            deviceName: d.deviceName || d.hostname || 'Local-Workstation',
+            totalSkills: typeof d.totalSkills === 'number' ? d.totalSkills : skillsArr.length,
+            totalFiles: totalFiles,
+            totalBytes: totalBytes,
+            skippedBinaryOrLargeCount: Number(d.skippedBinaryOrLargeCount || d.skippedCount || 0) || 0,
+            skills: skillsArr
+          }, d, {
+            ok: true,
+            magpieDir: dir,
+            skills: skillsArr
+          });
+        });
+      },
+      function () {
+        if (!isLiveMode()) {
+          return buildMockSkillsResult();
+        }
+        throw new Error('无法连接本机 Deployer (' + base + ') 提取 Magpie Skills');
       }
     );
   };

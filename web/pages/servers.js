@@ -94,7 +94,7 @@
     {
       id: 'bare-vps',
       title: 'Linux VPS (全新裸机)',
-      badge: 'Bare 裸机',
+      badge: '全新裸机',
       badgeTone: 'amber',
       icon: 'dns',
       summary: '全新 Ubuntu / Debian / Rocky 主机，创建后一键生成并执行 Bootstrap 初始化脚本',
@@ -143,7 +143,7 @@
     {
       id: 'existing-agent',
       title: '已部署 Agent 节点 (直连测试)',
-      badge: '直连 Agent',
+      badge: '已部署节点',
       badgeTone: 'cyan',
       icon: 'cloud_done',
       summary: '远端已运行 mcp-relay-agent，填入网关地址与 Token 后直接握手并同步已托管 MCP',
@@ -192,7 +192,7 @@
     {
       id: 'local-agent',
       title: '本地测试节点 (127.0.0.1:8443)',
-      badge: '1-Click 联调',
+      badge: '本机联调',
       badgeTone: 'emerald',
       icon: 'laptop_mac',
       summary: '直连本机 agent/server.mjs（HTTP 127.0.0.1:8443），开启 Live 模式即可实测真实部署与调用',
@@ -3050,18 +3050,18 @@
 
           '<div class="srv-form-row srv-cols-2-1">' +
             '<div class="srv-field">' +
-              '<label class="srv-label">Host IP / 域名</label>' +
+              '<label class="srv-label">主机地址 / 域名</label>' +
               '<input class="wb-input wb-mono" data-field="host" value="' + esc(d.host) + '" placeholder="103.214.88.12" />' +
             '</div>' +
             '<div class="srv-field">' +
-              '<label class="srv-label">SSH Port</label>' +
+              '<label class="srv-label">SSH 端口</label>' +
               '<input class="wb-input wb-mono" data-field="sshPort" type="number" min="1" max="65535" value="' + esc(d.sshPort) + '" />' +
             '</div>' +
           '</div>' +
 
           '<div class="srv-form-row srv-cols-2">' +
             '<div class="srv-field">' +
-              '<label class="srv-label">Username</label>' +
+              '<label class="srv-label">登录用户名</label>' +
               '<input class="wb-input wb-mono" data-field="sshUser" value="' + esc(d.sshUser) + '" placeholder="root" />' +
             '</div>' +
             '<div class="srv-field">' +
@@ -3071,7 +3071,7 @@
           '</div>' +
 
           '<div class="srv-field">' +
-            '<label class="srv-label">Auth Mode</label>' +
+            '<label class="srv-label">认证方式</label>' +
             '<div class="srv-segmented" id="srv-auth-segmented">' +
               '<button type="button" class="srv-seg-btn' + (d.authType === 'key' ? ' is-active' : '') + '" data-auth="key">SSH Key</button>' +
               '<button type="button" class="srv-seg-btn' + (d.authType === 'password' ? ' is-active' : '') + '" data-auth="password">Password</button>' +
@@ -3118,7 +3118,7 @@
             '<button type="button" class="srv-collapse-trigger" id="srv-bastion-toggle">' +
               '<span style="display:inline-flex;align-items:center;gap:8px;">' +
                 '<span class="material-symbols-outlined" style="font-size:16px;color:var(--accent);">route</span>' +
-                '<span>跳板机 / Bastion Jump Host 配置</span>' +
+                '<span>跳板机配置</span>' +
                 '<span class="wb-badge ' + (d.bastionEnabled ? 'wb-badge-cyan' : 'wb-badge-neutral') + '" id="srv-bastion-pill">' + (d.bastionEnabled ? '已启用' : '未启用') + '</span>' +
               '</span>' +
               '<span class="material-symbols-outlined" id="srv-bastion-chevron" style="font-size:18px;">' + (bastionOpen ? 'expand_less' : 'expand_more') + '</span>' +
@@ -3239,7 +3239,7 @@
                   '</div>') +
             '</div>' +
             '<div class="srv-field">' +
-              '<label class="srv-label">私钥口令 Passphrase（可选）</label>' +
+              '<label class="srv-label">私钥口令（可选）</label>' +
               '<div class="srv-secret-wrap">' +
                 '<input class="wb-input wb-mono" id="srv-passphrase-input" type="' + (passRevealed ? 'text' : 'password') + '" value="' + esc(d.sshPassphrase) + '" placeholder="若私钥未加密可留空" />' +
                 '<button type="button" class="srv-eye-btn" id="srv-toggle-passphrase" title="' + (passRevealed ? '隐藏口令' : '显示口令') + '">' +
@@ -3400,14 +3400,14 @@
 
           '<div class="srv-form-row srv-cols-2">' +
             '<div class="srv-field">' +
-              '<label class="srv-label">网关协议 (Protocol)</label>' +
+              '<label class="srv-label">网关协议</label>' +
               '<div class="srv-segmented" id="srv-proto-segmented">' +
                 '<button type="button" class="srv-seg-btn' + (d.gatewayProtocol === 'https' ? ' is-active' : '') + '" data-proto="https">HTTPS (域名TLS)</button>' +
                 '<button type="button" class="srv-seg-btn' + (d.gatewayProtocol === 'http' ? ' is-active' : '') + '" data-proto="http">HTTP (IP直连/内网)</button>' +
               '</div>' +
             '</div>' +
             '<div class="srv-field">' +
-              '<label class="srv-label">统一网关端口 (Gateway Port)</label>' +
+              '<label class="srv-label">统一网关端口</label>' +
               '<input class="wb-input wb-mono" data-field="gatewayPort" type="number" min="1" max="65535" value="' + esc(d.gatewayPort) + '" placeholder="8443" />' +
             '</div>' +
           '</div>' +
@@ -3458,7 +3458,7 @@
 
           '<div class="srv-field">' +
             '<div class="srv-label-row">' +
-              '<label class="srv-label">自定义请求头 (Custom Headers)</label>' +
+              '<label class="srv-label">自定义请求头</label>' +
               '<span class="srv-hint wb-mono">每行一条 Header: Value</span>' +
             '</div>' +
             '<textarea class="wb-textarea wb-mono" rows="2" style="min-height:64px;" data-field="customHeaders" placeholder="X-Relay-Cluster: prod-apac&#10;X-Region: ap-east-1">' + esc(d.customHeaders) + '</textarea>' +
@@ -3468,16 +3468,16 @@
 
           '<div class="srv-subsection-title">' +
             '<span class="material-symbols-outlined">deployed_code</span>' +
-            '<span>远端部署环境 (Remote Deploy Environment)</span>' +
+            '<span>远端部署环境</span>' +
           '</div>' +
 
           '<div class="srv-form-row srv-cols-2">' +
             '<div class="srv-field">' +
-              '<label class="srv-label">部署根目录 (deployRoot)</label>' +
+              '<label class="srv-label">部署根目录</label>' +
               '<input class="wb-input wb-mono" data-field="deployRoot" value="' + esc(d.deployRoot) + '" placeholder="/opt/mcp-relay" />' +
             '</div>' +
             '<div class="srv-field">' +
-              '<label class="srv-label">进程托管方式 (processManager)</label>' +
+              '<label class="srv-label">进程托管方式</label>' +
               '<select class="wb-select" data-field="processManager">' +
                 PROCESS_MANAGERS.map(function (pm) {
                   return '<option value="' + pm.value + '"' + (d.processManager === pm.value ? ' selected' : '') + '>' + esc(pm.label) + '</option>';
@@ -3503,7 +3503,7 @@
 
           '<div class="srv-field">' +
             '<div class="srv-label-row">' +
-              '<label class="srv-label">节点级全局环境变量 (Global Env)</label>' +
+              '<label class="srv-label">节点级全局环境变量</label>' +
               '<span class="srv-hint wb-mono">每行一条 KEY=VALUE，自动注入该节点所有 MCP</span>' +
             '</div>' +
             '<textarea class="wb-textarea wb-mono" rows="3" data-field="globalEnv" placeholder="NODE_ENV=production&#10;LOG_LEVEL=info">' + esc(d.globalEnv) + '</textarea>' +
@@ -3741,7 +3741,7 @@
         '<div class="srv-update-card" id="srv-self-update-card">' +
           '<div class="srv-update-head">' +
             '<div>' +
-              '<h2 class="srv-panel-title">远端 Agent 在线一键更新 (Self-Update)</h2>' +
+              '<h2 class="srv-panel-title">远端服务在线一键更新</h2>' +
               '<p class="srv-update-desc">让远端 Agent 直接从 GitHub 或自定义镜像拉取最新 <code class="wb-mono">server.mjs</code> 与 <code class="wb-mono">stdio-bridge.mjs</code>，自动执行 <code class="wb-mono">node --check</code> 语法预检、备份旧版并平滑重启，后续升级无需手动 SSH。</p>' +
             '</div>' +
             statusBadge +
@@ -3917,7 +3917,7 @@
       var bootstrapCardHtml =
         '<div class="srv-panel-card" id="srv-bootstrap-inner">' +
           '<div class="srv-panel-head">' +
-            '<h2 class="srv-panel-title">首次部署脚本 (Bootstrap Remote Agent)</h2>' +
+            '<h2 class="srv-panel-title">首次初始化部署脚本</h2>' +
             '<div class="srv-runtime-pills" id="srv-runtime-pills">' + renderBootstrapRuntimePills(server) + '</div>' +
           '</div>' +
           bareCallout +

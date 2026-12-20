@@ -2412,7 +2412,7 @@
                       '<input type="text" class="wb-input wb-mono" name="command" required placeholder="npx / uvx / node" value="' + esc(formState.command) + '" />' +
                     '</div>' +
                     '<div class="wb-field" style="flex:1;min-width:170px">' +
-                      '<label class="wb-label">启动参数 (args)</label>' +
+                      '<label class="wb-label">启动参数</label>' +
                       '<input type="text" class="wb-input wb-mono" name="args" placeholder="-y @org/server-name --flag" value="' + esc(formState.args) + '" />' +
                     '</div>' +
                   '</div>' +

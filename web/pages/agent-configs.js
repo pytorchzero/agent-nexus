@@ -856,7 +856,7 @@
   global.MCPRelay.registerPage({
     id: 'agent-configs',
     group: 'extensions',
-    title: 'Agent 配置',
+    title: '智能体配置',
     enTitle: 'AI Agent Config Center',
     description: '集中管理 CLAUDE.md / AGENTS.md / .cursorrules 全局规则库与多客户端聚合 mcp.json 场景配置档',
     icon: 'auto_fix_high',
@@ -1120,7 +1120,7 @@
                       '<div class="ac-rule-name">' + esc(rule.name || rule.targetFile) + '</div>' +
                       '<div class="ac-rule-pills">' +
                         '<span class="ac-file-pill"><span class="material-symbols-outlined" style="font-size:13px">article</span><span>' + esc(rule.targetFile || 'CLAUDE.md') + '</span></span>' +
-                        '<span class="ac-scope-pill ' + (isProject ? 'is-project' : 'is-global') + '">' + (isProject ? 'Project 项目' : 'Global 全局') + '</span>' +
+                        '<span class="ac-scope-pill ' + (isProject ? 'is-project' : 'is-global') + '">' + (isProject ? '项目级' : '全局') + '</span>' +
                       '</div>' +
                     '</div>' +
                     '<span class="wb-mono" style="font-size:11px;color:var(--text-muted);flex-shrink:0">' + countLines(rule.content) + ' 行 · ' + formatBytes(rule.content) + '</span>' +
@@ -1182,8 +1182,8 @@
               '</div>' +
               '<select class="wb-select" id="ac-rule-scope">' +
                 '<option value="all"' + (uiState.scopeFilter === 'all' ? ' selected' : '') + '>全部作用域</option>' +
-                '<option value="global"' + (uiState.scopeFilter === 'global' ? ' selected' : '') + '>Global 全局</option>' +
-                '<option value="project"' + (uiState.scopeFilter === 'project' ? ' selected' : '') + '>Project 项目</option>' +
+                '<option value="global"' + (uiState.scopeFilter === 'global' ? ' selected' : '') + '>全局</option>' +
+                '<option value="project"' + (uiState.scopeFilter === 'project' ? ' selected' : '') + '>项目级</option>' +
               '</select>' +
             '</div>' +
             '<button type="button" class="wb-btn wb-btn-primary" data-action="new-rule">' +
@@ -1349,7 +1349,7 @@
           return (
             '<div class="ac-empty">' +
               '<div class="ac-empty-icon"><span class="material-symbols-outlined" style="font-size:24px">layers</span></div>' +
-              '<div class="ac-empty-title">暂无场景配置档 (Profiles)</div>' +
+              '<div class="ac-empty-title">暂无场景配置档</div>' +
               '<div class="ac-empty-desc">按工作场景（如「全栈开发档」、「生产巡检档」）组合绑定的 MCP 服务、Agent Rules 与 Skills，一键导出聚合后的多客户端 <code class="wb-mono">mcp.json</code> 与配套同步脚本。</div>' +
               '<div class="ac-empty-actions">' +
                 '<button type="button" class="wb-btn wb-btn-primary" data-action="new-profile"><span class="material-symbols-outlined">add</span><span>新建配置档</span></button>' +
@@ -1510,12 +1510,12 @@
               '<div class="ac-underline-tabs" role="tablist">' +
                 '<button type="button" class="ac-underline-tab' + (uiState.activeTab === 'rules' ? ' is-active' : '') + '" data-ac-tab="rules" role="tab" aria-selected="' + (uiState.activeTab === 'rules' ? 'true' : 'false') + '">' +
                   '<span class="material-symbols-outlined" style="font-size:16px">article</span>' +
-                  '<span>Rules 规则库</span>' +
+                  '<span>规则库</span>' +
                   '<span class="ac-tab-count" id="ac-tab-count-rules">' + rulesCount + '</span>' +
                 '</button>' +
                 '<button type="button" class="ac-underline-tab' + (uiState.activeTab === 'profiles' ? ' is-active' : '') + '" data-ac-tab="profiles" role="tab" aria-selected="' + (uiState.activeTab === 'profiles' ? 'true' : 'false') + '">' +
                   '<span class="material-symbols-outlined" style="font-size:16px">layers</span>' +
-                  '<span>场景配置档 Profiles</span>' +
+                  '<span>场景配置档</span>' +
                   '<span class="ac-tab-count" id="ac-tab-count-profiles">' + profilesCount + '</span>' +
                 '</button>' +
               '</div>' +
@@ -1703,10 +1703,10 @@
 
                   '<div class="ac-form-grid-2">' +
                     '<div class="ac-field">' +
-                      '<label for="ac-ed-scope">作用域 (Scope)</label>' +
+                      '<label for="ac-ed-scope">作用域</label>' +
                       '<select id="ac-ed-scope" class="wb-select">' +
-                        '<option value="global"' + (draft.scope === 'global' ? ' selected' : '') + '>Global 全局 (~/.claude / ~/.agents)</option>' +
-                        '<option value="project"' + (draft.scope === 'project' ? ' selected' : '') + '>Project 项目根目录 (./)</option>' +
+                        '<option value="global"' + (draft.scope === 'global' ? ' selected' : '') + '>全局 (~/.claude / ~/.agents)</option>' +
+                        '<option value="project"' + (draft.scope === 'project' ? ' selected' : '') + '>项目根目录 (./)</option>' +
                       '</select>' +
                     '</div>' +
                     '<div class="ac-field">' +
@@ -1721,7 +1721,7 @@
                   '</div>' +
 
                   '<div class="ac-field">' +
-                    '<label>目标同步路径 (targetPaths)</label>' +
+                    '<label>目标同步路径</label>' +
                     '<div class="ac-chip-list" id="ac-ed-paths-list"></div>' +
                     '<div style="display:flex;gap:8px;margin-top:4px">' +
                       '<input id="ac-ed-new-path" class="wb-input wb-mono" placeholder="输入新路径，如 ~/.claude/CLAUDE.md 或 ./AGENTS.md" style="flex:1;height:36px" />' +
@@ -1995,7 +1995,7 @@
                   '</div>' +
 
                   '<div class="ac-field">' +
-                    '<label>目标目录 (targetDirs)</label>' +
+                    '<label>目标目录</label>' +
                     '<div class="ac-chip-list">' +
                       REMOTE_DIR_PRESETS.map(function (p) {
                         var active = selectedDirs.indexOf(p.path) !== -1;
@@ -2276,7 +2276,7 @@
               '<form id="ac-prof-form" class="ac-form" autocomplete="off">' +
                 '<div class="ac-field">' +
                   '<label for="ac-pf-name">配置档名称 *</label>' +
-                  '<input id="ac-pf-name" name="name" class="wb-input" required placeholder="例如：全栈开发档 (Fullstack Dev)" value="' + esc(draft.name) + '" />' +
+                  '<input id="ac-pf-name" name="name" class="wb-input" required placeholder="例如：全栈开发档" value="' + esc(draft.name) + '" />' +
                 '</div>' +
                 '<div class="ac-field">' +
                   '<label for="ac-pf-desc">场景说明</label>' +
@@ -2585,7 +2585,7 @@
           var created;
           withInternalMutation(function () {
             created = ctx.store.addAgentProfile({
-              name: '全栈开发档 (Fullstack Dev)',
+              name: '全栈开发档',
               description: '自动聚合当前所有运行中的 MCP 服务、Agent 规则与云端 Skills，适合日常编码协作。',
               isDefault: true,
               mcpIds: runningMcpIds,

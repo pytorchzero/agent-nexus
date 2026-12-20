@@ -379,6 +379,7 @@
       /* Filter Toolbar */
       '.sk-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }',
       '.sk-toolbar-left { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px; flex-wrap: wrap; }',
+      '.sk-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.sk-search-wrap { position: relative; flex: 1; min-width: 200px; max-width: 340px; }',
       '.sk-search-wrap .material-symbols-outlined { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--text-muted); pointer-events: none; }',
       '.sk-search-wrap .wb-input { width: 100%; height: 36px; padding-left: 34px; }',
@@ -460,7 +461,51 @@
       '.sk-drawer-tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }',
       '.sk-file-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }',
       '.sk-file-pill { height: 28px; padding: 0 10px; border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); background: var(--bg-inset); border: 1px solid var(--border-default); }',
-      '.sk-file-pill.is-active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }'
+      '.sk-file-pill.is-active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }',
+
+      /* Magpie Skill Import Wizard Modal */
+      '.sk-mg-modal { display: flex; flex-direction: column; gap: 14px; }',
+      '.sk-mg-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }',
+      '@media (max-width: 680px) { .sk-mg-sources { grid-template-columns: 1fr; } }',
+      '.sk-mg-src-btn { background: var(--bg-inset); border: 1px solid var(--border-default); border-radius: 10px; padding: 11px 13px; text-align: left; display: flex; flex-direction: column; gap: 4px; transition: border-color 140ms ease, background 140ms ease; }',
+      '.sk-mg-src-btn:hover { border-color: var(--border-strong); background: var(--bg-elevated); }',
+      '.sk-mg-src-btn.is-active { background: var(--accent-soft); border-color: var(--accent-border); }',
+      '.sk-mg-src-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px; }',
+      '.sk-mg-src-btn.is-active .sk-mg-src-title { color: var(--accent); }',
+      '.sk-mg-src-sub { font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }',
+      '.sk-mg-action-box { padding: 12px 14px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px; }',
+      '.sk-mg-action-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.sk-mg-action-row .wb-input, .sk-mg-action-row .wb-select { flex: 1; min-width: 210px; height: 36px; }',
+      '.sk-mg-dropzone { border: 1.5px dashed var(--border-strong); border-radius: 10px; padding: 14px 16px; background: var(--bg-inset); display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; transition: border-color 140ms ease, background 140ms ease; }',
+      '.sk-mg-dropzone.is-dragover { border-color: var(--accent); background: var(--accent-soft); }',
+      '.sk-mg-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 13px; border-radius: 9px; font-size: 12px; border: 1px solid var(--border-default); background: var(--bg-inset); color: var(--text-secondary); }',
+      '.sk-mg-banner.is-warn { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }',
+      '.sk-mg-banner.is-info { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }',
+      '.sk-mg-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.sk-mg-search-wrap { position: relative; flex: 1; min-width: 200px; }',
+      '.sk-mg-search-wrap .material-symbols-outlined { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 15px; color: var(--text-muted); pointer-events: none; }',
+      '.sk-mg-search-wrap .wb-input { width: 100%; height: 34px; padding-left: 32px; font-size: 12.5px; }',
+      '.sk-mg-quick-btns { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.sk-mg-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; padding-right: 2px; }',
+      '.sk-mg-row { display: flex; align-items: flex-start; gap: 11px; padding: 11px 13px; border-radius: 10px; background: var(--bg-card); border: 1px solid var(--border-default); cursor: pointer; transition: border-color 130ms ease, box-shadow 130ms ease; user-select: none; }',
+      '.sk-mg-row:hover { border-color: var(--border-strong); }',
+      '.sk-mg-row.is-checked { border-color: var(--accent-border); box-shadow: inset 3px 0 0 var(--accent); }',
+      '.sk-mg-row input[type="checkbox"] { margin-top: 3px; width: 15px; height: 15px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer; }',
+      '.sk-mg-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }',
+      '.sk-mg-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }',
+      '.sk-mg-row-title-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }',
+      '.sk-mg-row-name { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; color: var(--text-primary); }',
+      '.sk-mg-row-slug { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); padding: 1px 6px; border-radius: 4px; background: var(--bg-inset); border: 1px solid var(--border-subtle); }',
+      '.sk-mg-row-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }',
+      '.sk-mg-row-desc { font-size: 12px; color: var(--text-secondary); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
+      '.sk-mg-row-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 1px; }',
+      '.sk-mg-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-family: var(--font-mono); font-size: 10.5px; background: var(--bg-inset); border: 1px solid var(--border-subtle); color: var(--text-secondary); }',
+      '.sk-mg-tag.is-agent { background: var(--violet-soft); border-color: var(--violet-border); color: var(--violet); }',
+      '.sk-mg-tag.is-source { background: var(--cyan-soft); border-color: var(--cyan-border); color: var(--cyan); }',
+      '.sk-mg-empty { padding: 28px 18px; border-radius: 10px; border: 1px dashed var(--border-default); background: var(--bg-inset); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12.5px; }',
+      '.sk-mg-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border-subtle); }',
+      '@keyframes skMgSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
+      '.sk-mg-spin { animation: skMgSpin 1s linear infinite; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -716,6 +761,632 @@
     });
   }
 
+  /* ---------------- Magpie Skill Library Importer Helpers ---------------- */
+
+  var MAGPIE_DEPLOYER_URL_KEY = 'mcp_relay_magpie_deployer_url_v1';
+  var DEFAULT_MAGPIE_DEPLOYER_URL = 'http://127.0.0.1:17880';
+  var MAGPIE_EXTRA_SKIP_SEGMENTS = {
+    'sign-ins': 1,
+    'sign-ins-park': 1,
+    'webdav-history': 1,
+    'logs': 1,
+    'backups': 1,
+    'tmp': 1
+  };
+  var MAGPIE_FORBIDDEN_FILES = {
+    'usage.jsonl': 1,
+    'quota-history.json': 1,
+    'redact.key': 1,
+    'keys.json': 1
+  };
+  var NON_AGENT_META_KEYS = {
+    'at': 1,
+    'updatedat': 1,
+    'createdat': 1,
+    'hash': 1,
+    'sha256': 1,
+    'enabled': 1,
+    'path': 1,
+    'configpath': 1,
+    'version': 1,
+    'id': 1,
+    'slug': 1,
+    'name': 1,
+    'description': 1,
+    'tags': 1
+  };
+
+  function loadSavedMagpieDeployerUrl() {
+    try {
+      var saved = window.localStorage && window.localStorage.getItem(MAGPIE_DEPLOYER_URL_KEY);
+      if (saved && String(saved).trim()) {
+        return String(saved).trim().replace(/\/+$/, '');
+      }
+    } catch (_) {}
+    return DEFAULT_MAGPIE_DEPLOYER_URL;
+  }
+
+  function saveMagpieDeployerUrl(url) {
+    var clean = String(url || '').trim().replace(/\/+$/, '') || DEFAULT_MAGPIE_DEPLOYER_URL;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(MAGPIE_DEPLOYER_URL_KEY, clean);
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function yieldToBrowser() {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, 0);
+    });
+  }
+
+  function utf8ByteLength(str) {
+    var s = String(str == null ? '' : str);
+    if (typeof TextEncoder === 'function') {
+      try {
+        return new TextEncoder().encode(s).length;
+      } catch (_) {}
+    }
+    return s.length;
+  }
+
+  function formatSkillKB(bytes) {
+    var n = Number(bytes) || 0;
+    if (n <= 0) return '0.0 KB';
+    if (n < 1024 * 1024) {
+      return Math.max(0.1, n / 1024).toFixed(1) + ' KB';
+    }
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function decodeBase64ToUtf8(b64) {
+    try {
+      var clean = String(b64 || '').replace(/\s+/g, '');
+      var bin = window.atob(clean);
+      if (typeof TextDecoder === 'function') {
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) {
+          arr[i] = bin.charCodeAt(i) & 0xff;
+        }
+        return new TextDecoder('utf-8', { fatal: false }).decode(arr);
+      }
+      return decodeURIComponent(escape(bin));
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function normalizeAgentTag(raw) {
+    var s = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '');
+    if (!s || NON_AGENT_META_KEYS[s]) return '';
+    if (s === 'claude-code' || s === 'claudecode') return 'claude';
+    return s;
+  }
+
+  function dedupeStringList(items) {
+    var seen = {};
+    var out = [];
+    (Array.isArray(items) ? items : []).forEach(function (it) {
+      var s = String(it == null ? '' : it).trim();
+      if (!s) return;
+      var k = s.toLowerCase();
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(s);
+    });
+    return out;
+  }
+
+  function shouldSkipMagpieScanPath(relPath) {
+    var norm = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!norm) return true;
+    var segs = norm.split('/');
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (!seg || seg === '.' || seg === '..') return true;
+      if (IGNORE_SEGMENTS[seg] || MAGPIE_EXTRA_SKIP_SEGMENTS[seg]) return true;
+    }
+    var fileName = (segs[segs.length - 1] || '').toLowerCase();
+    if (MAGPIE_FORBIDDEN_FILES[fileName]) return true;
+    if (/\.(magpie|enc|sealed)$/i.test(fileName)) return true;
+    if (BINARY_SKILL_EXT_RE.test(fileName)) return true;
+    return false;
+  }
+
+  function parseMagpieLibrarySkillMeta(libraryJsonText, appliedJsonText) {
+    var metaBySlug = {};
+
+    function ensureSlot(rawKey) {
+      var slug = sanitizeSlug(rawKey);
+      if (!slug) return null;
+      if (!metaBySlug[slug]) {
+        metaBySlug[slug] = {
+          slug: slug,
+          name: '',
+          description: '',
+          version: '',
+          agents: [],
+          tags: [],
+          inlineContent: ''
+        };
+      }
+      return metaBySlug[slug];
+    }
+
+    function absorbAgentsField(slot, agentsVal) {
+      if (!slot || !agentsVal) return;
+      if (Array.isArray(agentsVal)) {
+        agentsVal.forEach(function (a) {
+          var ag = typeof a === 'string' ? normalizeAgentTag(a) : normalizeAgentTag(a && (a.id || a.agent || a.name || a.target));
+          if (ag && slot.agents.indexOf(ag) === -1) slot.agents.push(ag);
+        });
+      } else if (typeof agentsVal === 'object') {
+        Object.keys(agentsVal).forEach(function (k) {
+          if (!agentsVal[k]) return;
+          var ag = normalizeAgentTag(k);
+          if (ag && slot.agents.indexOf(ag) === -1) slot.agents.push(ag);
+        });
+      } else if (typeof agentsVal === 'string') {
+        agentsVal.split(',').forEach(function (part) {
+          var ag = normalizeAgentTag(part);
+          if (ag && slot.agents.indexOf(ag) === -1) slot.agents.push(ag);
+        });
+      }
+    }
+
+    function absorbEntry(rawKey, entry) {
+      if (!entry || typeof entry !== 'object') return;
+      var key = entry.slug || entry.id || entry.dir || rawKey || entry.name;
+      if (!key) return;
+      var slot = ensureSlot(key);
+      if (!slot) return;
+      if (entry.name && !slot.name) slot.name = String(entry.name).trim();
+      if ((entry.description || entry.desc || entry.summary) && !slot.description) {
+        slot.description = String(entry.description || entry.desc || entry.summary).trim();
+      }
+      if (entry.version && !slot.version) slot.version = String(entry.version).trim();
+      absorbAgentsField(slot, entry.agents || entry.targets || entry.clients || entry.apps || entry.appliedTo);
+      if (Array.isArray(entry.tags)) {
+        entry.tags.forEach(function (t) {
+          var clean = String(t || '').trim();
+          if (clean && slot.tags.indexOf(clean) === -1) slot.tags.push(clean);
+        });
+      }
+      var inlineBody = entry.content || entry.markdown || entry.prompt || '';
+      if (typeof inlineBody === 'string' && inlineBody.trim() && !slot.inlineContent) {
+        slot.inlineContent = inlineBody;
+      }
+    }
+
+    if (libraryJsonText && typeof libraryJsonText === 'string') {
+      try {
+        var libObj = JSON.parse(libraryJsonText);
+        if (libObj && typeof libObj === 'object') {
+          if (Array.isArray(libObj.skills)) {
+            libObj.skills.forEach(function (sk, idx) {
+              absorbEntry('skill-' + idx, sk);
+            });
+          } else if (libObj.skills && typeof libObj.skills === 'object') {
+            Object.keys(libObj.skills).forEach(function (k) {
+              var val = libObj.skills[k];
+              if (val && typeof val === 'object') absorbEntry(k, val);
+            });
+          }
+          var itemsArr = Array.isArray(libObj.items) ? libObj.items : (Array.isArray(libObj.entries) ? libObj.entries : null);
+          if (itemsArr) {
+            itemsArr.forEach(function (it, idx) {
+              if (it && (it.type === 'skill' || it.kind === 'skill' || it.category === 'skill')) {
+                absorbEntry('item-' + idx, it);
+              }
+            });
+          }
+          var agentMap = (libObj.agents && typeof libObj.agents === 'object' && !Array.isArray(libObj.agents))
+            ? libObj.agents
+            : ((libObj.targets && typeof libObj.targets === 'object' && !Array.isArray(libObj.targets)) ? libObj.targets : null);
+          if (agentMap) {
+            Object.keys(agentMap).forEach(function (agentKey) {
+              var ag = normalizeAgentTag(agentKey);
+              var cfg = agentMap[agentKey];
+              if (!ag || !cfg || typeof cfg !== 'object') return;
+              if (Array.isArray(cfg.skills)) {
+                cfg.skills.forEach(function (skSlug) {
+                  var s = ensureSlot(typeof skSlug === 'string' ? skSlug : (skSlug && (skSlug.slug || skSlug.id || skSlug.name)));
+                  if (s && s.agents.indexOf(ag) === -1) s.agents.push(ag);
+                });
+              } else if (cfg.skills && typeof cfg.skills === 'object') {
+                Object.keys(cfg.skills).forEach(function (skSlug) {
+                  if (!cfg.skills[skSlug]) return;
+                  var s = ensureSlot(skSlug);
+                  if (s && s.agents.indexOf(ag) === -1) s.agents.push(ag);
+                });
+              }
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (appliedJsonText && typeof appliedJsonText === 'string') {
+      try {
+        var appObj = JSON.parse(appliedJsonText);
+        if (appObj && typeof appObj === 'object') {
+          if (appObj.skills && typeof appObj.skills === 'object' && !Array.isArray(appObj.skills)) {
+            Object.keys(appObj.skills).forEach(function (skSlug) {
+              var slot = ensureSlot(skSlug);
+              if (slot) absorbAgentsField(slot, appObj.skills[skSlug]);
+            });
+          }
+          var appTargets = appObj.targets || appObj.agents;
+          if (appTargets && typeof appTargets === 'object' && !Array.isArray(appTargets)) {
+            Object.keys(appTargets).forEach(function (agentKey) {
+              var ag = normalizeAgentTag(agentKey);
+              var tCfg = appTargets[agentKey];
+              if (!ag || !tCfg || typeof tCfg !== 'object') return;
+              if (Array.isArray(tCfg.skills)) {
+                tCfg.skills.forEach(function (skSlug) {
+                  var slot = ensureSlot(typeof skSlug === 'string' ? skSlug : (skSlug && (skSlug.slug || skSlug.id)));
+                  if (slot && slot.agents.indexOf(ag) === -1) slot.agents.push(ag);
+                });
+              } else if (tCfg.skills && typeof tCfg.skills === 'object') {
+                Object.keys(tCfg.skills).forEach(function (skSlug) {
+                  if (!tCfg.skills[skSlug]) return;
+                  var slot = ensureSlot(skSlug);
+                  if (slot && slot.agents.indexOf(ag) === -1) slot.agents.push(ag);
+                });
+              }
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    return metaBySlug;
+  }
+
+  function normalizeDiscoveredMagpieSkill(rawSkill, store, libMeta) {
+    var r = rawSkill || {};
+    var extra = libMeta || {};
+    var rawFiles = Array.isArray(r.files) ? r.files : [];
+    var cleanedFiles = [];
+    var totalBytes = 0;
+
+    for (var i = 0; i < rawFiles.length; i++) {
+      var f = rawFiles[i];
+      if (!f) continue;
+      var rel = String(f.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!isSafeRelativeSkillPath(rel) || shouldSkipSkillPath(rel)) continue;
+      var text = f.encoding === 'base64' ? decodeBase64ToUtf8(f.content) : String(f.content == null ? '' : f.content);
+      if (text.length > MAX_SKILL_FILE_BYTES) continue;
+      if (text.indexOf('\0') >= 0) continue;
+      var byteLen = utf8ByteLength(text);
+      totalBytes += byteLen;
+      cleanedFiles.push({
+        path: rel,
+        content: text,
+        encoding: 'utf8',
+        bytes: byteLen
+      });
+    }
+
+    if (cleanedFiles.length === 0) return null;
+
+    cleanedFiles.sort(function (a, b) {
+      var aIsMd = a.path.toLowerCase() === 'skill.md' ? 0 : 1;
+      var bIsMd = b.path.toLowerCase() === 'skill.md' ? 0 : 1;
+      if (aIsMd !== bIsMd) return aIsMd - bIsMd;
+      return a.path.localeCompare(b.path);
+    });
+
+    var mdFile = cleanedFiles.find(function (f) { return f.path.toLowerCase() === 'skill.md'; });
+    var fm = parseFrontmatter(mdFile ? mdFile.content : '');
+
+    var slug = sanitizeSlug(r.slug || extra.slug || fm.name || r.name || 'magpie-skill');
+    var name = String(r.name || fm.name || extra.name || slug).trim() || slug;
+    var version = String(r.version || fm.version || extra.version || '1.0.0').trim() || '1.0.0';
+    var description = String(r.description || fm.description || extra.description || '').trim();
+
+    var rawAgents = [];
+    if (Array.isArray(r.agents)) {
+      rawAgents = rawAgents.concat(r.agents);
+    } else if (r.agents && typeof r.agents === 'object') {
+      Object.keys(r.agents).forEach(function (k) {
+        if (r.agents[k]) rawAgents.push(k);
+      });
+    }
+    if (Array.isArray(extra.agents)) {
+      rawAgents = rawAgents.concat(extra.agents);
+    }
+    var agents = dedupeStringList(rawAgents.map(normalizeAgentTag).filter(Boolean));
+
+    var combinedTags = ['magpie']
+      .concat(agents)
+      .concat(Array.isArray(r.tags) ? r.tags : [])
+      .concat(Array.isArray(extra.tags) ? extra.tags : [])
+      .concat(Array.isArray(fm.tags) ? fm.tags : []);
+    var tags = dedupeStringList(combinedTags);
+
+    var canonicalHash = (store && typeof store.computeSkillHash === 'function')
+      ? store.computeSkillHash(cleanedFiles)
+      : String(r.hash || '').slice(0, 12);
+
+    return {
+      slug: slug,
+      name: name,
+      version: version,
+      description: description,
+      agents: agents,
+      tags: tags,
+      fileCount: cleanedFiles.length,
+      totalBytes: totalBytes || Number(r.totalBytes) || 0,
+      hash: canonicalHash,
+      files: cleanedFiles.map(function (cf) {
+        return { path: cf.path, content: cf.content, encoding: 'utf8' };
+      })
+    };
+  }
+
+  function extractMagpieSkillsFromFileEntries(rawEntries, store, opts) {
+    var options = opts || {};
+    var entries = Array.isArray(rawEntries) ? rawEntries : [];
+    var libraryJsonText = '';
+    var appliedJsonText = '';
+
+    entries.forEach(function (e) {
+      if (!e || !e.path) return;
+      var norm = String(e.path).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      var lower = norm.toLowerCase();
+      var depth = norm.split('/').length;
+      if (depth <= 2 && (lower === 'library.json' || lower.slice(-13) === '/library.json')) {
+        if (!libraryJsonText || depth === 1) {
+          libraryJsonText = e.encoding === 'base64' ? decodeBase64ToUtf8(e.content) : String(e.content || '');
+        }
+      } else if (depth <= 2 && (lower === 'applied.json' || lower.slice(-13) === '/applied.json')) {
+        if (!appliedJsonText || depth === 1) {
+          appliedJsonText = e.encoding === 'base64' ? decodeBase64ToUtf8(e.content) : String(e.content || '');
+        }
+      }
+    });
+
+    var libMetaMap = parseMagpieLibrarySkillMeta(libraryJsonText, appliedJsonText);
+    var buckets = {}; // folderKey -> { rawSlug, files: [] }
+
+    function pushBucketFile(rawFolderSlug, innerRelPath, entry) {
+      var cleanInner = String(innerRelPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!isSafeRelativeSkillPath(cleanInner) || shouldSkipSkillPath(cleanInner)) return;
+      var key = sanitizeSlug(rawFolderSlug);
+      if (!buckets[key]) {
+        buckets[key] = { slug: key, rawName: rawFolderSlug, files: [] };
+      }
+      buckets[key].files.push({
+        path: cleanInner,
+        content: entry.content,
+        encoding: entry.encoding === 'base64' ? 'base64' : 'utf8'
+      });
+    }
+
+    // Priority 1: standard Magpie `library/skills/<slug>/<relPath>`
+    entries.forEach(function (e) {
+      if (!e || !e.path) return;
+      var norm = String(e.path).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      var m = norm.match(/(?:^|\/)library\/skills\/([^/]+)\/(.+)$/i);
+      if (m) {
+        pushBucketFile(m[1], m[2], e);
+      }
+    });
+
+    // Priority 2: `skills/<slug>/<relPath>` (when user selected `library` or `skills` folder or uploaded `skills/` directly)
+    if (Object.keys(buckets).length === 0) {
+      entries.forEach(function (e) {
+        if (!e || !e.path) return;
+        var norm = String(e.path).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+        var m = norm.match(/^(?:[^/]+\/)?skills\/([^/]+)\/(.+)$/i);
+        if (m) {
+          pushBucketFile(m[1], m[2], e);
+        }
+      });
+    }
+
+    // Priority 3: direct folder fallback (when user picked `<slug>/SKILL.md` or parent of skill folders directly)
+    if (Object.keys(buckets).length === 0 && options.allowDirectSkillFolders) {
+      var normalizedForGroup = [];
+      entries.forEach(function (e) {
+        if (!e || !e.path) return;
+        var norm = String(e.path).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+        var lower = norm.toLowerCase();
+        if (lower === 'library.json' || lower.slice(-13) === '/library.json') return;
+        if (lower === 'applied.json' || lower.slice(-13) === '/applied.json') return;
+        if (shouldSkipMagpieScanPath(norm)) return;
+        var txt = e.encoding === 'base64' ? decodeBase64ToUtf8(e.content) : String(e.content || '');
+        if (txt.length > MAX_SKILL_FILE_BYTES || txt.indexOf('\0') >= 0) return;
+        normalizedForGroup.push({ relPath: norm, content: txt });
+      });
+      var hasMd = normalizedForGroup.some(function (x) {
+        var segs = x.relPath.split('/');
+        return (segs[segs.length - 1] || '').toLowerCase() === 'skill.md';
+      });
+      if (hasMd) {
+        var directGrouped = groupFilesIntoSkills(normalizedForGroup);
+        directGrouped.forEach(function (g) {
+          var key = sanitizeSlug(g.slug);
+          buckets[key] = {
+            slug: key,
+            rawName: g.name || key,
+            files: g.files || []
+          };
+        });
+      }
+    }
+
+    // Also include inline skill definitions from library.json if no directory existed for that slug
+    if (options.includeInlineLibrarySkills !== false) {
+      Object.keys(libMetaMap).forEach(function (metaSlug) {
+        var m = libMetaMap[metaSlug];
+        if (!buckets[metaSlug] && m && m.inlineContent) {
+          buckets[metaSlug] = {
+            slug: metaSlug,
+            rawName: m.name || metaSlug,
+            files: [{ path: 'SKILL.md', content: m.inlineContent, encoding: 'utf8' }]
+          };
+        }
+      });
+    }
+
+    var skills = [];
+    var totalFiles = 0;
+    var totalBytes = 0;
+    Object.keys(buckets).sort().forEach(function (slugKey) {
+      var b = buckets[slugKey];
+      var normSk = normalizeDiscoveredMagpieSkill(
+        { slug: b.slug, name: b.rawName, files: b.files },
+        store,
+        libMetaMap[slugKey]
+      );
+      if (normSk) {
+        skills.push(normSk);
+        totalFiles += normSk.fileCount;
+        totalBytes += normSk.totalBytes;
+      }
+    });
+
+    return {
+      skills: skills,
+      totalSkills: skills.length,
+      totalFiles: totalFiles,
+      totalBytes: totalBytes
+    };
+  }
+
+  async function scanBrowserMagpieFileList(fileList, store, onProgress, isCancelled) {
+    var allFiles = Array.prototype.slice.call(fileList || []);
+    var skippedBinaryOrLargeCount = 0;
+    var hasLibrarySkillsTree = false;
+    var hasSkillsSubtree = false;
+    var rootDirLabel = '';
+
+    for (var pIdx = 0; pIdx < allFiles.length; pIdx++) {
+      var pf = allFiles[pIdx];
+      var pRel = String((pf && (pf.webkitRelativePath || pf.name)) || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!pRel) continue;
+      if (!rootDirLabel && pRel.indexOf('/') > 0) {
+        rootDirLabel = pRel.split('/')[0];
+      }
+      if (/(?:^|\/)library\/skills\/[^/]+\/.+/i.test(pRel)) {
+        hasLibrarySkillsTree = true;
+      } else if (/^(?:[^/]+\/)?skills\/[^/]+\/.+/i.test(pRel)) {
+        hasSkillsSubtree = true;
+      }
+    }
+
+    var candidates = [];
+    for (var i = 0; i < allFiles.length; i++) {
+      var f = allFiles[i];
+      if (!f) continue;
+      var rel = String(f.webkitRelativePath || f.name || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel) continue;
+      var lower = rel.toLowerCase();
+      var depth = rel.split('/').length;
+      var isMetaJson = depth <= 2 && (
+        lower === 'library.json' ||
+        lower.slice(-13) === '/library.json' ||
+        lower === 'applied.json' ||
+        lower.slice(-13) === '/applied.json'
+      );
+
+      if (isMetaJson) {
+        if (f.size <= 2 * 1024 * 1024) {
+          candidates.push({ file: f, relPath: rel, isMeta: true });
+        }
+        continue;
+      }
+
+      if (hasLibrarySkillsTree && !/(?:^|\/)library\/skills\/[^/]+\/.+/i.test(rel)) {
+        continue;
+      }
+      if (!hasLibrarySkillsTree && hasSkillsSubtree && !/^(?:[^/]+\/)?skills\/[^/]+\/.+/i.test(rel)) {
+        continue;
+      }
+
+      // Check ignored segments (node_modules/.git/.venv/__pycache__, etc.) first without counting as binary bloat
+      var segs = rel.split('/');
+      var inIgnoredDir = false;
+      for (var s = 0; s < segs.length; s++) {
+        if (!segs[s] || segs[s] === '.' || segs[s] === '..' || IGNORE_SEGMENTS[segs[s]] || MAGPIE_EXTRA_SKIP_SEGMENTS[segs[s]]) {
+          inIgnoredDir = true;
+          break;
+        }
+      }
+      if (inIgnoredDir) continue;
+
+      var baseName = (segs[segs.length - 1] || '').toLowerCase();
+      if (MAGPIE_FORBIDDEN_FILES[baseName]) continue;
+
+      if (BINARY_SKILL_EXT_RE.test(baseName) || /\.(magpie|enc|sealed)$/i.test(baseName) || f.size > MAX_SKILL_FILE_BYTES) {
+        skippedBinaryOrLargeCount++;
+        continue;
+      }
+
+      candidates.push({ file: f, relPath: rel, isMeta: false });
+    }
+
+    var readEntries = [];
+    for (var rIdx = 0; rIdx < candidates.length; rIdx++) {
+      if (rIdx > 0 && rIdx % 40 === 0) {
+        if (typeof onProgress === 'function') {
+          onProgress(rIdx, candidates.length);
+        }
+        await yieldToBrowser();
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          return null;
+        }
+      }
+      var item = candidates[rIdx];
+      try {
+        var text = await readFileAsText(item.file);
+        if (text.indexOf('\0') >= 0) {
+          if (!item.isMeta) skippedBinaryOrLargeCount++;
+          continue;
+        }
+        readEntries.push({
+          path: item.relPath,
+          content: text,
+          encoding: 'utf8'
+        });
+      } catch (_) {}
+    }
+
+    if (typeof isCancelled === 'function' && isCancelled()) {
+      return null;
+    }
+
+    var extracted = extractMagpieSkillsFromFileEntries(readEntries, store, {
+      allowDirectSkillFolders: true,
+      includeInlineLibrarySkills: true
+    });
+
+    return {
+      ok: true,
+      dirLabel: rootDirLabel || '本地目录',
+      skills: extracted.skills,
+      totalSkills: extracted.totalSkills,
+      totalFiles: extracted.totalFiles,
+      totalBytes: extracted.totalBytes,
+      skippedBinaryOrLargeCount: skippedBinaryOrLargeCount
+    };
+  }
+
+  function upsertSkillsToStore(store, skillPayloads) {
+    var list = Array.isArray(skillPayloads) ? skillPayloads : [];
+    if (!list.length || !store) return [];
+    if (typeof store.upsertSkillsBatch === 'function') {
+      return store.upsertSkillsBatch(list);
+    }
+    return list.map(function (sk) {
+      return store.addSkill(sk);
+    });
+  }
+
   /* ---------------- Page Controller & Registration ---------------- */
 
   var activeApi = null;
@@ -723,9 +1394,9 @@
   window.MCPRelay.registerPage({
     id: 'skills',
     group: 'workspace',
-    title: 'Skill 同步',
+    title: '技能库同步',
     enTitle: 'Skill Sync Hub',
-    description: '跨机器管理与同步 AI Agent Skill（SKILL.md、脚本与参考文档）',
+    description: '跨机器管理与同步智能体技能包（SKILL.md、脚本与参考文档）',
     icon: 'auto_awesome',
     order: 15,
     shortcut: '4',
@@ -735,6 +1406,17 @@
     },
     headerActions: function () {
       return [
+        {
+          id: 'import-from-magpie',
+          label: '从 Magpie 导入',
+          icon: 'merge',
+          variant: 'ghost',
+          onClick: function () {
+            if (activeApi && typeof activeApi.openMagpieSkillImportModal === 'function') {
+              activeApi.openMagpieSkillImportModal();
+            }
+          }
+        },
         {
           id: 'skill-scan-local',
           label: '从本机扫描',
@@ -873,6 +1555,7 @@
               '<div class="sk-empty-desc">导入你本机的 <code class="wb-mono">SKILL.md</code> 文件夹（如 <code class="wb-mono">~/.claude/skills</code>、<code class="wb-mono">~/.codex/skills</code>），即可借助云端加密同步与远端 Agent，在多台电脑与 Linux 服务器之间一键双向同步 Skill。</div>' +
               '<div class="sk-empty-actions">' +
                 '<button type="button" class="wb-btn wb-btn-primary" data-action="goto-import"><span class="material-symbols-outlined" style="font-size:16px">upload</span><span>导入 / 新建 Skill</span></button>' +
+                '<button type="button" class="wb-btn" data-sk-action="open-magpie-import"><span class="material-symbols-outlined" style="font-size:16px">merge</span><span>从 Magpie 导入</span></button>' +
                 '<button type="button" class="wb-btn" data-action="scan-local-dir"><span class="material-symbols-outlined" style="font-size:16px">folder_open</span><span>扫描本机 Skills 目录</span></button>' +
                 '<button type="button" class="wb-btn wb-btn-ghost" data-action="load-sample-skill"><span class="material-symbols-outlined" style="font-size:16px">science</span><span>载入示例 Skill</span></button>' +
               '</div>' +
@@ -966,10 +1649,20 @@
                 '<option value="pending"' + (uiState.syncFilter === 'pending' ? ' selected' : '') + '>待同步</option>' +
               '</select>' +
             '</div>' +
-            '<button type="button" class="wb-btn" data-action="sync-all-ready"' + (uiState.syncingAll ? ' disabled' : '') + '>' +
-              '<span class="material-symbols-outlined" style="font-size:15px">sync</span>' +
-              '<span>' + (uiState.syncingAll ? '正在同步…' : '一键全部同步') + '</span>' +
-            '</button>' +
+            '<div class="sk-toolbar-right">' +
+              '<button type="button" class="wb-btn" data-action="goto-import">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">folder_open</span>' +
+                '<span>导入目录</span>' +
+              '</button>' +
+              '<button type="button" class="wb-btn" data-sk-action="open-magpie-import">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">merge</span>' +
+                '<span>从 Magpie 导入</span>' +
+              '</button>' +
+              '<button type="button" class="wb-btn" data-action="sync-all-ready"' + (uiState.syncingAll ? ' disabled' : '') + '>' +
+                '<span class="material-symbols-outlined" style="font-size:15px">sync</span>' +
+                '<span>' + (uiState.syncingAll ? '正在同步…' : '一键全部同步') + '</span>' +
+              '</button>' +
+            '</div>' +
           '</div>';
 
         return renderMetricStrip(state) + toolbarHtml + '<div data-sk-grid-slot>' + renderLibraryGridHtml(state) + '</div>';
@@ -1198,6 +1891,7 @@
                   '<button type="button" class="wb-btn wb-btn-sm" data-action="pick-folder"><span class="material-symbols-outlined" style="font-size:15px">folder_open</span><span>选择文件夹</span></button>' +
                   '<button type="button" class="wb-btn wb-btn-sm" data-action="pick-files"><span class="material-symbols-outlined" style="font-size:15px">description</span><span>选择文件</span></button>' +
                   '<button type="button" class="wb-btn wb-btn-sm" data-action="scan-local-dir"><span class="material-symbols-outlined" style="font-size:15px">laptop_mac</span><span>直连扫描本机目录</span></button>' +
+                  '<button type="button" class="wb-btn wb-btn-sm" data-sk-action="open-magpie-import"><span class="material-symbols-outlined" style="font-size:15px">merge</span><span>从 Magpie 导入</span></button>' +
                 '</div>' +
                 '<input type="file" id="sk-folder-input" webkitdirectory multiple style="display:none" />' +
                 '<input type="file" id="sk-file-input" multiple style="display:none" />' +
@@ -1634,12 +2328,860 @@
           ctx.ui.toast('未在所选内容中检测到可导入的文件', 'warning');
           return;
         }
-        grouped.forEach(function (sk) {
-          ctx.store.addSkill(sk);
-        });
+        upsertSkillsToStore(ctx.store, grouped);
         ctx.ui.toast('成功导入 ' + grouped.length + ' 个 Skill 至云端资产库', 'success');
         uiState.activeTab = 'library';
         renderAll();
+      }
+
+      /* ---------------- Magpie -> Skill Library Import Wizard Modal ---------------- */
+
+      function resolveDefaultMagpieServer() {
+        var st = getState();
+        var servers = Array.isArray(st.servers) ? st.servers : [];
+        return (
+          servers.find(function (s) { return s.id === st.activeServerId; }) ||
+          servers.find(function (s) { return s.isDefault; }) ||
+          servers[0] ||
+          null
+        );
+      }
+
+      function callScanLocalMagpieSkills(deployerUrl) {
+        var base = saveMagpieDeployerUrl(deployerUrl);
+        if (ctx.adapter && typeof ctx.adapter.scanLocalMagpieSkills === 'function') {
+          return ctx.adapter.scanLocalMagpieSkills(base);
+        }
+        return window.fetch(base + '/api/magpie/local-skills', {
+          method: 'GET',
+          headers: { Accept: 'application/json' }
+        }).then(function (res) {
+          if (res.status === 404 && ctx.adapter && typeof ctx.adapter.scanLocalMagpieViaDeployer === 'function') {
+            return ctx.adapter.scanLocalMagpieViaDeployer(base);
+          }
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok || (data && data.ok === false)) {
+              throw new Error((data && (data.error || data.message)) || ('本地 Deployer 扫描失败 (HTTP ' + res.status + ')'));
+            }
+            return data || { ok: true, skills: [] };
+          });
+        }).catch(function (err) {
+          var st = getState();
+          if (st && st.settings && st.settings.connectionMode === 'mock') {
+            return {
+              ok: true,
+              magpieDir: '~/.config/magpie',
+              skillsDir: '~/.config/magpie/library/skills',
+              deviceName: 'Mock-Workstation',
+              skippedBinaryOrLargeCount: 0,
+              skills: [
+                {
+                  slug: 'magpie-arch-review',
+                  name: 'Magpie Architecture Review',
+                  version: '1.2.0',
+                  description: '跨模块架构一致性走查、接口契约核验与回归风险评估技能包。',
+                  agents: ['claude', 'codex'],
+                  tags: ['architecture', 'review'],
+                  files: [
+                    {
+                      path: 'SKILL.md',
+                      encoding: 'utf8',
+                      content: '---\nname: magpie-arch-review\nversion: 1.2.0\ndescription: 跨模块架构一致性走查、接口契约核验与回归风险评估技能包。\ntags: [architecture, review]\n---\n\n# Magpie Architecture Review\n\n1. 核查数据流向、状态所有权与错误边界。\n2. 输出最小可验证改动清单。\n'
+                    },
+                    {
+                      path: 'references/checklist.md',
+                      encoding: 'utf8',
+                      content: '# Review Checklist\n- Zero breaking API changes\n- Idempotent state transitions\n'
+                    }
+                  ]
+                },
+                {
+                  slug: 'tdd-bugfix-playbook',
+                  name: 'TDD Bugfix Playbook',
+                  version: '1.0.4',
+                  description: '先复现最小失败用例再执行根因修复的标准化调试工作流。',
+                  agents: ['claude', 'cursor'],
+                  tags: ['testing', 'debugging'],
+                  files: [
+                    {
+                      path: 'SKILL.md',
+                      encoding: 'utf8',
+                      content: '---\nname: tdd-bugfix-playbook\nversion: 1.0.4\ndescription: 先复现最小失败用例再执行根因修复的标准化调试工作流。\ntags: [testing, debugging]\n---\n\n# TDD Bugfix Playbook\n\n1. 构造稳定复现断言。\n2. 定位根因并验证回归。\n'
+                    }
+                  ]
+                }
+              ]
+            };
+          }
+          throw new Error(
+            (err && err.message && err.message.indexOf('Deployer') !== -1)
+              ? err.message
+              : ('无法连接本机 Deployer (' + base + ')，请启动 mcp-relay-deployer 或切换至「📂 选择本机 Magpie 目录」免服务导入')
+          );
+        });
+      }
+
+      function callFetchMagpieMasterSnapshot(serverInput) {
+        if (ctx.adapter && typeof ctx.adapter.fetchMagpieSnapshot === 'function') {
+          return ctx.adapter.fetchMagpieSnapshot(serverInput, 'master');
+        }
+        return window.fetch('/api/magpie/snapshots/master', {
+          method: 'GET',
+          headers: { Accept: 'application/json' }
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok || (data && data.ok === false)) {
+              throw new Error((data && (data.error || data.message)) || ('拉取云端 Magpie 主库失败 (HTTP ' + res.status + ')'));
+            }
+            return data || {};
+          });
+        });
+      }
+
+      function openMagpieSkillImportModal(initialSource) {
+        if (!ctx.ui || typeof ctx.ui.openModal !== 'function') return;
+
+        var defaultSrv = resolveDefaultMagpieServer();
+        var startSource = (initialSource === 'folder' || initialSource === 'cloud') ? initialSource : 'deployer';
+
+        var mState = {
+          source: startSource, // 'deployer' | 'folder' | 'cloud'
+          deployerUrl: loadSavedMagpieDeployerUrl(),
+          cloudServerId: defaultSrv ? defaultSrv.id : '',
+          loading: false,
+          loadingText: '',
+          errorMsg: '',
+          isAutoProbeError: false,
+          scanMeta: null, // { label, subLabel, skippedCount }
+          discovered: [], // enriched with diffStatus, existingHash
+          selectedMap: {},
+          searchQuery: '',
+          importing: false,
+          disposed: false,
+          scanSeq: 0
+        };
+
+        function buildDiffEnrichedList(rawSkillsList) {
+          var existingBySlug = {};
+          (getState().skills || []).forEach(function (s) {
+            if (s && s.slug) {
+              existingBySlug[sanitizeSlug(s.slug)] = s;
+            }
+          });
+
+          var dedupMap = {};
+          (Array.isArray(rawSkillsList) ? rawSkillsList : []).forEach(function (item) {
+            var norm = normalizeDiscoveredMagpieSkill(item, ctx.store, null);
+            if (!norm) return;
+            dedupMap[norm.slug] = norm;
+          });
+
+          var enriched = [];
+          var nextSelected = {};
+          var orderRank = { 'new': 0, 'updated': 1, 'synced': 2 };
+
+          Object.keys(dedupMap).forEach(function (slug) {
+            var dsk = dedupMap[slug];
+            var existing = existingBySlug[slug];
+            var diffStatus = 'new';
+            var existingHash = '';
+
+            if (existing) {
+              existingHash = existing.hash || '';
+              var existingCount = Array.isArray(existing.files) ? existing.files.length : 0;
+              if (existingHash && dsk.hash && existingHash === dsk.hash && existingCount === dsk.fileCount) {
+                diffStatus = 'synced';
+              } else {
+                diffStatus = 'updated';
+              }
+            }
+
+            dsk.diffStatus = diffStatus;
+            dsk.existingHash = existingHash;
+            nextSelected[slug] = (diffStatus === 'new' || diffStatus === 'updated');
+            enriched.push(dsk);
+          });
+
+          enriched.sort(function (a, b) {
+            var ra = orderRank[a.diffStatus] !== undefined ? orderRank[a.diffStatus] : 9;
+            var rb = orderRank[b.diffStatus] !== undefined ? orderRank[b.diffStatus] : 9;
+            if (ra !== rb) return ra - rb;
+            return a.slug.localeCompare(b.slug);
+          });
+
+          mState.discovered = enriched;
+          mState.selectedMap = nextSelected;
+        }
+
+        function getFilteredDiscovered() {
+          var q = mState.searchQuery.trim().toLowerCase();
+          if (!q) return mState.discovered;
+          return mState.discovered.filter(function (sk) {
+            var hay = [
+              sk.name,
+              sk.slug,
+              sk.description,
+              (sk.agents || []).join(' '),
+              (sk.tags || []).join(' '),
+              sk.diffStatus
+            ].join(' ').toLowerCase();
+            return hay.indexOf(q) !== -1;
+          });
+        }
+
+        function computeDiffStats() {
+          var counts = { total: mState.discovered.length, newCount: 0, updatedCount: 0, syncedCount: 0, selectedCount: 0, selectedBytes: 0 };
+          mState.discovered.forEach(function (sk) {
+            if (sk.diffStatus === 'new') counts.newCount++;
+            else if (sk.diffStatus === 'updated') counts.updatedCount++;
+            else counts.syncedCount++;
+            if (mState.selectedMap[sk.slug]) {
+              counts.selectedCount++;
+              counts.selectedBytes += (sk.totalBytes || 0);
+            }
+          });
+          return counts;
+        }
+
+        ctx.ui.openModal({
+          title: '从 Magpie 导入 Skills 至本方技能库',
+          subtitle: '支持本机 Deployer 直连、浏览器目录直读与云端 Magpie 主库提取，自动对比 SHA-256 差异并转换 Agent 标签',
+          width: 780,
+          render: function (bodyEl, closeModal) {
+            bodyEl.innerHTML =
+              '<div class="sk-mg-modal">' +
+                '<div class="sk-mg-sources" data-mg-sources-slot></div>' +
+                '<div data-mg-action-slot></div>' +
+                '<div data-mg-status-slot></div>' +
+                '<div class="sk-mg-filter-bar" data-mg-filter-bar style="display:none">' +
+                  '<div class="sk-mg-search-wrap">' +
+                    '<span class="material-symbols-outlined">search</span>' +
+                    '<input type="text" class="wb-input" data-mg-search placeholder="搜索 Skill 名称、slug、描述或绑定 Agent (claude / codex)..." autocomplete="off" />' +
+                  '</div>' +
+                  '<div class="sk-mg-quick-btns">' +
+                    '<button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" data-mg-sel="all">全选</button>' +
+                    '<button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" data-mg-sel="changed">仅选新增与更新</button>' +
+                    '<button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" data-mg-sel="none">清空</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div data-mg-list-slot></div>' +
+                '<div class="sk-mg-footer" data-mg-footer-slot></div>' +
+                '<input type="file" data-mg-dir-input webkitdirectory directory multiple style="display:none" />' +
+              '</div>';
+
+            var sourcesSlot = bodyEl.querySelector('[data-mg-sources-slot]');
+            var actionSlot = bodyEl.querySelector('[data-mg-action-slot]');
+            var statusSlot = bodyEl.querySelector('[data-mg-status-slot]');
+            var filterBar = bodyEl.querySelector('[data-mg-filter-bar]');
+            var searchInput = bodyEl.querySelector('[data-mg-search]');
+            var listSlot = bodyEl.querySelector('[data-mg-list-slot]');
+            var footerSlot = bodyEl.querySelector('[data-mg-footer-slot]');
+            var dirInput = bodyEl.querySelector('[data-mg-dir-input]');
+
+            function renderSourcesSlot() {
+              var tabs = [
+                {
+                  id: 'deployer',
+                  icon: 'devices',
+                  title: '⚡ 本机 Magpie 直连扫描',
+                  sub: 'Deployer 1 键读取 ~/.config/magpie'
+                },
+                {
+                  id: 'folder',
+                  icon: 'folder_open',
+                  title: '📂 选择本机 Magpie 目录',
+                  sub: '零服务依赖，浏览器直接解析目录树'
+                },
+                {
+                  id: 'cloud',
+                  icon: 'cloud_download',
+                  title: '☁️ 从云端 Magpie 备份主库提取',
+                  sub: '从服务端 master 主库提取 library/skills'
+                }
+              ];
+              sourcesSlot.innerHTML = tabs.map(function (t) {
+                var active = mState.source === t.id;
+                return (
+                  '<button type="button" class="sk-mg-src-btn' + (active ? ' is-active' : '') + '" data-mg-source="' + esc(t.id) + '">' +
+                    '<div class="sk-mg-src-title">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px">' + esc(t.icon) + '</span>' +
+                      '<span>' + esc(t.title) + '</span>' +
+                    '</div>' +
+                    '<div class="sk-mg-src-sub">' + esc(t.sub) + '</div>' +
+                  '</button>'
+                );
+              }).join('');
+            }
+
+            function renderActionSlot() {
+              if (mState.source === 'deployer') {
+                actionSlot.innerHTML =
+                  '<div class="sk-mg-action-box">' +
+                    '<div class="sk-mg-action-row">' +
+                      '<input type="text" class="wb-input wb-mono" data-mg-deployer-url value="' + esc(mState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" />' +
+                      '<button type="button" class="wb-btn wb-btn-primary" data-mg-act="scan-deployer"' + (mState.loading ? ' disabled' : '') + '>' +
+                        '<span class="material-symbols-outlined' + (mState.loading ? ' sk-mg-spin' : '') + '" style="font-size:15px">sync</span>' +
+                        '<span>扫描本机 ~/.config/magpie/library/skills</span>' +
+                      '</button>' +
+                    '</div>' +
+                    '<div style="font-size:11.5px;color:var(--text-muted)">通过本机 Deployer 接口 <code class="wb-mono">/api/magpie/local-skills</code> 读取完整技能目录树与 <code class="wb-mono">library.json</code> 绑定的 Agent 标签。</div>' +
+                  '</div>';
+                var urlInp = actionSlot.querySelector('[data-mg-deployer-url]');
+                if (urlInp) {
+                  urlInp.addEventListener('input', function () {
+                    mState.deployerUrl = urlInp.value;
+                  });
+                  urlInp.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      runDeployerScan(false);
+                    }
+                  });
+                }
+              } else if (mState.source === 'folder') {
+                actionSlot.innerHTML =
+                  '<div class="sk-mg-dropzone" data-mg-dropzone>' +
+                    '<div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1">' +
+                      '<span class="material-symbols-outlined" style="font-size:24px;color:var(--accent)">folder_open</span>' +
+                      '<div style="min-width:0">' +
+                        '<div style="font-size:13px;font-weight:600;color:var(--text-primary)">选择或拖入本机 ~/.config/magpie（或 library/skills）文件夹</div>' +
+                        '<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">无需启动 Deployer；自动提取 <code class="wb-mono">library/skills/&lt;slug&gt;/**</code> 与 <code class="wb-mono">library.json</code> Agent 绑定，分片异步扫描不卡顿。</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<button type="button" class="wb-btn wb-btn-primary" data-mg-act="pick-folder"' + (mState.loading ? ' disabled' : '') + '>' +
+                      '<span class="material-symbols-outlined" style="font-size:15px">upload</span>' +
+                      '<span>选择 Magpie 目录</span>' +
+                    '</button>' +
+                  '</div>';
+                var dz = actionSlot.querySelector('[data-mg-dropzone]');
+                if (dz) {
+                  dz.addEventListener('dragover', function (e) {
+                    e.preventDefault();
+                    dz.classList.add('is-dragover');
+                  });
+                  dz.addEventListener('dragleave', function (e) {
+                    if (!dz.contains(e.relatedTarget)) dz.classList.remove('is-dragover');
+                  });
+                  dz.addEventListener('drop', function (e) {
+                    e.preventDefault();
+                    dz.classList.remove('is-dragover');
+                    runDroppedFolderScan(e.dataTransfer);
+                  });
+                }
+              } else {
+                var servers = getState().servers || [];
+                var srvOptionsHtml = servers.length > 0
+                  ? servers.map(function (srv) {
+                      return '<option value="' + esc(srv.id) + '"' + (srv.id === mState.cloudServerId ? ' selected' : '') + '>' + esc(srv.name) + ' (' + esc(srv.host || 'local') + ')</option>';
+                    }).join('')
+                  : '<option value="">默认主控服务端</option>';
+
+                actionSlot.innerHTML =
+                  '<div class="sk-mg-action-box">' +
+                    '<div class="sk-mg-action-row">' +
+                      '<select class="wb-select" data-mg-cloud-srv' + (servers.length <= 1 ? ' style="max-width:280px"' : '') + '>' + srvOptionsHtml + '</select>' +
+                      '<button type="button" class="wb-btn wb-btn-primary" data-mg-act="scan-cloud"' + (mState.loading ? ' disabled' : '') + '>' +
+                        '<span class="material-symbols-outlined' + (mState.loading ? ' sk-mg-spin' : '') + '" style="font-size:15px">cloud_download</span>' +
+                        '<span>从云端主库 (master) 提取 Skills</span>' +
+                      '</button>' +
+                    '</div>' +
+                    '<div style="font-size:11.5px;color:var(--text-muted)">拉取远端 Magpie 备份仓库 <code class="wb-mono">master</code> 快照，自动识别其中所有 <code class="wb-mono">library/skills/&lt;slug&gt;/**</code> 技能包。</div>' +
+                  '</div>';
+                var srvSel = actionSlot.querySelector('[data-mg-cloud-srv]');
+                if (srvSel) {
+                  srvSel.addEventListener('change', function () {
+                    mState.cloudServerId = srvSel.value;
+                  });
+                }
+              }
+            }
+
+            function renderStatusSlot() {
+              if (mState.loading) {
+                statusSlot.innerHTML =
+                  '<div class="sk-mg-banner is-info">' +
+                    '<div style="display:flex;align-items:center;gap:8px">' +
+                      '<span class="material-symbols-outlined sk-mg-spin" style="font-size:16px">sync</span>' +
+                      '<span>' + esc(mState.loadingText || '正在扫描 Magpie Skills…') + '</span>' +
+                    '</div>' +
+                  '</div>';
+                return;
+              }
+
+              if (mState.errorMsg) {
+                statusSlot.innerHTML =
+                  '<div class="sk-mg-banner is-warn">' +
+                    '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:200px">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px">warning</span>' +
+                      '<span>' + esc(mState.errorMsg) + '</span>' +
+                    '</div>' +
+                    (mState.source === 'deployer'
+                      ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                          '<button type="button" class="wb-btn wb-btn-sm" data-mg-switch-src="folder"><span class="material-symbols-outlined" style="font-size:14px">folder_open</span><span>改用选择目录</span></button>' +
+                          '<button type="button" class="wb-btn wb-btn-sm" data-mg-switch-src="cloud"><span class="material-symbols-outlined" style="font-size:14px">cloud_download</span><span>提取云端主库</span></button>' +
+                        '</div>'
+                      : '') +
+                  '</div>';
+                return;
+              }
+
+              if (mState.scanMeta && mState.discovered.length > 0) {
+                var stats = computeDiffStats();
+                statusSlot.innerHTML =
+                  '<div class="sk-mg-banner">' +
+                    '<div style="display:flex;align-items:center;gap:8px;min-width:0">' +
+                      '<span class="material-symbols-outlined" style="font-size:16px;color:var(--emerald)">check_circle</span>' +
+                      '<span style="font-weight:500;color:var(--text-primary)">' + esc(mState.scanMeta.label) + '</span>' +
+                      (mState.scanMeta.subLabel ? '<span class="wb-mono" style="font-size:11px;color:var(--text-muted)">' + esc(mState.scanMeta.subLabel) + '</span>' : '') +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+                      '<span class="wb-badge wb-badge-emerald">新增 ' + stats.newCount + '</span>' +
+                      '<span class="wb-badge wb-badge-amber">有更新 ' + stats.updatedCount + '</span>' +
+                      '<span class="wb-badge wb-badge-neutral">已一致 ' + stats.syncedCount + '</span>' +
+                      (mState.scanMeta.skippedCount > 0
+                        ? '<span style="font-size:11px;color:var(--text-muted)">已过滤 ' + mState.scanMeta.skippedCount + ' 个二进制/大文件</span>'
+                        : '') +
+                    '</div>' +
+                  '</div>';
+                return;
+              }
+
+              statusSlot.innerHTML = '';
+            }
+
+            function renderListAndFooter() {
+              filterBar.style.display = mState.discovered.length > 0 ? '' : 'none';
+              var stats = computeDiffStats();
+
+              if (mState.loading && mState.discovered.length === 0) {
+                listSlot.innerHTML = '';
+              } else if (mState.discovered.length === 0) {
+                var emptyHint = mState.source === 'folder'
+                  ? '点击上方「选择 Magpie 目录」，选取本机 ~/.config/magpie 或 ~/.config/magpie/library/skills 即可开始解析。'
+                  : (mState.source === 'cloud'
+                      ? '当前云端 Magpie 主库 (master) 快照中暂未发现 library/skills/<slug>/ 技能文件；请先将含 Skills 的设备快照合入主库，或切换至本机扫描 / 本地目录导入。'
+                      : '点击上方「扫描本机 ~/.config/magpie/library/skills」或切换至目录选择即可导入 Magpie 技能包。');
+                listSlot.innerHTML =
+                  '<div class="sk-mg-empty">' +
+                    '<span class="material-symbols-outlined" style="font-size:24px;color:var(--text-muted)">extension</span>' +
+                    '<div style="font-weight:600;color:var(--text-primary)">' + (mState.scanMeta ? '未检测到可导入的 Magpie Skills' : '等待扫描 Magpie 技能源') + '</div>' +
+                    '<div style="max-width:520px;line-height:1.55">' + esc(emptyHint) + '</div>' +
+                  '</div>';
+              } else {
+                var visible = getFilteredDiscovered();
+                if (visible.length === 0) {
+                  listSlot.innerHTML =
+                    '<div class="sk-mg-empty" style="padding:22px 16px">' +
+                      '<span class="material-symbols-outlined" style="font-size:20px;color:var(--text-muted)">search</span>' +
+                      '<div>没有匹配「' + esc(mState.searchQuery) + '」的 Magpie Skill</div>' +
+                    '</div>';
+                } else {
+                  listSlot.innerHTML =
+                    '<div class="sk-mg-list">' +
+                      visible.map(function (sk) {
+                        var checked = Boolean(mState.selectedMap[sk.slug]);
+                        var badgeHtml = sk.diffStatus === 'new'
+                          ? '<span class="wb-badge wb-badge-emerald">新增</span>'
+                          : (sk.diffStatus === 'updated'
+                              ? '<span class="wb-badge wb-badge-amber">有更新</span>'
+                              : '<span class="wb-badge wb-badge-neutral">已一致</span>');
+
+                        var hashNote = sk.diffStatus === 'updated' && sk.existingHash
+                          ? (sk.existingHash.slice(0, 7) + ' → ' + (sk.hash || '').slice(0, 7))
+                          : (sk.hash || '').slice(0, 7);
+
+                        var agentSet = {};
+                        (sk.agents || []).forEach(function (a) { agentSet[a.toLowerCase()] = 1; });
+
+                        var tagPills = ['<span class="sk-mg-tag is-source">magpie</span>'];
+                        (sk.agents || []).forEach(function (ag) {
+                          tagPills.push('<span class="sk-mg-tag is-agent">' + esc(ag) + '</span>');
+                        });
+                        (sk.tags || []).forEach(function (tg) {
+                          var low = String(tg || '').toLowerCase();
+                          if (low === 'magpie' || agentSet[low]) return;
+                          tagPills.push('<span class="sk-mg-tag">' + esc(tg) + '</span>');
+                        });
+
+                        return (
+                          '<div class="sk-mg-row' + (checked ? ' is-checked' : '') + '" data-mg-row-slug="' + esc(sk.slug) + '">' +
+                            '<input type="checkbox" data-mg-check="' + esc(sk.slug) + '"' + (checked ? ' checked' : '') + ' />' +
+                            '<div class="sk-mg-row-main">' +
+                              '<div class="sk-mg-row-top">' +
+                                '<div class="sk-mg-row-title-group">' +
+                                  '<span class="sk-mg-row-name">' + esc(sk.name || sk.slug) + '</span>' +
+                                  (sk.name && sk.name !== sk.slug ? '<span class="sk-mg-row-slug">' + esc(sk.slug) + '</span>' : '') +
+                                  '<span class="sk-mg-row-slug">v' + esc(sk.version || '1.0.0') + '</span>' +
+                                  badgeHtml +
+                                '</div>' +
+                                '<span class="sk-mg-row-meta">' + sk.fileCount + ' files · ' + esc(formatSkillKB(sk.totalBytes)) + (hashNote ? (' · ' + esc(hashNote)) : '') + '</span>' +
+                              '</div>' +
+                              '<div class="sk-mg-row-desc">' + esc(sk.description || ('包含 SKILL.md 等 ' + sk.fileCount + ' 个技能文件')) + '</div>' +
+                              '<div class="sk-mg-row-tags">' + tagPills.join('') + '</div>' +
+                            '</div>' +
+                          '</div>'
+                        );
+                      }).join('') +
+                    '</div>';
+                }
+              }
+
+              var disableImport = stats.selectedCount === 0 || mState.loading || mState.importing;
+              footerSlot.innerHTML =
+                '<div style="font-size:12px;color:var(--text-secondary)">' +
+                  (stats.total > 0
+                    ? ('已选 <strong style="color:var(--text-primary)">' + stats.selectedCount + '</strong> / ' + stats.total + ' 个 Skills · 共 <span class="wb-mono">' + esc(formatSkillKB(stats.selectedBytes)) + '</span>')
+                    : '支持将 Magpie 技能一键纳管至本方技能库并分发到多台机器') +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<button type="button" class="wb-btn wb-btn-ghost" data-mg-act="close">取消</button>' +
+                  '<button type="button" class="wb-btn wb-btn-primary" data-mg-act="confirm-import"' + (disableImport ? ' disabled' : '') + '>' +
+                    '<span>📥 导入已选 ' + stats.selectedCount + ' 个 Skills 至本方技能库</span>' +
+                  '</button>' +
+                '</div>';
+            }
+
+            function refreshModalAll() {
+              if (mState.disposed) return;
+              renderSourcesSlot();
+              renderActionSlot();
+              renderStatusSlot();
+              renderListAndFooter();
+            }
+
+            function runDeployerScan(isSilentAutoProbe) {
+              var seq = ++mState.scanSeq;
+              var cleanUrl = saveMagpieDeployerUrl(mState.deployerUrl);
+              mState.deployerUrl = cleanUrl;
+              mState.loading = true;
+              mState.loadingText = '正在通过本机 Deployer (' + cleanUrl + ') 扫描 ~/.config/magpie/library/skills …';
+              mState.errorMsg = '';
+              refreshModalAll();
+
+              callScanLocalMagpieSkills(cleanUrl).then(function (res) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                var rawList = [];
+                if (res && Array.isArray(res.skills)) {
+                  rawList = res.skills;
+                } else if (res && Array.isArray(res.files)) {
+                  rawList = extractMagpieSkillsFromFileEntries(res.files, ctx.store, {
+                    allowDirectSkillFolders: false,
+                    includeInlineLibrarySkills: true
+                  }).skills;
+                }
+                buildDiffEnrichedList(rawList);
+                var devLabel = (res && res.deviceName) ? (res.deviceName + ' · ') : '';
+                var dirPath = (res && (res.skillsDir || res.magpieDir || res.configDir)) || '~/.config/magpie/library/skills';
+                mState.scanMeta = {
+                  label: '本机 Magpie 扫描完成（发现 ' + mState.discovered.length + ' 个 Skills）',
+                  subLabel: devLabel + dirPath,
+                  skippedCount: Number(res && res.skippedBinaryOrLargeCount) || 0
+                };
+                refreshModalAll();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                mState.discovered = [];
+                mState.selectedMap = {};
+                mState.scanMeta = null;
+                mState.errorMsg = (err && err.message) || '无法连接本机 Deployer';
+                if (!isSilentAutoProbe) {
+                  ctx.ui.toast(mState.errorMsg, 'warning', 3600);
+                }
+                refreshModalAll();
+              });
+            }
+
+            function runBrowserFolderFilesScan(fileList) {
+              if (!fileList || !fileList.length) return;
+              var seq = ++mState.scanSeq;
+              mState.loading = true;
+              mState.loadingText = '正在解析本地 Magpie 目录树（共 ' + fileList.length + ' 个文件项）…';
+              mState.errorMsg = '';
+              refreshModalAll();
+
+              scanBrowserMagpieFileList(
+                fileList,
+                ctx.store,
+                function onProgress(done, total) {
+                  if (mState.disposed || seq !== mState.scanSeq) return;
+                  mState.loadingText = '正在读取技能文件 (' + done + ' / ' + total + ')…';
+                  renderStatusSlot();
+                },
+                function isCancelled() {
+                  return mState.disposed || seq !== mState.scanSeq;
+                }
+              ).then(function (res) {
+                if (!res || mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                buildDiffEnrichedList(res.skills || []);
+                mState.scanMeta = {
+                  label: '本地目录解析完成（发现 ' + mState.discovered.length + ' 个 Skills）',
+                  subLabel: res.dirLabel || '本地 Magpie 目录',
+                  skippedCount: Number(res.skippedBinaryOrLargeCount) || 0
+                };
+                refreshModalAll();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                mState.errorMsg = '解析所选目录失败：' + ((err && err.message) || String(err));
+                refreshModalAll();
+              });
+            }
+
+            function runDroppedFolderScan(dataTransfer) {
+              if (!dataTransfer) return;
+              if (dataTransfer.files && dataTransfer.files.length > 0 && (!dataTransfer.items || !dataTransfer.items[0] || typeof dataTransfer.items[0].webkitGetAsEntry !== 'function')) {
+                runBrowserFolderFilesScan(dataTransfer.files);
+                return;
+              }
+              var seq = ++mState.scanSeq;
+              mState.loading = true;
+              mState.loadingText = '正在读取拖入的 Magpie 目录结构…';
+              mState.errorMsg = '';
+              refreshModalAll();
+
+              collectDroppedFiles(dataTransfer).then(function (rawEntries) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                var normalized = (rawEntries || []).map(function (e) {
+                  return { path: e.relPath, content: e.content, encoding: 'utf8' };
+                });
+                var extracted = extractMagpieSkillsFromFileEntries(normalized, ctx.store, {
+                  allowDirectSkillFolders: true,
+                  includeInlineLibrarySkills: true
+                });
+                buildDiffEnrichedList(extracted.skills || []);
+                mState.scanMeta = {
+                  label: '拖入目录解析完成（发现 ' + mState.discovered.length + ' 个 Skills）',
+                  subLabel: '拖拽目录导入',
+                  skippedCount: 0
+                };
+                refreshModalAll();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                mState.errorMsg = '读取拖入目录失败：' + ((err && err.message) || String(err));
+                refreshModalAll();
+              });
+            }
+
+            function runCloudMasterScan() {
+              var seq = ++mState.scanSeq;
+              var servers = getState().servers || [];
+              var targetSrv = servers.find(function (s) { return s.id === mState.cloudServerId; }) || resolveDefaultMagpieServer();
+              mState.loading = true;
+              mState.loadingText = '正在从云端 Magpie 备份主库 (master) 拉取并提取 Skills …';
+              mState.errorMsg = '';
+              refreshModalAll();
+
+              callFetchMagpieMasterSnapshot(targetSrv).then(function (res) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                var snap = (res && res.snapshot && typeof res.snapshot === 'object') ? res.snapshot : (res || {});
+                var rawFiles = Array.isArray(snap.files)
+                  ? snap.files
+                  : (Array.isArray(res && res.files) ? res.files : null);
+
+                if (!rawFiles) {
+                  var fMap = snap.fileMap || (res && res.fileMap);
+                  if (fMap && typeof fMap === 'object') {
+                    rawFiles = Object.keys(fMap).map(function (k) {
+                      var val = fMap[k];
+                      if (val && typeof val === 'object' && val.content !== undefined) {
+                        return { path: k, content: val.content, encoding: val.encoding || 'utf8' };
+                      }
+                      return { path: k, content: String(val == null ? '' : val), encoding: 'utf8' };
+                    });
+                  }
+                }
+
+                var extractedSkills = Array.isArray(snap.skills)
+                  ? snap.skills
+                  : extractMagpieSkillsFromFileEntries(rawFiles || [], ctx.store, {
+                      allowDirectSkillFolders: false,
+                      includeInlineLibrarySkills: true
+                    }).skills;
+
+                buildDiffEnrichedList(extractedSkills);
+                var revText = snap.revision ? ('rev ' + snap.revision) : 'master';
+                mState.scanMeta = {
+                  label: '云端 Magpie 主库提取完成（发现 ' + mState.discovered.length + ' 个 Skills）',
+                  subLabel: ((targetSrv && targetSrv.name) ? (targetSrv.name + ' · ') : '') + 'master (' + revText + ')',
+                  skippedCount: 0
+                };
+                refreshModalAll();
+              }).catch(function (err) {
+                if (mState.disposed || seq !== mState.scanSeq) return;
+                mState.loading = false;
+                mState.discovered = [];
+                mState.selectedMap = {};
+                mState.scanMeta = null;
+                mState.errorMsg = (err && err.message) || '从云端 Magpie 主库提取失败';
+                refreshModalAll();
+              });
+            }
+
+            function switchSource(nextSrc) {
+              if (!nextSrc || mState.source === nextSrc) return;
+              mState.scanSeq++;
+              mState.source = nextSrc;
+              mState.loading = false;
+              mState.errorMsg = '';
+              mState.discovered = [];
+              mState.selectedMap = {};
+              mState.scanMeta = null;
+              mState.searchQuery = '';
+              if (searchInput) searchInput.value = '';
+              refreshModalAll();
+              if (nextSrc === 'deployer') {
+                runDeployerScan(true);
+              } else if (nextSrc === 'cloud') {
+                runCloudMasterScan();
+              }
+            }
+
+            function confirmBatchImport() {
+              if (mState.importing || mState.loading) return;
+              var selectedPayloads = mState.discovered
+                .filter(function (sk) { return Boolean(mState.selectedMap[sk.slug]); })
+                .map(function (sk) {
+                  return {
+                    slug: sk.slug,
+                    name: sk.name || sk.slug,
+                    version: sk.version || '1.0.0',
+                    description: sk.description || '',
+                    tags: sk.tags || ['magpie'],
+                    files: sk.files || []
+                  };
+                });
+
+              if (selectedPayloads.length === 0) {
+                ctx.ui.toast('请至少勾选 1 个需要导入的 Magpie Skill', 'info');
+                return;
+              }
+
+              mState.importing = true;
+              renderListAndFooter();
+
+              try {
+                upsertSkillsToStore(ctx.store, selectedPayloads);
+                closeModal();
+                uiState.activeTab = 'library';
+                renderAll();
+                ctx.ui.toast('已从 Magpie 导入 ' + selectedPayloads.length + ' 个 Skills 至本方技能库，已自动同步至服务端', 'success', 4000);
+              } catch (err) {
+                mState.importing = false;
+                renderListAndFooter();
+                ctx.ui.toast('导入失败：' + ((err && err.message) || String(err)), 'error');
+              }
+            }
+
+            // IME-safe search filter binding
+            if (searchInput) {
+              var flushModalSearch = function () {
+                mState.searchQuery = searchInput.value || '';
+                renderListAndFooter();
+              };
+              searchInput.addEventListener('input', function (e) {
+                mState.searchQuery = searchInput.value || '';
+                if (e && e.isComposing) return;
+                flushModalSearch();
+              });
+              searchInput.addEventListener('compositionend', function () {
+                flushModalSearch();
+              });
+            }
+
+            if (dirInput) {
+              dirInput.addEventListener('change', function () {
+                if (!dirInput.files || !dirInput.files.length) return;
+                var picked = Array.prototype.slice.call(dirInput.files);
+                dirInput.value = '';
+                runBrowserFolderFilesScan(picked);
+              });
+            }
+
+            bodyEl.addEventListener('click', function (ev) {
+              var t = ev.target;
+              if (!t) return;
+
+              var srcBtn = t.closest('[data-mg-source]');
+              if (srcBtn) {
+                switchSource(srcBtn.getAttribute('data-mg-source'));
+                return;
+              }
+
+              var switchBtn = t.closest('[data-mg-switch-src]');
+              if (switchBtn) {
+                switchSource(switchBtn.getAttribute('data-mg-switch-src'));
+                return;
+              }
+
+              var selBtn = t.closest('[data-mg-sel]');
+              if (selBtn) {
+                var mode = selBtn.getAttribute('data-mg-sel');
+                if (mode === 'all') {
+                  var targets = mState.searchQuery.trim() ? getFilteredDiscovered() : mState.discovered;
+                  targets.forEach(function (sk) { mState.selectedMap[sk.slug] = true; });
+                } else if (mode === 'changed') {
+                  mState.discovered.forEach(function (sk) {
+                    mState.selectedMap[sk.slug] = (sk.diffStatus === 'new' || sk.diffStatus === 'updated');
+                  });
+                } else if (mode === 'none') {
+                  mState.selectedMap = {};
+                }
+                renderListAndFooter();
+                return;
+              }
+
+              var actBtn = t.closest('[data-mg-act]');
+              if (actBtn) {
+                var act = actBtn.getAttribute('data-mg-act');
+                if (act === 'scan-deployer') {
+                  runDeployerScan(false);
+                } else if (act === 'pick-folder') {
+                  if (dirInput) dirInput.click();
+                } else if (act === 'scan-cloud') {
+                  runCloudMasterScan();
+                } else if (act === 'confirm-import') {
+                  confirmBatchImport();
+                } else if (act === 'close') {
+                  closeModal();
+                }
+                return;
+              }
+
+              var checkEl = t.closest('[data-mg-check]');
+              if (checkEl) {
+                var cSlug = checkEl.getAttribute('data-mg-check');
+                mState.selectedMap[cSlug] = Boolean(checkEl.checked);
+                renderListAndFooter();
+                return;
+              }
+
+              var rowEl = t.closest('[data-mg-row-slug]');
+              if (rowEl) {
+                var rSlug = rowEl.getAttribute('data-mg-row-slug');
+                mState.selectedMap[rSlug] = !mState.selectedMap[rSlug];
+                renderListAndFooter();
+              }
+            });
+
+            refreshModalAll();
+            if (mState.source === 'deployer') {
+              runDeployerScan(true);
+            } else if (mState.source === 'cloud') {
+              runCloudMasterScan();
+            }
+
+            return function onModalCleanup() {
+              mState.disposed = true;
+              mState.scanSeq++;
+            };
+          }
+        });
       }
 
       function bindDynamicControls() {
@@ -1752,6 +3294,15 @@
       function onContainerClick(ev) {
         var target = ev.target;
         if (!target || !container.contains(target)) return;
+
+        var skActBtn = target.closest('[data-sk-action]');
+        if (skActBtn) {
+          var skAction = skActBtn.getAttribute('data-sk-action');
+          if (skAction === 'open-magpie-import') {
+            openMagpieSkillImportModal();
+            return;
+          }
+        }
 
         var tabBtn = target.closest('[data-sk-tab]');
         if (tabBtn) {
@@ -1936,10 +3487,18 @@
           uiState.activeTab = tab;
           renderAll();
         },
-        triggerLocalScan: triggerLocalScan
+        triggerLocalScan: triggerLocalScan,
+        openMagpieSkillImportModal: openMagpieSkillImportModal
       };
 
       renderAll();
+
+      if (ctx.routeParams && ctx.routeParams.openMagpieImport) {
+        var initialMagpieSrc = typeof ctx.routeParams.magpieSource === 'string'
+          ? ctx.routeParams.magpieSource
+          : '';
+        openMagpieSkillImportModal(initialMagpieSrc);
+      }
 
       return function cleanup() {
         container.removeEventListener('click', onContainerClick);

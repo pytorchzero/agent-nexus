@@ -45,7 +45,7 @@
     },
     {
       id: 'qwen',
-      name: '通义千问 Qwen (阿里云百炼)',
+      name: '通义千问（阿里云百炼）',
       shortName: '通义千问 / 阿里云百炼',
       badge: '国内直连低延迟',
       tone: 'cyan',
@@ -58,8 +58,8 @@
     },
     {
       id: 'siliconflow',
-      name: '硅基流动 (SiliconFlow)',
-      shortName: '硅基流动 SiliconFlow',
+      name: '硅基流动',
+      shortName: '硅基流动',
       badge: '开源模型聚合',
       tone: 'violet',
       protocol: 'openai',
@@ -123,8 +123,8 @@
     },
     {
       id: 'zhipu',
-      name: '智谱清言 (GLM BigModel)',
-      shortName: '智谱 GLM',
+      name: '智谱清言',
+      shortName: '智谱清言',
       badge: 'GLM-4.5',
       tone: 'emerald',
       protocol: 'openai',
@@ -171,11 +171,11 @@
   var QUICK_BANNER_PRESETS = [
     { id: 'deepseek', label: 'DeepSeek' },
     { id: 'qwen', label: '通义千问 / 阿里云百炼' },
-    { id: 'siliconflow', label: '硅基流动 SiliconFlow' },
+    { id: 'siliconflow', label: '硅基流动' },
     { id: 'openai', label: 'OpenAI' },
     { id: 'gemini', label: 'Google Gemini' },
     { id: 'anthropic', label: 'Anthropic Claude' },
-    { id: 'kimi', label: 'Kimi / 智谱 GLM' }
+    { id: 'kimi', label: 'Kimi / 智谱清言' }
   ];
 
   var PROTOCOL_META = {
@@ -284,7 +284,7 @@
     {
       id: 'copilot',
       emoji: '💬',
-      title: '自由运维问答 Copilot',
+      title: '自由运维问答',
       shortLabel: '自由运维问答',
       icon: 'chat',
       tone: 'neutral',
@@ -309,7 +309,7 @@
     '请给出可直接复制执行的完整 Linux 修复命令',
     '修复完成后如何通过命令行与健康检查验证已恢复？',
     '如何修改 systemd 配置或环境变量防止该问题再次发生？',
-    '请帮我总结一份简明的故障根因 (RCA) 说明'
+    '请帮我总结一份简明的故障根因说明'
   ];
 
   /* ==========================================================================
@@ -1833,7 +1833,7 @@
               '</button>' +
               '<button type="button" class="wb-btn wb-btn-sm" data-aid-copy-full-report>' +
                 '<span class="material-symbols-outlined">content_copy</span>' +
-                '<span>复制完整报告 (Markdown)</span>' +
+                '<span>复制诊断报告</span>' +
               '</button>' +
               '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-aid-new-session title="清空当前对话并开启新会话">' +
                 '<span class="material-symbols-outlined">close</span>' +
@@ -2014,7 +2014,7 @@
                   '<div class="aid-prov-v">' + keyBadgeHtml + '</div>' +
                 '</div>' +
                 '<div class="aid-prov-kv">' +
-                  '<span class="aid-prov-k">当前推理模型 (Model)</span>' +
+                  '<span class="aid-prov-k">当前推理模型</span>' +
                   '<div class="aid-prov-v">' + modelControlHtml + '</div>' +
                 '</div>' +
               '</div>' +
@@ -2481,13 +2481,13 @@
 
                 '<div class="aid-form-grid-2">' +
                   '<div class="wb-field">' +
-                    '<label class="wb-label"><span>默认推理模型 (Model ID)</span></label>' +
+                    '<label class="wb-label"><span>默认模型标识</span></label>' +
                     '<input type="text" class="wb-input wb-mono" data-m-model value="' + esc(draft.model) + '" placeholder="deepseek-chat" spellcheck="false" />' +
                     '<div class="aid-model-chips">' + buildRecommendedChipsHtml() + '</div>' +
                   '</div>' +
                   '<div class="wb-field">' +
                     '<label class="wb-label">' +
-                      '<span>采样温度 Temperature (0.0 - 1.0)</span>' +
+                      '<span>采样温度 (0.0 - 1.0)</span>' +
                       '<span class="wb-hint wb-mono" data-m-temp-label>' + Number(draft.temperature).toFixed(1) + '</span>' +
                     '</label>' +
                     '<input type="number" class="wb-input wb-mono" data-m-temp min="0" max="1" step="0.1" value="' + esc(draft.temperature) + '" />' +
@@ -3488,7 +3488,7 @@
   global.MCPRelay.registerPage({
     id: 'ai-doctor',
     group: 'extensions',
-    title: 'AI 智能诊断',
+    title: '智能诊断',
     enTitle: 'AI Ops & Diagnostics',
     description: '多模型 AI 运维诊断工作台：一键排查部署失败、MCP 握手报错、Linux 内存/Swap 瓶颈与密钥安全隐患',
     icon: 'psychology',

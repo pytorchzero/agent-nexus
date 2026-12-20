@@ -912,12 +912,12 @@
             '<div class="pg-tabs-list" role="tablist">' +
               '<button type="button" role="tab" class="pg-tab-btn' + (uiState.activeTab === 'playground' ? ' is-active' : '') + '" data-pg-tab="playground" aria-selected="' + (uiState.activeTab === 'playground' ? 'true' : 'false') + '">' +
                 '<span class="material-symbols-outlined" style="font-size:16px">science</span>' +
-                '<span>工具实验室 Playground</span>' +
+                '<span>工具调试台</span>' +
                 '<span class="pg-tab-count">' + totalTools + '</span>' +
               '</button>' +
               '<button type="button" role="tab" class="pg-tab-btn' + (uiState.activeTab === 'cron' ? ' is-active' : '') + '" data-pg-tab="cron" aria-selected="' + (uiState.activeTab === 'cron' ? 'true' : 'false') + '">' +
                 '<span class="material-symbols-outlined" style="font-size:16px">schedule</span>' +
-                '<span>定时任务编排 Cron</span>' +
+                '<span>定时任务编排</span>' +
                 '<span class="pg-tab-count">' + cronCount + '</span>' +
               '</button>' +
             '</div>' +
@@ -1074,7 +1074,7 @@
                 '</div>' +
                 '<div class="pg-nav-group-right">' +
                   '<span class="pg-nav-count">' + tools.length + '</span>' +
-                  '<button type="button" class="pg-nav-refresh-btn" data-pg-inspect-mcp="' + esc(mcp.id) + '" title="刷新能力 (tools/list)"' + (isInspecting ? ' disabled' : '') + '>' +
+                  '<button type="button" class="pg-nav-refresh-btn" data-pg-inspect-mcp="' + esc(mcp.id) + '" title="刷新工具列表"' + (isInspecting ? ' disabled' : '') + '>' +
                     '<span class="material-symbols-outlined' + (isInspecting ? ' wb-spin' : '') + '" style="font-size:14px">refresh</span>' +
                   '</button>' +
                 '</div>' +
@@ -1378,7 +1378,7 @@
                     : '点击左侧任意服务器 / MCP 下的工具即可自动生成参数表单并执行调用。') +
                 '</div>' +
                 (fallbackMcp
-                  ? '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" style="margin-top:8px" data-pg-inspect-mcp="' + esc(fallbackMcp.id) + '"><span class="material-symbols-outlined">refresh</span><span>刷新能力 (tools/list)</span></button>'
+                  ? '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" style="margin-top:8px" data-pg-inspect-mcp="' + esc(fallbackMcp.id) + '"><span class="material-symbols-outlined">refresh</span><span>刷新工具列表</span></button>'
                   : '') +
               '</div>' +
             '</div>';
@@ -1415,7 +1415,7 @@
               '<div class="wb-segmented" role="tablist" aria-label="参数输入模式">' +
                 '<button type="button" class="wb-segmented-item' + (uiState.inputMode === 'form' ? ' is-active' : '') + '" data-pg-mode="form">' +
                   '<span class="material-symbols-outlined" style="font-size:14px">tune</span>' +
-                  '<span>可视化表单 Form</span>' +
+                  '<span>可视化表单</span>' +
                 '</button>' +
                 '<button type="button" class="wb-segmented-item' + (uiState.inputMode === 'json' ? ' is-active' : '') + '" data-pg-mode="json">' +
                   '<span class="material-symbols-outlined" style="font-size:14px">code</span>' +
@@ -1429,7 +1429,7 @@
               '<div class="pg-action-left">' +
                 '<button type="button" class="wb-btn wb-btn-primary" data-pg-action="run-tool"' + (uiState.runningTool ? ' disabled' : '') + '>' +
                   '<span class="material-symbols-outlined' + (uiState.runningTool ? ' wb-spin' : '') + '">' + (uiState.runningTool ? 'progress_activity' : 'play_arrow') + '</span>' +
-                  '<span>' + (uiState.runningTool ? '正在调用…' : '执行调用 Run') + '</span>' +
+                  '<span>' + (uiState.runningTool ? '正在调用…' : '执行调用') + '</span>' +
                 '</button>' +
                 '<button type="button" class="wb-btn" data-pg-action="reset-args">' +
                   '<span class="material-symbols-outlined">restart_alt</span>' +
@@ -1462,7 +1462,7 @@
             '<div class="pg-panel">' +
               '<div class="pg-resp-head">' +
                 '<div class="pg-resp-meta">' +
-                  '<span class="pg-resp-title">调用响应 Response</span>' +
+                  '<span class="pg-resp-title">调用响应</span>' + +
                   '<span class="wb-badge wb-badge-cyan"><span class="material-symbols-outlined wb-spin" style="font-size:13px">progress_activity</span><span>调用中…</span></span>' +
                 '</div>' +
               '</div>' +
@@ -1478,13 +1478,13 @@
             '<div class="pg-panel">' +
               '<div class="pg-resp-head">' +
                 '<div class="pg-resp-meta">' +
-                  '<span class="pg-resp-title">调用响应 Response</span>' +
+                  '<span class="pg-resp-title">调用响应</span>' + +
                   '<span class="wb-badge wb-badge-neutral">等待执行</span>' +
                 '</div>' +
               '</div>' +
               '<div class="pg-resp-idle">' +
                 '<span class="material-symbols-outlined" style="font-size:22px">bolt</span>' +
-                '<span>配置上方参数后点击「执行调用 Run」或按 <span class="wb-kbd">Ctrl+Enter</span> 发起调试</span>' +
+                '<span>配置上方参数后点击「执行调用」或按 <span class="wb-kbd">Ctrl+Enter</span> 发起调试</span>' +
               '</div>' +
             '</div>';
           return;
@@ -1530,7 +1530,7 @@
           '<div class="pg-panel">' +
             '<div class="pg-resp-head">' +
               '<div class="pg-resp-meta">' +
-                '<span class="pg-resp-title">调用响应 Response</span>' +
+                '<span class="pg-resp-title">调用响应</span>' +
                 statusBadgeHtml +
                 '<span class="wb-badge wb-badge-neutral wb-mono">' + esc(String(resp.latencyMs != null ? resp.latencyMs : 0)) + ' ms</span>' +
                 '<span class="wb-hint wb-mono">' + esc(resp.mcpName + ' :: ' + resp.toolName + ' · ' + formatTimeHms(resp.ts)) + '</span>' +
@@ -1590,7 +1590,7 @@
                 '</div>' +
                 '<button type="button" class="wb-btn wb-btn-sm" data-pg-replay="' + esc(item.id) + '" title="载入此条调用的工具与参数">' +
                   '<span class="material-symbols-outlined" style="font-size:14px">restart_alt</span>' +
-                  '<span>重放 Replay</span>' +
+                  '<span>重放</span>' +
                 '</button>' +
               '</div>' +
             '</div>'
@@ -1749,7 +1749,7 @@
           var isRunning = Boolean(uiState.runningCronIds[job.id]);
           var isExpanded = Boolean(uiState.expandedCronOutputs[job.id]);
           var lastTone = job.lastStatus === 'ok' ? 'emerald' : (job.lastStatus === 'error' ? 'rose' : 'neutral');
-          var lastLabel = job.lastStatus === 'ok' ? '正常 OK' : (job.lastStatus === 'error' ? '异常 ERROR' : '待执行');
+          var lastLabel = job.lastStatus === 'ok' ? '正常' : (job.lastStatus === 'error' ? '异常' : '待执行');
 
           var pipelineHtml = steps.length === 0
             ? '<span class="wb-hint">尚未配置执行步骤</span>'
@@ -1806,7 +1806,7 @@
                   '</label>' +
                   '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-pg-run-cron="' + esc(job.id) + '"' + (isRunning ? ' disabled' : '') + '>' +
                     '<span class="material-symbols-outlined' + (isRunning ? ' wb-spin' : '') + '">' + (isRunning ? 'progress_activity' : 'play_arrow') + '</span>' +
-                    '<span>' + (isRunning ? '执行中…' : '立即执行 Run Now') + '</span>' +
+                    '<span>' + (isRunning ? '执行中…' : '立即执行') + '</span>' +
                   '</button>' +
                   '<button type="button" class="wb-btn wb-btn-sm" data-pg-edit-cron="' + esc(job.id) + '">' +
                     '<span class="material-symbols-outlined">edit_note</span>' +
@@ -2025,7 +2025,7 @@
         btn.disabled = isLoading;
         btn.innerHTML =
           '<span class="material-symbols-outlined' + (isLoading ? ' wb-spin' : '') + '">' + (isLoading ? 'progress_activity' : 'play_arrow') + '</span>' +
-          '<span>' + (isLoading ? '正在调用…' : '执行调用 Run') + '</span>';
+          '<span>' + (isLoading ? '正在调用…' : '执行调用') + '</span>';
       }
 
       async function syncCronJobsFromRemote(options) {
@@ -2336,13 +2336,13 @@
                           : '<input type="text" class="wb-input wb-mono" data-step-mcp-slug="' + idx + '" value="' + esc(step.mcpSlug) + '" placeholder="当前节点暂无已部署 MCP，可手动输入 slug" />') +
                       '</div>' +
                       '<div class="pg-modal-field">' +
-                        '<label>调用工具 Tool</label>' +
+                        '<label>调用工具</label>' +
                         toolControlHtml +
                       '</div>' +
                     '</div>' +
                     '<div class="pg-modal-field">' +
                       '<label>' +
-                        '<span>工具参数 JSON (arguments)</span>' +
+                        '<span>调用参数 (JSON)</span>' +
                         '<span class="pg-json-status ' + (jsonOk ? 'is-ok' : 'is-err') + '" data-step-json-status="' + idx + '">' +
                           (jsonOk ? '✓ 合法 JSON' : ('✕ ' + esc(jsonCheck.ok ? '必须为 JSON 对象' : jsonCheck.error))) +
                         '</span>' +
@@ -2834,7 +2834,7 @@
         renderResponseSlot();
 
         if (focusRunner) {
-          ctx.ui.toast('已载入历史调用参数，可直接点击「执行调用 Run」重放', 'info', 2400);
+          ctx.ui.toast('已载入历史调用参数，可直接点击「执行调用」重放', 'info', 2400);
           var runnerEl = container.querySelector('#pg-runner-slot');
           if (runnerEl && typeof runnerEl.scrollIntoView === 'function') {
             runnerEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

@@ -27,6 +27,34 @@
   var idleEventsBound = false;
   var gateEl = null;
 
+  function getI18n() {
+    return global.MCPRelayI18n || (global.MCPRelay && global.MCPRelay.i18n) || null;
+  }
+
+  function isEn() {
+    var i18n = getI18n();
+    if (i18n && typeof i18n.getLang === 'function') {
+      return i18n.getLang() === 'en-US';
+    }
+    var st = global.MCPRelay && global.MCPRelay.store;
+    if (st && typeof st.getState === 'function') {
+      var state = st.getState();
+      if (state && state.settings && state.settings.language === 'en-US') return true;
+    }
+    return false;
+  }
+
+  function tr(zhText, enText) {
+    return isEn() ? enText : zhText;
+  }
+
+  function locText(str) {
+    if (!str) return '';
+    var i18n = getI18n();
+    if (!i18n) return String(str);
+    return isEn() ? i18n.toEn(String(str)) : i18n.cleanZh(String(str));
+  }
+
   function onLock(cb) {
     if (typeof cb !== 'function') return function () {};
     if (lockListeners.indexOf(cb) === -1) {
@@ -208,10 +236,10 @@
     var cleanUser = String(username || '').trim() || 'admin';
     var cleanPass = String(password || '');
     if (cleanUser.length < 2) {
-      return Promise.reject(new Error('用户名至少需要 2 个字符'));
+      return Promise.reject(new Error(tr('用户名至少需要 2 个字符', 'Username must be at least 2 characters')));
     }
     if (cleanPass.length < 6) {
-      return Promise.reject(new Error('登录密码长度至少需要 6 位'));
+      return Promise.reject(new Error(tr('登录密码长度至少需要 6 位', 'Password must be at least 6 characters')));
     }
 
     return global.fetch('/api/auth/setup', {
@@ -221,7 +249,10 @@
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok || !data || !data.ok || !data.token) {
-          throw new Error((data && (data.error || data.message)) || ('初始化管理员失败 (HTTP ' + res.status + ')'));
+          throw new Error(
+            locText(data && (data.error || data.message)) ||
+            (tr('初始化管理员失败', 'Failed to initialize admin account') + ' (HTTP ' + res.status + ')')
+          );
         }
         if (global.MCPRelay.publicInfo) {
           global.MCPRelay.publicInfo.initialized = true;
@@ -238,7 +269,7 @@
     var cleanUser = String(username || '').trim();
     var cleanPass = String(password || '');
     if (!cleanUser || !cleanPass) {
-      return Promise.reject(new Error('请输入管理员用户名与登录密码'));
+      return Promise.reject(new Error(tr('请输入管理员用户名与登录密码', 'Please enter admin username and password')));
     }
 
     return global.fetch('/api/auth/login', {
@@ -248,7 +279,10 @@
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok || !data || !data.ok || !data.token) {
-          throw new Error((data && (data.error || data.message)) || ('登录验证失败 (HTTP ' + res.status + ')'));
+          throw new Error(
+            locText(data && (data.error || data.message)) ||
+            (tr('登录验证失败', 'Authentication failed') + ' (HTTP ' + res.status + ')')
+          );
         }
         var sess = saveSession(data, remember);
         return fetchGatewayInfo(sess.token).then(function () {
@@ -274,16 +308,19 @@
     var cleanNextUser = nextUser !== undefined && nextUser !== null ? String(nextUser).trim() : '';
 
     if (!cleanCur) {
-      return Promise.reject(new Error('请输入当前服务端登录密码'));
+      return Promise.reject(new Error(tr('请输入当前服务端登录密码', 'Please enter current server password')));
     }
     if (!cleanNextPass || cleanNextPass.length < 6) {
-      return Promise.reject(new Error('新登录密码长度至少需要 6 位'));
+      return Promise.reject(new Error(tr('新登录密码长度至少需要 6 位', 'New password must be at least 6 characters')));
     }
     if (cleanNextUser && cleanNextUser.length < 2) {
-      return Promise.reject(new Error('新用户名至少需要 2 个字符'));
+      return Promise.reject(new Error(tr('新用户名至少需要 2 个字符', 'New username must be at least 2 characters')));
     }
     if (isPreviewBypass()) {
-      return Promise.reject(new Error('当前为本地离线预览模式 (file://)，请通过部署后的服务端地址修改密码'));
+      return Promise.reject(new Error(tr(
+        '当前为本地离线预览模式 (file://)，请通过部署后的服务端地址修改密码',
+        'Offline preview mode (file://) — change password via the deployed server URL'
+      )));
     }
 
     var token = getSessionToken();
@@ -307,7 +344,10 @@
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok || !data || data.ok === false) {
-          throw new Error((data && (data.error || data.message)) || ('修改密码失败 (HTTP ' + res.status + ')'));
+          throw new Error(
+            locText(data && (data.error || data.message)) ||
+            (tr('修改密码失败', 'Failed to update password') + ' (HTTP ' + res.status + ')')
+          );
         }
         var existing = getSession();
         var updatedUser = data.username || cleanNextUser || (existing && existing.username) || 'admin';
@@ -348,7 +388,7 @@
       var mins = Number(st.getState().settings.autoLockMinutes) || 0;
       if (mins <= 0) return;
       if (Date.now() - lastActivityAt >= mins * 60 * 1000) {
-        lock('由于长时间无操作，工作台已自动锁定，请重新验证服务端身份');
+        lock(tr('由于长时间无操作，工作台已自动锁定，请重新验证服务端身份', 'Workbench auto-locked due to inactivity. Please re-authenticate.'));
       }
     }, 15000);
   }
@@ -411,6 +451,15 @@
       '  display: flex;',
       '  flex-direction: column;',
       '  gap: 20px;',
+      '}',
+      '.wb-auth-card-lang {',
+      '  position: absolute;',
+      '  top: 14px;',
+      '  right: 14px;',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '  z-index: 2;',
       '}',
       'html[data-theme="light"] .wb-auth-card {',
       '  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);',
@@ -633,21 +682,54 @@
     screen.id = 'wb-auth-screen';
     gateEl = screen;
 
+    var draftState = null;
+
+    function captureDraft() {
+      var uEl = screen.querySelector('#auth-user');
+      var pEl = screen.querySelector('#auth-pass');
+      var p2El = screen.querySelector('#auth-pass2');
+      var remEl = screen.querySelector('input[name="remember"]');
+      if (!uEl && !pEl) return;
+      draftState = {
+        username: uEl ? uEl.value : '',
+        password: pEl ? pEl.value : '',
+        passwordConfirm: p2El ? p2El.value : '',
+        remember: remEl ? Boolean(remEl.checked) : true
+      };
+    }
+
     function getTheme() {
       return global.document.documentElement.getAttribute('data-theme') || 'light';
     }
 
     function render() {
+      var i18n = getI18n();
+      var enNow = isEn();
+      if (i18n && typeof i18n.setLang === 'function') {
+        global.document.documentElement.setAttribute('lang', enNow ? 'en-US' : 'zh-CN');
+        global.document.documentElement.setAttribute('data-lang', enNow ? 'en-US' : 'zh-CN');
+      }
       var isLight = getTheme() === 'light';
       var isSetup = Boolean(info && info.initialized === false);
       var nodeId = (info && info.nodeId) || (global.location && global.location.hostname) || 'mcp-relay-server';
       var serverVer = (info && info.version) || '2.0.0';
-      var savedUser = getLastUsername();
+      var savedUser = draftState ? draftState.username : getLastUsername();
+      var savedPass = draftState ? draftState.password : '';
+      var savedPass2 = draftState ? draftState.passwordConfirm : '';
+      var savedRemember = draftState ? draftState.remember : true;
 
-      var title = isSetup ? '初始化服务端管理员账号' : '登录 MCP Relay 服务端';
+      var title = isSetup
+        ? tr('初始化服务端管理员账号', 'Initialize Server Admin Account')
+        : tr('登录 MCP Relay 服务端', 'Sign In to MCP Relay Server');
       var subtitle = isSetup
-        ? '首次访问请创建主控服务端管理员凭据，密码经 PBKDF2-SHA256 加密存储于服务端'
-        : '同源直连主控服务端 · 验证身份后自动同步全部服务器与 MCP 状态';
+        ? tr(
+            '首次访问请创建主控服务端管理员凭据，密码经 PBKDF2-SHA256 加密存储于服务端',
+            'Create administrator credentials for first-time setup. Passwords are stored encrypted with PBKDF2-SHA256.'
+          )
+        : tr(
+            '同源直连主控服务端 · 验证身份后自动同步全部服务器与 MCP 状态',
+            'Same-origin connection to primary server · Authenticate to sync all nodes and MCP runtime states'
+          );
 
       var badgesHtml =
         '<div class="wb-auth-node-badges">' +
@@ -656,7 +738,7 @@
             escapeHtml(nodeId) +
           '</span>' +
           '<span class="wb-badge ' + (isSetup ? 'wb-badge-amber' : 'wb-badge-emerald') + ' wb-mono">' +
-            (isSetup ? '待初始化' : '同源已就绪') +
+            escapeHtml(isSetup ? tr('待初始化', 'Setup Required') : tr('同源已就绪', 'Same-Origin Ready')) +
           '</span>' +
         '</div>';
 
@@ -664,10 +746,10 @@
         ? '<div class="wb-auth-alert is-' + alertState.type + '">' +
             '<div class="wb-auth-alert-main">' +
               '<span class="material-symbols-outlined" style="font-size:16px;margin-top:1px">' + (alertState.type === 'error' ? 'error' : 'shield_lock') + '</span>' +
-              '<span>' + escapeHtml(alertState.text) + '</span>' +
+              '<span>' + escapeHtml(locText(alertState.text)) + '</span>' +
             '</div>' +
             (alertState.canRetry
-              ? '<button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" id="auth-retry-info-btn" style="flex-shrink:0;height:26px;padding:0 8px">重试</button>'
+              ? '<button type="button" class="wb-btn wb-btn-sm wb-btn-ghost" id="auth-retry-info-btn" style="flex-shrink:0;height:26px;padding:0 8px">' + escapeHtml(tr('重试', 'Retry')) + '</button>'
               : '') +
           '</div>'
         : '';
@@ -677,64 +759,72 @@
         formHtml =
           '<form class="wb-auth-form" id="wb-auth-form" autocomplete="off">' +
             '<div class="wb-auth-field">' +
-              '<label class="wb-auth-label" for="auth-user"><span>用户名</span><span class="wb-mono" style="font-size:11px;color:var(--text-muted)">服务端管理员</span></label>' +
-              '<input id="auth-user" name="username" class="wb-input" type="text" required minlength="2" placeholder="默认 admin" value="admin" />' +
+              '<label class="wb-auth-label" for="auth-user"><span>' + escapeHtml(tr('用户名', 'Username')) + '</span><span class="wb-mono" style="font-size:11px;color:var(--text-muted)">' + escapeHtml(tr('服务端管理员', 'Server Admin')) + '</span></label>' +
+              '<input id="auth-user" name="username" class="wb-input" type="text" required minlength="2" placeholder="' + escapeHtml(tr('默认 admin', 'Default: admin')) + '" value="' + escapeHtml(draftState ? savedUser : 'admin') + '" />' +
             '</div>' +
             '<div class="wb-auth-field">' +
-              '<label class="wb-auth-label" for="auth-pass"><span>设置登录密码</span><span id="auth-pw-hint" style="font-size:11px;color:var(--text-muted)">至少 6 位</span></label>' +
+              '<label class="wb-auth-label" for="auth-pass"><span>' + escapeHtml(tr('设置登录密码', 'Set Password')) + '</span><span id="auth-pw-hint" style="font-size:11px;color:var(--text-muted)">' + escapeHtml(tr('至少 6 位', 'Min 6 chars')) + '</span></label>' +
               '<div class="wb-auth-input-wrap">' +
-                '<input id="auth-pass" name="password" class="wb-input" type="password" required minlength="6" autocomplete="new-password" placeholder="输入至少 6 位登录密码" />' +
-                '<button type="button" class="wb-auth-eye" data-eye="auth-pass" tabindex="-1" aria-label="显示或隐藏密码"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
+                '<input id="auth-pass" name="password" class="wb-input" type="password" required minlength="6" autocomplete="new-password" placeholder="' + escapeHtml(tr('输入至少 6 位登录密码', 'Enter at least 6 characters')) + '" value="' + escapeHtml(savedPass) + '" />' +
+                '<button type="button" class="wb-auth-eye" data-eye="auth-pass" tabindex="-1" aria-label="' + escapeHtml(tr('显示或隐藏密码', 'Show or hide password')) + '"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
               '</div>' +
               '<div class="wb-auth-strength"><div class="wb-auth-strength-bar" id="auth-pw-bar"></div></div>' +
             '</div>' +
             '<div class="wb-auth-field">' +
-              '<label class="wb-auth-label" for="auth-pass2"><span>确认密码</span></label>' +
+              '<label class="wb-auth-label" for="auth-pass2"><span>' + escapeHtml(tr('确认密码', 'Confirm Password')) + '</span></label>' +
               '<div class="wb-auth-input-wrap">' +
-                '<input id="auth-pass2" name="passwordConfirm" class="wb-input" type="password" required minlength="6" autocomplete="new-password" placeholder="再次输入登录密码" />' +
-                '<button type="button" class="wb-auth-eye" data-eye="auth-pass2" tabindex="-1" aria-label="显示或隐藏确认密码"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
+                '<input id="auth-pass2" name="passwordConfirm" class="wb-input" type="password" required minlength="6" autocomplete="new-password" placeholder="' + escapeHtml(tr('再次输入登录密码', 'Re-enter password')) + '" value="' + escapeHtml(savedPass2) + '" />' +
+                '<button type="button" class="wb-auth-eye" data-eye="auth-pass2" tabindex="-1" aria-label="' + escapeHtml(tr('显示或隐藏确认密码', 'Show or hide confirm password')) + '"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
               '</div>' +
             '</div>' +
             '<div class="wb-auth-row-between">' +
-              '<label class="wb-auth-check"><input type="checkbox" name="remember" checked /><span>7 天内保持登录</span></label>' +
+              '<label class="wb-auth-check"><input type="checkbox" name="remember"' + (savedRemember ? ' checked' : '') + ' /><span>' + escapeHtml(tr('7 天内保持登录', 'Keep me signed in for 7 days')) + '</span></label>' +
             '</div>' +
             '<button type="submit" class="wb-btn wb-btn-primary wb-auth-submit"' + (busy ? ' disabled' : '') + '>' +
               '<span class="material-symbols-outlined" style="font-size:17px">shield_lock</span>' +
-              '<span>' + (busy ? '正在初始化服务端凭据…' : '初始化管理员并进入工作台') + '</span>' +
+              '<span>' + escapeHtml(busy ? tr('正在初始化服务端凭据…', 'Initializing server credentials…') : tr('初始化管理员并进入工作台', 'Initialize Admin & Enter Workbench')) + '</span>' +
             '</button>' +
           '</form>';
       } else {
         formHtml =
           '<form class="wb-auth-form" id="wb-auth-form" autocomplete="on">' +
             '<div class="wb-auth-field">' +
-              '<label class="wb-auth-label" for="auth-user"><span>用户名</span></label>' +
-              '<input id="auth-user" name="username" class="wb-input" type="text" required autocomplete="username" placeholder="输入服务端管理员用户名" value="' + escapeHtml(savedUser) + '" />' +
+              '<label class="wb-auth-label" for="auth-user"><span>' + escapeHtml(tr('用户名', 'Username')) + '</span></label>' +
+              '<input id="auth-user" name="username" class="wb-input" type="text" required autocomplete="username" placeholder="' + escapeHtml(tr('输入服务端管理员用户名', 'Enter server admin username')) + '" value="' + escapeHtml(savedUser) + '" />' +
             '</div>' +
             '<div class="wb-auth-field">' +
-              '<label class="wb-auth-label" for="auth-pass"><span>登录密码</span></label>' +
+              '<label class="wb-auth-label" for="auth-pass"><span>' + escapeHtml(tr('登录密码', 'Password')) + '</span></label>' +
               '<div class="wb-auth-input-wrap">' +
-                '<input id="auth-pass" name="password" class="wb-input" type="password" required autocomplete="current-password" placeholder="输入服务端登录密码" />' +
-                '<button type="button" class="wb-auth-eye" data-eye="auth-pass" tabindex="-1" aria-label="显示或隐藏密码"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
+                '<input id="auth-pass" name="password" class="wb-input" type="password" required autocomplete="current-password" placeholder="' + escapeHtml(tr('输入服务端登录密码', 'Enter server password')) + '" value="' + escapeHtml(savedPass) + '" />' +
+                '<button type="button" class="wb-auth-eye" data-eye="auth-pass" tabindex="-1" aria-label="' + escapeHtml(tr('显示或隐藏密码', 'Show or hide password')) + '"><span class="material-symbols-outlined" style="font-size:16px">visibility</span></button>' +
               '</div>' +
             '</div>' +
             '<div class="wb-auth-row-between">' +
-              '<label class="wb-auth-check"><input type="checkbox" name="remember" checked /><span>7 天内保持登录</span></label>' +
-              '<span class="wb-mono" style="font-size:11px;color:var(--text-muted)">Same-Origin Auth</span>' +
+              '<label class="wb-auth-check"><input type="checkbox" name="remember"' + (savedRemember ? ' checked' : '') + ' /><span>' + escapeHtml(tr('7 天内保持登录', 'Keep me signed in for 7 days')) + '</span></label>' +
+              '<span class="wb-mono" style="font-size:11px;color:var(--text-muted)">' + escapeHtml(tr('同源认证', 'Same-Origin Auth')) + '</span>' +
             '</div>' +
             '<button type="submit" class="wb-btn wb-btn-primary wb-auth-submit"' + (busy ? ' disabled' : '') + '>' +
               '<span class="material-symbols-outlined" style="font-size:17px">key</span>' +
-              '<span>' + (busy ? '正在向服务端验证…' : '登录 MCP Relay 服务端') + '</span>' +
+              '<span>' + escapeHtml(busy ? tr('正在向服务端验证…', 'Authenticating with server…') : tr('登录 MCP Relay 服务端', 'Sign In to MCP Relay Server')) + '</span>' +
             '</button>' +
           '</form>';
       }
 
+      var langBtnLabel = enNow ? '中文' : 'EN';
+      var langBtnTip = enNow ? 'Switch to Simplified Chinese' : '切换为纯英文界面';
+
       screen.innerHTML =
         '<div class="wb-auth-topbar">' +
-          '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="auth-theme-btn" title="切换深色 / 浅色外观" style="width:34px;height:34px">' +
+          '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="auth-theme-btn" title="' + escapeHtml(tr('切换深色 / 浅色外观', 'Toggle Dark / Light Appearance')) + '" style="width:34px;height:34px">' +
             '<span class="material-symbols-outlined" style="font-size:16px">' + (isLight ? 'dark_mode' : 'light_mode') + '</span>' +
           '</button>' +
         '</div>' +
         '<div class="wb-auth-card" id="wb-auth-card">' +
+          '<div class="wb-auth-card-lang">' +
+            '<button type="button" class="wb-btn wb-btn-sm wb-lang-btn" id="auth-lang-btn" data-i18n-skip="true" title="' + escapeHtml(langBtnTip) + '" aria-label="' + escapeHtml(langBtnTip) + '" style="height:28px;padding:0 9px">' +
+              langBtnLabel +
+            '</button>' +
+          '</div>' +
           '<div class="wb-auth-brand">' +
             '<div class="wb-auth-logo"><span class="material-symbols-outlined" style="font-size:22px">hub</span></div>' +
             badgesHtml +
@@ -744,7 +834,7 @@
           alertHtml +
           formHtml +
           '<div class="wb-auth-footer">' +
-            '<span>PBKDF2-SHA256 · 服务端持久化认证</span>' +
+            '<span>' + escapeHtml(tr('PBKDF2-SHA256 · 服务端持久化认证', 'PBKDF2-SHA256 · Persistent Server Auth')) + '</span>' +
             '<span class="wb-mono">v' + escapeHtml(serverVer) + '</span>' +
           '</div>' +
         '</div>';
@@ -753,9 +843,26 @@
         global.MCPRelayIcons.hydrate(screen);
       }
 
+      var langBtn = screen.querySelector('#auth-lang-btn');
+      if (langBtn) {
+        langBtn.addEventListener('click', function () {
+          captureDraft();
+          var nextLang = isEn() ? 'zh-CN' : 'en-US';
+          if (st && typeof st.updateSettings === 'function') {
+            st.updateSettings({ language: nextLang });
+          }
+          var i18nApi = getI18n();
+          if (i18nApi && typeof i18nApi.setLang === 'function') {
+            i18nApi.setLang(nextLang);
+          }
+          render();
+        });
+      }
+
       var themeBtn = screen.querySelector('#auth-theme-btn');
       if (themeBtn) {
         themeBtn.addEventListener('click', function () {
+          captureDraft();
           var nextTheme = getTheme() === 'light' ? 'obsidian' : 'light';
           if (st && typeof st.updateSettings === 'function') {
             st.updateSettings({ themeVariant: nextTheme });
@@ -770,6 +877,7 @@
       if (retryBtn) {
         retryBtn.addEventListener('click', function () {
           if (busy) return;
+          captureDraft();
           busy = true;
           render();
           fetchPublicInfo().then(function (freshInfo) {
@@ -779,7 +887,12 @@
             render();
           }).catch(function (err) {
             busy = false;
-            alertState = { type: 'error', text: '无法连接同源服务端 /api/public-info：' + ((err && err.message) || '请检查服务是否运行'), canRetry: true };
+            alertState = {
+              type: 'error',
+              text: tr('无法连接同源服务端 /api/public-info：', 'Unable to connect to same-origin server /api/public-info: ') +
+                ((err && err.message) || tr('请检查服务是否运行', 'Check if server is running')),
+              canRetry: true
+            };
             render();
           });
         });
@@ -800,20 +913,24 @@
       var pwBar = screen.querySelector('#auth-pw-bar');
       var pwHint = screen.querySelector('#auth-pw-hint');
       if (pwInput && pwBar && pwHint) {
-        pwInput.addEventListener('input', function () {
+        var updateStrength = function () {
           var sc = passwordStrengthScore(pwInput.value);
           pwBar.style.width = sc + '%';
           if (sc < 40) {
             pwBar.style.background = 'var(--rose)';
-            pwHint.textContent = pwInput.value.length < 6 ? '至少 6 位' : '强度：偏弱';
+            pwHint.textContent = pwInput.value.length < 6
+              ? tr('至少 6 位', 'Min 6 chars')
+              : tr('强度：偏弱', 'Strength: Weak');
           } else if (sc < 75) {
             pwBar.style.background = 'var(--amber)';
-            pwHint.textContent = '强度：中等';
+            pwHint.textContent = tr('强度：中等', 'Strength: Medium');
           } else {
             pwBar.style.background = 'var(--emerald)';
-            pwHint.textContent = '强度：强';
+            pwHint.textContent = tr('强度：强', 'Strength: Strong');
           }
-        });
+        };
+        pwInput.addEventListener('input', updateStrength);
+        if (pwInput.value) updateStrength();
       }
 
       var form = screen.querySelector('#wb-auth-form');
@@ -821,6 +938,7 @@
         form.addEventListener('submit', function (ev) {
           ev.preventDefault();
           if (busy) return;
+          captureDraft();
           var fd = new FormData(form);
           var username = String(fd.get('username') || '').trim();
           var password = String(fd.get('password') || '');
@@ -834,7 +952,7 @@
           if (isSetup) {
             var confirmPw = String(fd.get('passwordConfirm') || '');
             if (password !== confirmPw) {
-              actionPromise = Promise.reject(new Error('两次输入的登录密码不一致'));
+              actionPromise = Promise.reject(new Error(tr('两次输入的登录密码不一致', 'Passwords do not match')));
             } else {
               actionPromise = submitServerSetup(username, password, remember);
             }
@@ -844,13 +962,17 @@
 
           actionPromise.then(function (sess) {
             busy = false;
+            draftState = null;
             unmountGateAndRestoreApp();
             if (typeof unlockCallback === 'function') {
               unlockCallback(sess);
             }
           }).catch(function (err) {
             busy = false;
-            alertState = { type: 'error', text: (err && err.message) || '服务端认证失败，请重试' };
+            alertState = {
+              type: 'error',
+              text: locText(err && err.message) || tr('服务端认证失败，请重试', 'Server authentication failed, please try again')
+            };
             render();
             var card = screen.querySelector('#wb-auth-card');
             if (card) {
@@ -946,7 +1068,8 @@
         renderServerLoginGate(
           null,
           null,
-          '连接服务端 /api/public-info 失败：' + ((err && err.message) || '请确认 MCP Relay 服务端正在运行')
+          tr('连接服务端 /api/public-info 失败：', 'Failed to reach /api/public-info: ') +
+            ((err && err.message) || tr('请确认 MCP Relay 服务端正在运行', 'Ensure MCP Relay Server is running'))
         );
         return null;
       });
@@ -962,7 +1085,9 @@
     for (var i = 0; i < cbs.length; i++) {
       try { cbs[i](reason); } catch (_) {}
     }
-    var msg = reason || '工作台已锁定，请重新输入服务端管理员密码';
+    var msg = reason
+      ? locText(reason)
+      : tr('工作台已锁定，请重新输入服务端管理员密码', 'Workbench locked. Please re-enter server admin password.');
     if (isPreviewBypass()) {
       renderServerLoginGate({ initialized: true, nodeId: 'local-preview', version: '2.0.0' }, msg, null);
       return;
@@ -977,7 +1102,7 @@
   }
 
   function logout(reason) {
-    lock(reason || '已安全退出登录');
+    lock(reason || tr('已安全退出登录', 'Signed out safely'));
   }
 
   function getAccountInfo() {

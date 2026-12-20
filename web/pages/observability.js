@@ -37,7 +37,7 @@
   var ALERT_CHANNELS = [
     {
       id: 'feishu',
-      label: '飞书 Feishu',
+      label: '飞书',
       shortLabel: '飞书',
       tone: 'cyan',
       placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
@@ -47,7 +47,7 @@
     },
     {
       id: 'dingtalk',
-      label: '钉钉 DingTalk',
+      label: '钉钉',
       shortLabel: '钉钉',
       tone: 'cyan',
       placeholder: 'https://oapi.dingtalk.com/robot/send?access_token=xxxxxxxxxxxxxxxx',
@@ -57,7 +57,7 @@
     },
     {
       id: 'wecom',
-      label: '企业微信 WeCom',
+      label: '企业微信',
       shortLabel: '企业微信',
       tone: 'emerald',
       placeholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx-xxxx-xxxx-xxxx',
@@ -97,8 +97,8 @@
     },
     {
       id: 'generic',
-      label: 'Generic Webhook',
-      shortLabel: 'Generic',
+      label: '通用 Webhook',
+      shortLabel: '通用',
       tone: 'neutral',
       placeholder: 'https://hooks.example.com/v1/mcp-relay/alerts',
       secretLabel: 'HMAC 签名密钥 / Bearer Token（可选）',
@@ -133,6 +133,14 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function isEnLang(ctx) {
+    if (window.MCPRelayI18n && typeof window.MCPRelayI18n.isEn === 'function') {
+      return window.MCPRelayI18n.isEn();
+    }
+    var st = ctx && ctx.store && typeof ctx.store.getState === 'function' ? ctx.store.getState() : null;
+    return Boolean(st && st.settings && st.settings.language === 'en-US');
   }
 
   function formatRelative(iso) {
@@ -238,10 +246,11 @@
     };
   }
 
-  function getStatusMeta(status) {
-    if (status === 'error') return { label: '错误 Error', shortLabel: 'Error', tone: 'rose' };
-    if (status === 'warn') return { label: '告警 Warn', shortLabel: 'Warn', tone: 'amber' };
-    return { label: '正常 OK', shortLabel: 'OK', tone: 'emerald' };
+  function getStatusMeta(status, ctx) {
+    var en = isEnLang(ctx);
+    if (status === 'error') return { label: en ? 'Error' : '错误', shortLabel: en ? 'Error' : '错误', tone: 'rose' };
+    if (status === 'warn') return { label: en ? 'Warn' : '告警', shortLabel: en ? 'Warn' : '告警', tone: 'amber' };
+    return { label: en ? 'OK' : '正常', shortLabel: en ? 'OK' : '正常', tone: 'emerald' };
   }
 
   function getChannelMeta(channel) {
@@ -958,9 +967,9 @@
                   '<div class="obs-card-sub">' + esc(activityMeta.rangeLabel) + ' · 按 12 个时间桶聚合统计</div>' +
                 '</div>' +
                 '<div class="obs-legend">' +
-                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-accent"></span>正常 OK</span>' +
-                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-amber"></span>告警 Warn</span>' +
-                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-rose"></span>错误 Error</span>' +
+                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-accent"></span>正常</span>' +
+                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-amber"></span>告警</span>' +
+                  '<span class="obs-legend-item"><span class="wb-dot wb-dot-rose"></span>错误</span>' +
                 '</div>' +
               '</div>' +
               '<div class="obs-chart-wrap">' + renderActivitySvg(filtered) + '</div>' +
@@ -1009,7 +1018,7 @@
 
         var rowsHtml = filtered.map(function (ev) {
           var typeMeta = getEventTypeMeta(ev.type);
-          var stMeta = getStatusMeta(ev.status);
+          var stMeta = getStatusMeta(ev.status, ctx);
           var ms = Number(ev.latencyMs) || 0;
           var latCls = ms >= 1000 ? ' is-rose' : (ms >= 150 ? ' is-amber' : '');
           return (
@@ -1058,11 +1067,11 @@
                     '<th>时间</th>' +
                     '<th>节点</th>' +
                     '<th>事件类型</th>' +
-                    '<th>触发者 Actor</th>' +
-                    '<th>目标 Target</th>' +
+                    '<th>触发者</th>' +
+                    '<th>调用目标</th>' +
                     '<th>状态</th>' +
                     '<th style="text-align:right">延迟</th>' +
-                    '<th>详情 Detail</th>' +
+                    '<th>详情</th>' +
                   '</tr>' +
                 '</thead>' +
                 '<tbody>' + rowsHtml + '</tbody>' +
@@ -1094,9 +1103,9 @@
 
         var statusPills = [
           { id: 'all', label: '全部' },
-          { id: 'ok', label: '正常 OK' },
-          { id: 'warn', label: '告警 Warn' },
-          { id: 'error', label: '错误 Error' }
+          { id: 'ok', label: '正常' },
+          { id: 'warn', label: '告警' },
+          { id: 'error', label: '错误' }
         ];
 
         return (
@@ -1119,7 +1128,7 @@
               '<select class="wb-select" data-obs-type-filter aria-label="按事件类型筛选">' +
                 '<option value="all"' + (uiState.typeFilter === 'all' ? ' selected' : '') + '>全部类型</option>' +
                 EVENT_TYPES.map(function (et) {
-                  return '<option value="' + esc(et.id) + '"' + (uiState.typeFilter === et.id ? ' selected' : '') + '>' + esc(et.label + ' ' + et.code) + '</option>';
+                  return '<option value="' + esc(et.id) + '"' + (uiState.typeFilter === et.id ? ' selected' : '') + '>' + esc(et.label) + '</option>';
                 }).join('') +
               '</select>' +
 
@@ -1341,12 +1350,10 @@
               '<div class="obs-tabs" role="tablist">' +
                 '<button type="button" class="obs-tab' + (uiState.activeTab === 'audit' ? ' is-active' : '') + '" role="tab" aria-selected="' + (uiState.activeTab === 'audit' ? 'true' : 'false') + '" data-obs-tab="audit">' +
                   '<span>审计与趋势</span>' +
-                  '<span class="obs-tab-en">Audit</span>' +
                   '<span class="obs-tab-count" data-obs-audit-count>' + eventsCount + '</span>' +
                 '</button>' +
                 '<button type="button" class="obs-tab' + (uiState.activeTab === 'alerts' ? ' is-active' : '') + '" role="tab" aria-selected="' + (uiState.activeTab === 'alerts' ? 'true' : 'false') + '" data-obs-tab="alerts">' +
                   '<span>Webhook 告警通道</span>' +
-                  '<span class="obs-tab-en">Alerts</span>' +
                   '<span class="obs-tab-count">' + enabledHooksCount + '/' + hooks.length + '</span>' +
                 '</button>' +
               '</div>' +
@@ -1438,7 +1445,7 @@
         if (!ev || !ctx.ui || typeof ctx.ui.openDrawer !== 'function') return;
 
         var typeMeta = getEventTypeMeta(ev.type);
-        var stMeta = getStatusMeta(ev.status);
+        var stMeta = getStatusMeta(ev.status, ctx);
         var rawJson = JSON.stringify(ev, null, 2);
 
         ctx.ui.openDrawer({
@@ -1458,25 +1465,25 @@
                   '<div class="obs-kv-val wb-mono">' + esc(formatTimestampShort(ev.ts)) + ' <span style="color:var(--text-muted)">(' + esc(formatRelative(ev.ts)) + ')</span></div>' +
                 '</div>' +
                 '<div class="obs-kv-box">' +
-                  '<div class="obs-kv-label">所属节点 Server</div>' +
+                  '<div class="obs-kv-label">所属节点</div>' +
                   '<div class="obs-kv-val wb-mono">' + esc(ev.serverName || ev.serverId || 'workbench') + '</div>' +
                 '</div>' +
                 '<div class="obs-kv-box">' +
-                  '<div class="obs-kv-label">事件类型 Type</div>' +
+                  '<div class="obs-kv-label">事件类型</div>' +
                   '<div class="obs-kv-val"><span class="wb-badge wb-badge-' + esc(typeMeta.tone) + '">' + esc(typeMeta.label) + ' · ' + esc(typeMeta.code) + '</span></div>' +
                 '</div>' +
                 '<div class="obs-kv-box">' +
-                  '<div class="obs-kv-label">触发者 Actor</div>' +
+                  '<div class="obs-kv-label">触发者</div>' +
                   '<div class="obs-kv-val wb-mono">' + esc(ev.actor || '-') + '</div>' +
                 '</div>' +
                 '<div class="obs-kv-box">' +
-                  '<div class="obs-kv-label">调用耗时 Latency</div>' +
+                  '<div class="obs-kv-label">调用耗时</div>' +
                   '<div class="obs-kv-val wb-mono">' + (Number(ev.latencyMs) || 0) + ' ms</div>' +
                 '</div>' +
               '</div>' +
 
               '<div style="margin-bottom:16px">' +
-                '<div class="obs-kv-label" style="margin-bottom:6px">事件摘要 Detail</div>' +
+                '<div class="obs-kv-label" style="margin-bottom:6px">事件摘要</div>' +
                 '<div style="padding:12px 14px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-default);font-size:13px;line-height:1.6;color:var(--text-primary);word-break:break-word">' +
                   esc(ev.detail || '无附加详情') +
                 '</div>' +
@@ -1605,7 +1612,7 @@
                   '</div>' +
 
                   '<div class="wb-field">' +
-                    '<label class="wb-label">渠道预设 Channel Preset</label>' +
+                    '<label class="wb-label">渠道预设</label>' +
                     '<div class="obs-channel-grid">' + channelOptsHtml + '</div>' +
                     '<div class="wb-hint" style="margin-top:2px">' + esc(chMeta.hint) + '</div>' +
                   '</div>' +

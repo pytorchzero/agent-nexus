@@ -10,18 +10,18 @@
   var DEFAULT_IGNORE_PATTERNS = '.git, node_modules, .venv, __pycache__, .DS_Store';
 
   var CATEGORIES = [
-    { id: 'appearance', label: '外观 Appearance' },
-    { id: 'general', label: '通用与连接 General' },
-    { id: 'cloud', label: '服务端与密码 Server' },
-    { id: 'deploy', label: '部署默认策略 Deploy' },
-    { id: 'security', label: '安全与数据管理 Security' },
-    { id: 'extensions', label: '子页面扩展注册表 Extensions' }
+    { id: 'appearance', label: '外观' },
+    { id: 'general', label: '通用与连接' },
+    { id: 'cloud', label: '服务端与密码' },
+    { id: 'deploy', label: '部署默认策略' },
+    { id: 'security', label: '安全与数据管理' },
+    { id: 'extensions', label: '子页面扩展注册表' }
   ];
 
   var THEME_VARIANTS = [
     {
       id: 'obsidian',
-      name: 'Obsidian 深邃暗黑',
+      name: '深邃暗黑',
       hex: '#0E1017',
       surface: '#0C0E15',
       dot: '#1B2030',
@@ -31,7 +31,7 @@
     },
     {
       id: 'carbon',
-      name: 'Carbon 暗夜炭黑',
+      name: '暗夜炭黑',
       hex: '#101013',
       surface: '#111216',
       dot: '#282930',
@@ -41,7 +41,7 @@
     },
     {
       id: 'plum',
-      name: 'Plum 微光紫黑',
+      name: '微光紫黑',
       hex: '#130F1D',
       surface: '#161124',
       dot: '#5B3FA8',
@@ -51,7 +51,7 @@
     },
     {
       id: 'light',
-      name: 'Daylight 清爽浅色',
+      name: '清爽浅色',
       hex: '#F1F4F9',
       surface: '#F8FAFC',
       dot: '#E2E8F0',
@@ -70,9 +70,9 @@
   ];
 
   var DENSITY_OPTIONS = [
-    { value: 'compact', label: '紧凑 Compact' },
-    { value: 'comfortable', label: '标准 Comfortable' },
-    { value: 'spacious', label: '宽松 Spacious' }
+    { value: 'compact', label: '紧凑' },
+    { value: 'comfortable', label: '标准' },
+    { value: 'spacious', label: '宽松' }
   ];
 
   var FONT_SIZE_OPTIONS = [
@@ -184,6 +184,14 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function isEnLang(ctx) {
+    if (window.MCPRelayI18n && typeof window.MCPRelayI18n.isEn === 'function') {
+      return window.MCPRelayI18n.isEn();
+    }
+    var st = ctx && ctx.store && typeof ctx.store.getState === 'function' ? ctx.store.getState() : null;
+    return Boolean(st && st.settings && st.settings.language === 'en-US');
   }
 
   function normalizeHex(val) {
@@ -303,10 +311,11 @@
     });
   }
 
-  function getPagesSignature(pages) {
-    return pages
+  function getPagesSignature(pages, ctx) {
+    var langTag = isEnLang(ctx) ? 'en' : 'zh';
+    return langTag + '::' + pages
       .map(function (p) {
-        return [p.id, p.group, p.title, p.shortcut, p.order].join(':');
+        return [p.id, p.group, p.title, p.enTitle, p.shortcut, p.order].join(':');
       })
       .join('|');
   }
@@ -1291,13 +1300,15 @@
 
   function renderAccentBarHtml(currentAccent, ctx) {
     var norm = normalizeHex(currentAccent) || '#22D3EE';
+    var en = isEnLang(ctx);
     var dots = ACCENT_PRESETS.map(function (a) {
       var active = norm === a.hex.toUpperCase();
+      var colorName = en ? a.en : a.name;
       return (
         '<button type="button" class="st-accent-dot' + (active ? ' is-active' : '') + '"' +
           ' data-accent-preset="' + a.hex + '"' +
-          ' title="' + safeEscape(ctx, a.name + ' (' + a.en + ') ' + a.hex) + '"' +
-          ' aria-label="' + safeEscape(ctx, a.name + ' ' + a.hex) + '"' +
+          ' title="' + safeEscape(ctx, colorName + ' ' + a.hex) + '"' +
+          ' aria-label="' + safeEscape(ctx, colorName + ' ' + a.hex) + '"' +
           ' aria-pressed="' + String(active) + '"' +
           ' style="background:' + a.hex + ';--swatch-hex:' + a.hex + ';">' +
           '<span class="material-symbols-outlined" style="color:' + (a.checkColor || '#061318') + ';">check</span>' +
@@ -1403,9 +1414,11 @@
   }
 
   function renderDefaultPageOptionsHtml(pages, currentDefault, ctx) {
+    var en = isEnLang(ctx);
     return pages.map(function (p) {
       var selected = p.id === currentDefault ? ' selected' : '';
-      var label = (p.title || p.id) + (p.enTitle ? ' · ' + p.enTitle : '') + ' (' + p.id + ')';
+      var pageTitle = en ? (p.enTitle || p.title || p.id) : (p.title || p.id);
+      var label = pageTitle + ' (' + p.id + ')';
       return '<option value="' + safeEscape(ctx, p.id) + '"' + selected + '>' + safeEscape(ctx, label) + '</option>';
     }).join('');
   }
@@ -1414,6 +1427,7 @@
     if (!pages.length) {
       return '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:20px;">暂无已注册子页面</td></tr>';
     }
+    var en = isEnLang(ctx);
     return pages.map(function (p) {
       var gm = GROUP_META[p.group] || { label: p.group || 'custom', tone: 'neutral' };
       var isHotExt = p.id === DEMO_EXT_ID || p.group === 'extensions';
@@ -1429,6 +1443,7 @@
       var actionBtn = isCurrent
         ? '<span style="font-size:12px;color:var(--text-muted);">当前页</span>'
         : '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-nav-page="' + safeEscape(ctx, p.id) + '">打开</button>';
+      var displayTitle = en ? (p.enTitle || p.title || p.id) : (p.title || p.id);
 
       return (
         '<tr>' +
@@ -1438,8 +1453,7 @@
             '<div class="st-page-cell">' +
               '<span class="material-symbols-outlined st-page-cell-icon">' + safeEscape(ctx, p.icon || 'widgets') + '</span>' +
               '<div>' +
-                '<div style="font-weight:500;">' + safeEscape(ctx, p.title || p.id) + '</div>' +
-                (p.enTitle ? '<div class="st-page-cell-sub">' + safeEscape(ctx, p.enTitle) + '</div>' : '') +
+                '<div style="font-weight:500;">' + safeEscape(ctx, displayTitle) + '</div>' +
               '</div>' +
             '</div>' +
           '</td>' +
@@ -1482,7 +1496,7 @@
         '<div class="st-callout-main">' +
           '<span class="material-symbols-outlined st-callout-icon">extension</span>' +
           '<div>' +
-            '<div class="st-callout-title">动态扩展能力实时演示（Live Plugin Mount）</div>' +
+            '<div class="st-callout-title">动态扩展能力实时演示</div>' +
             '<div class="st-callout-body">一键调用 <code class="wb-mono">window.MCPRelay.registerPage()</code> 将完整的「审计活动流」子页面热挂载进左侧边栏与命令面板，无需刷新或构建。</div>' +
           '</div>' +
         '</div>' +
@@ -2122,7 +2136,7 @@
       var activeCategory = requestedSection || 'appearance';
       var showAllSections = false; // Focused single-section view by default (Stitch v2)
       var exportMaskSecrets = settings.maskSecretsByDefault;
-      var lastPagesSig = getPagesSignature(pages);
+      var lastPagesSig = getPagesSignature(pages, ctx);
       var lastRouteSection = requestedSection;
       var scrollLockUntil = 0;
       var debounceTimers = {};
@@ -2179,7 +2193,7 @@
                 '<div class="st-row is-stack">' +
                   '<div>' +
                     '<div class="st-field-label">主题模式与变体</div>' +
-                    '<div class="st-field-desc">提供 3 款暗黑工作台变体与 1 款 Daylight 清爽浅色模式，支持顶栏一键切换</div>' +
+                    '<div class="st-field-desc">提供 3 款暗黑工作台变体与 1 款清爽浅色模式，支持顶栏一键切换</div>' +
                   '</div>' +
                   '<div class="st-theme-grid" data-role="theme-grid">' +
                     renderThemeSwatchesHtml(settings.themeVariant, ctx) +
@@ -2188,7 +2202,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<div class="st-field-label">主强调色 (Accent Color)</div>' +
+                    '<div class="st-field-label">主强调色</div>' +
                     '<div class="st-field-desc">用于激活状态指示、焦点边框与主要操作按钮，支持自定义色值</div>' +
                   '</div>' +
                   '<div class="st-row-control" data-role="accent-bar-wrap">' +
@@ -2198,7 +2212,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<div class="st-field-label">界面密度 (UI Density)</div>' +
+                    '<div class="st-field-label">界面密度</div>' +
                     '<div class="st-field-desc">调整表格行高、卡片内边距与列表紧凑度</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2208,7 +2222,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<div class="st-field-label">全局字号 (Global Font Size)</div>' +
+                    '<div class="st-field-label">全局字号</div>' +
                     '<div class="st-field-desc">调节界面正文与配置表单的基准字体大小</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2219,7 +2233,7 @@
                 '<div class="st-row is-stack">' +
                   '<div class="st-row-top">' +
                     '<div class="st-row-info">' +
-                      '<label class="st-field-label" for="st-mono-font-select">等宽字体 (Monospace Font)</label>' +
+                      '<label class="st-field-label" for="st-mono-font-select">等宽字体</label>' +
                       '<div class="st-field-desc">应用于日志流、命令终端与 JSON 配置编辑器</div>' +
                     '</div>' +
                     '<div class="st-row-control">' +
@@ -2248,7 +2262,7 @@
 
                 renderToggleRowHtml('sidebarCollapsed', '侧边栏默认收起', '保持左侧导航栏为紧凑图标模式，释放更多画布空间', settings.sidebarCollapsed, ctx) +
                 renderToggleRowHtml('showSparklines', '显示实时 Sparkline 趋势图', '在运行态卡片中展示延迟趋势微图表', settings.showSparklines, ctx) +
-                renderToggleRowHtml('reducedMotion', '减弱动态效果 (Reduced Motion)', '禁用过渡动画与微交互', settings.reducedMotion, ctx) +
+                renderToggleRowHtml('reducedMotion', '减弱动态效果', '禁用过渡动画与微交互', settings.reducedMotion, ctx) +
               '</section>' +
 
               '<!-- 2. 通用与连接 General -->' +
@@ -2261,7 +2275,7 @@
                 '<div class="st-row is-stack">' +
                   '<div class="st-row-top">' +
                     '<div class="st-row-info">' +
-                      '<div class="st-field-label">通信适配器模式 (Adapter Mode)</div>' +
+                      '<div class="st-field-label">通信适配器模式</div>' +
                       '<div class="st-field-desc">在内置仿真演示与真实远端 mcp-relay-agent 直连之间切换</div>' +
                     '</div>' +
                     '<div class="st-row-control">' +
@@ -2293,7 +2307,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-default-page">默认启动子页面 (Default Landing)</label>' +
+                    '<label class="st-field-label" for="st-default-page">默认启动子页面</label>' +
                     '<div class="st-field-desc">打开工作台时自动进入的首页，实时同步所有已注册子页面</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2305,12 +2319,12 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-lang-select">界面语言偏好 (Language)</label>' +
-                    '<div class="st-field-desc">设置工作台界面文案与技术术语语言</div>' +
+                    '<label class="st-field-label" for="st-lang-select">界面语言</label>' +
+                    '<div class="st-field-desc">选择工作台显示语言（纯简体中文或纯英文，互不混排）</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
                     '<select id="st-lang-select" class="wb-select st-control-w" data-setting-select="language">' +
-                      '<option value="zh-CN"' + (settings.language === 'zh-CN' ? ' selected' : '') + '>简体中文 / 技术术语英文</option>' +
+                      '<option value="zh-CN"' + (settings.language === 'zh-CN' ? ' selected' : '') + '>简体中文</option>' +
                       '<option value="en-US"' + (settings.language === 'en-US' ? ' selected' : '') + '>English</option>' +
                     '</select>' +
                   '</div>' +
@@ -2338,7 +2352,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-timeout">请求超时时间 (Request Timeout)</label>' +
+                    '<label class="st-field-label" for="st-timeout">请求超时时间</label>' +
                     '<div class="st-field-desc">远端 Agent 管理接口与心跳探测的最长等待时间</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2439,7 +2453,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<div class="st-field-label">默认 MCP 传输协议 (Default Transport)</div>' +
+                    '<div class="st-field-label">默认传输协议</div>' +
                     '<div class="st-field-desc">新建上传任务时自动选中的源服务通信方式</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2449,7 +2463,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-bridge-mode">默认协议桥接模式 (Bridge Mode)</label>' +
+                    '<label class="st-field-label" for="st-bridge-mode">默认协议桥接模式</label>' +
                     '<div class="st-field-desc">将本地 stdio 服务自动转换或透传为远端网络端点</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2463,7 +2477,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-proc-mgr">默认进程管理器 (Process Manager)</label>' +
+                    '<label class="st-field-label" for="st-proc-mgr">默认进程管理器</label>' +
                     '<div class="st-field-desc">远端服务器托管 MCP 守护进程时默认采用的运行时</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2481,7 +2495,7 @@
                 '<div class="st-row is-stack">' +
                   '<div class="st-row-top">' +
                     '<div class="st-row-info">' +
-                      '<label class="st-field-label" for="st-ignore-patterns">上传忽略规则 (Ignore Patterns)</label>' +
+                      '<label class="st-field-label" for="st-ignore-patterns">上传忽略规则</label>' +
                       '<div class="st-field-desc">使用逗号或换行分隔，上传本地目录时自动排除这些路径以缩减传输体积</div>' +
                     '</div>' +
                     '<div class="st-row-control">' +
@@ -2521,7 +2535,7 @@
 
                 '<div class="st-row">' +
                   '<div class="st-row-info">' +
-                    '<label class="st-field-label" for="st-idle-notice">会话空闲自动锁屏 (Auto Lock)</label>' +
+                    '<label class="st-field-label" for="st-idle-notice">会话空闲自动锁屏</label>' +
                     '<div class="st-field-desc">长时间无操作时自动清空当前会话并返回登录门禁界面</div>' +
                   '</div>' +
                   '<div class="st-row-control">' +
@@ -2623,7 +2637,7 @@
 
                 '<div class="st-row is-stack">' +
                   '<div>' +
-                    '<div class="st-field-label">已注册子页面 (Page Registry)</div>' +
+                    '<div class="st-field-label">已注册子页面</div>' +
                     '<div class="st-field-desc">实时同步左侧边栏与命令面板中激活的内置模块与运行时扩展</div>' +
                   '</div>' +
                   '<div class="st-table-wrap">' +
@@ -2631,8 +2645,8 @@
                       '<thead>' +
                         '<tr>' +
                           '<th>ID</th>' +
-                          '<th>分组 Group</th>' +
-                          '<th>页面标题 Title</th>' +
+                          '<th>分组</th>' +
+                          '<th>页面标题</th>' +
                           '<th>快捷键</th>' +
                           '<th>排序</th>' +
                           '<th>状态</th>' +
@@ -2743,7 +2757,7 @@
 
       function refreshRegistryUI(nextSettings) {
         var curPages = getSortedPages(ctx);
-        var curSig = getPagesSignature(curPages);
+        var curSig = getPagesSignature(curPages, ctx);
         var mountedNow = curPages.some(function (p) { return p.id === DEMO_EXT_ID; });
 
         var extCountText = container.querySelector('[data-role="ext-count-text"]');

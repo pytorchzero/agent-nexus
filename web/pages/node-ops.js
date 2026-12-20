@@ -22,6 +22,14 @@
   var MAX_CMD_HISTORY = 15;
   var AUTO_REFRESH_MS = 5000;
 
+  function isEnLang(ctx) {
+    if (window.MCPRelayI18n && typeof window.MCPRelayI18n.isEn === 'function') {
+      return window.MCPRelayI18n.isEn();
+    }
+    var st = ctx && ctx.store && typeof ctx.store.getState === 'function' ? ctx.store.getState() : null;
+    return Boolean(st && st.settings && st.settings.language === 'en-US');
+  }
+
   // Persist bounded telemetry & command history across page switches within the session
   var telemetryHistoryMap = {}; // serverId -> [{ ts, tsLabel, cpuPct, memPct }]
   var latestMetricsMap = {};    // serverId -> metrics object
@@ -1442,7 +1450,7 @@
                     '<th>状态</th>' +
                     '<th>PID</th>' +
                     '<th>CPU %</th>' +
-                    '<th>内存 (RAM)</th>' +
+                    '<th>内存占用</th>' +
                     '<th>运行时长</th>' +
                     '<th style="text-align:right">进程控制</th>' +
                   '</tr>' +
@@ -1614,7 +1622,7 @@
 
           var outHtml = activeRun.stdout
             ? esc(activeRun.stdout)
-            : (!activeRun.stderr ? '<span style="color:var(--text-muted)">(标准输出为空 / no stdout)</span>' : '');
+            : (!activeRun.stderr ? '<span style="color:var(--text-muted)">(标准输出为空)</span>' : '');
           var errHtml = activeRun.stderr
             ? '<div class="no-terminal-stderr">[stderr]\n' + esc(activeRun.stderr) + '</div>'
             : '';
@@ -2116,17 +2124,14 @@
                 '<button type="button" role="tab" aria-selected="' + (uiState.activeTab === 'telemetry' ? 'true' : 'false') + '" class="wb-tab' + (uiState.activeTab === 'telemetry' ? ' is-active' : '') + '" data-no-tab="telemetry">' +
                   '<span class="material-symbols-outlined" style="font-size:16px">insights</span>' +
                   '<span>实时监控</span>' +
-                  '<span class="no-tab-en">Telemetry</span>' +
                 '</button>' +
                 '<button type="button" role="tab" aria-selected="' + (uiState.activeTab === 'presets' ? 'true' : 'false') + '" class="wb-tab' + (uiState.activeTab === 'presets' ? ' is-active' : '') + '" data-no-tab="presets">' +
                   '<span class="material-symbols-outlined" style="font-size:16px">terminal</span>' +
                   '<span>快捷运维命令</span>' +
-                  '<span class="no-tab-en">Safe Presets</span>' +
                 '</button>' +
                 '<button type="button" role="tab" aria-selected="' + (uiState.activeTab === 'files' ? 'true' : 'false') + '" class="wb-tab' + (uiState.activeTab === 'files' ? ' is-active' : '') + '" data-no-tab="files">' +
                   '<span class="material-symbols-outlined" style="font-size:16px">description</span>' +
                   '<span>远端文件与配置</span>' +
-                  '<span class="no-tab-en">File Editor</span>' +
                 '</button>' +
               '</div>' +
             '</div>' +

@@ -1079,7 +1079,7 @@
 
             '<div class="vt-secret-meta-grid">' +
               '<div class="vt-meta-col">' +
-                '<div class="vt-meta-k">密钥值 ' + (revealed ? '(已临时明文显示)' : '(MASKED)') + '</div>' +
+                '<div class="vt-meta-k">密钥值 ' + (revealed ? '(已临时明文显示)' : '(已掩码)') + '</div>' +
                 '<div class="vt-val-box">' +
                   '<span class="vt-val-text ' + (revealed ? 'is-revealed' : 'is-masked') + '">' + esc(revealed ? (sec.value || '（空值）') : maskSecretValue(sec.value)) + '</span>' +
                   '<div class="vt-val-btns">' +
@@ -1328,7 +1328,7 @@
               '<div class="vt-dep-group-head">' +
                 '<div class="vt-dep-group-title">' +
                   '<span class="material-symbols-outlined" style="font-size:17px;color:var(--amber)">webhook</span>' +
-                  '<span>告警通知通道 (Alert Webhooks)</span>' +
+                  '<span>告警通知通道</span>' +
                   (whMissing > 0 ? '<span class="wb-badge wb-badge-rose">' + whMissing + ' 项缺失</span>' : '') +
                 '</div>' +
                 '<div class="vt-dep-group-meta">' + visibleWebhooks.length + ' 个通道 · ' + depGraph.totalWebhookRefCount + ' 处 Vault 引用</div>' +
@@ -1404,7 +1404,7 @@
               '<div class="vt-dep-group-head">' +
                 '<div class="vt-dep-group-title">' +
                   '<span class="material-symbols-outlined" style="font-size:17px;color:var(--violet)">psychology</span>' +
-                  '<span>AI 诊断模型渠道 (AI Providers)</span>' +
+                  '<span>智能诊断模型渠道</span>' +
                   (aiMissing > 0 ? '<span class="wb-badge wb-badge-rose">' + aiMissing + ' 项缺失</span>' : '') +
                 '</div>' +
                 '<div class="vt-dep-group-meta">' + visibleAiProviders.length + ' 个渠道 · ' + depGraph.totalAiProviderRefCount + ' 处 Vault 引用</div>' +
@@ -1518,7 +1518,7 @@
               '<form class="vt-modal-form" id="vt-secret-form">' +
                 '<div class="vt-form-grid-2">' +
                   '<div class="wb-field">' +
-                    '<label class="wb-label" for="vt-f-key"><span>密钥标识 (Key) *</span><span class="wb-mono" id="vt-key-preview" style="font-size:11px;color:var(--accent)"></span></label>' +
+                    '<label class="wb-label" for="vt-f-key"><span>密钥标识 *</span><span class="wb-mono" id="vt-key-preview" style="font-size:11px;color:var(--accent)"></span></label>' +
                     '<input type="text" id="vt-f-key" class="wb-input wb-mono" placeholder="例如 GITHUB_TOKEN" value="' + esc(initKey) + '" autocomplete="off" spellcheck="false" required />' +
                     '<span class="wb-hint">自动格式化为 UPPER_SNAKE_CASE</span>' +
                   '</div>' +
@@ -1538,7 +1538,7 @@
                 '</div>' +
 
                 '<div class="wb-field">' +
-                  '<label class="wb-label" for="vt-f-val"><span>密钥值 (Secret Value) *</span>' +
+                  '<label class="wb-label" for="vt-f-val"><span>密钥值 *</span>' +
                     '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" id="vt-gen-secret-btn" style="height:24px;padding:0 7px;font-size:11.5px">' +
                       '<span class="material-symbols-outlined" style="font-size:14px">casino</span>' +
                       '<span>随机生成高强度密钥</span>' +
@@ -1771,7 +1771,7 @@
 
                 '<div class="wb-field">' +
                   '<label class="wb-label" for="vt-rot-new-val">' +
-                    '<span>新密钥值 (New Secret Value) *</span>' +
+                    '<span>新密钥值 *</span>' +
                     '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" id="vt-rot-gen-btn" style="height:24px;padding:0 8px;font-size:11.5px">' +
                       '<span class="material-symbols-outlined" style="font-size:14px">casino</span>' +
                       '<span>随机生成高强度密钥</span>' +

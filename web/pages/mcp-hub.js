@@ -1919,7 +1919,7 @@
       '        <div data-slot="upload-source-body"></div>' +
       '        <div class="mh-identity-grid">' +
       '          <div>' +
-      '            <label class="mh-field-label"><span>MCP 服务名称</span><span class="mh-mono" style="color:var(--text-muted);font-size:10.5px;">display name</span></label>' +
+      '            <label class="mh-field-label"><span>MCP 服务名称</span></label>' +
       '            <input type="text" class="mh-input" data-input="name" placeholder="例如 echo-tools-mcp" autocomplete="off" />' +
       '          </div>' +
       '          <div>' +
@@ -1927,7 +1927,7 @@
       '            <input type="text" class="mh-input mh-mono" data-input="slug" placeholder="例如 echo-tools" autocomplete="off" />' +
       '          </div>' +
       '          <div>' +
-      '            <label class="mh-field-label"><span>版本号</span><span class="mh-mono" style="color:var(--text-muted);font-size:10.5px;">semver</span></label>' +
+      '            <label class="mh-field-label"><span>版本号</span></label>' +
       '            <input type="text" class="mh-input mh-mono" data-input="version" placeholder="1.0.0" autocomplete="off" />' +
       '          </div>' +
       '        </div>' +
@@ -2424,27 +2424,27 @@
         '<div class="mh-advanced-body">' +
         '  <div class="mh-two-col">' +
         '    <div>' +
-        '      <label class="mh-field-label"><span>启动命令 (command)</span></label>' +
+        '      <label class="mh-field-label"><span>启动命令</span></label>' +
         '      <input type="text" class="mh-input mh-mono" data-input="command" value="' + esc(draft.command) + '" placeholder="node / python3 / npx / uvx" autocomplete="off" />' +
         '    </div>' +
         '    <div>' +
-        '      <label class="mh-field-label"><span>启动参数 (args)</span><span style="font-size:10.5px;color:var(--text-muted);">空格分隔或 JSON 数组</span></label>' +
+        '      <label class="mh-field-label"><span>启动参数</span><span style="font-size:10.5px;color:var(--text-muted);">空格分隔或 JSON 数组</span></label>' +
         '      <input type="text" class="mh-input mh-mono" data-input="args" value="' + esc(draft.argsText) + '" placeholder="dist/index.js /data/workspace" autocomplete="off" />' +
         '    </div>' +
         '  </div>' +
         '  <div class="mh-two-col">' +
         '    <div>' +
-        '      <label class="mh-field-label"><span>依赖安装命令 (installCmd, 可选)</span></label>' +
+        '      <label class="mh-field-label"><span>依赖安装命令（可选）</span></label>' +
         '      <input type="text" class="mh-input mh-mono" data-input="installCmd" value="' + esc(draft.installCmd) + '" placeholder="npm install --omit=dev / uv sync" autocomplete="off" />' +
         '    </div>' +
         '    <div>' +
-        '      <label class="mh-field-label"><span>服务说明 (description)</span></label>' +
+        '      <label class="mh-field-label"><span>服务说明</span></label>' +
         '      <input type="text" class="mh-input" data-input="description" value="' + esc(draft.description) + '" placeholder="简要描述此 MCP 的用途" autocomplete="off" />' +
         '    </div>' +
         '  </div>' +
         '  <div>' +
         '    <div class="mh-field-label">' +
-        '      <span>环境变量 (Environment KV)</span>' +
+        '      <span>环境变量</span>' +
         '      <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-action="add-env-row">' +
         '        <span class="material-symbols-outlined" style="font-size:14px;">add</span><span>添加变量</span>' +
         '      </button>' +
@@ -2455,7 +2455,7 @@
         '    <label class="mh-toggle">' +
         '      <input type="checkbox" data-check="auto-restart"' + (draft.autoRestart ? ' checked' : '') + ' />' +
         '      <span class="mh-toggle-track"></span>' +
-        '      <span>进程异常退出时自动拉起守护 (Auto-Restart)</span>' +
+        '      <span>进程异常退出时自动拉起守护</span>' +
         '    </label>' +
         '    <span class="mh-mcp-proto">守护模式 · ' + esc(pmLabel) + '</span>' +
         '  </div>' +
@@ -2724,7 +2724,7 @@
       var isLive = !!(state.settings && state.settings.connectionMode === 'live');
       var activeAuto = !!(pageState.autoRefresh && isLive);
       autoDot.className = 'mh-ws-dot ' + (activeAuto ? 'is-emerald' : 'is-muted');
-      autoLabel.textContent = activeAuto ? ('自动刷新 ' + pageState.autoRefreshSec + 's') : (isLive ? '自动刷新已暂停' : '自动刷新 (Live)');
+      autoLabel.textContent = activeAuto ? ('自动刷新 ' + pageState.autoRefreshSec + 's') : (isLive ? '自动刷新已暂停' : '自动刷新');
       if (autoBtn) {
         autoBtn.style.borderColor = activeAuto ? 'var(--emerald-border, rgba(16,185,129,0.35))' : '';
       }
@@ -3974,7 +3974,7 @@
           (ds.showRawSchema ? '<pre class="mh-code-slot" style="max-height:150px;">' + esc(JSON.stringify(selectedTool.inputSchema || {}, null, 2)) + '</pre>' : '') +
           '  <div>' +
           '    <div class="mh-field-label">' +
-          '      <span>调用参数 (JSON Arguments)</span>' +
+          '      <span>调用参数 (JSON)</span>' +
           '      <div style="display:flex;gap:6px;">' +
           '        <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-drawer-format-args="1" style="padding:2px 7px;font-size:11px;">格式化</button>' +
           '        <button type="button" class="mh-btn mh-btn-ghost mh-btn-sm" data-drawer-reset-args="1" style="padding:2px 7px;font-size:11px;">生成示例参数</button>' +
@@ -4906,7 +4906,7 @@
                 '  <span class="mh-mono" style="font-size:13px;font-weight:600;color:var(--text-primary);">' + esc(mig.bundleFile.name) + '</span>' +
                 '  <span class="mh-pill is-emerald">' + esc(formatBytes(mig.bundleFile.size)) + '</span>' +
                 '</div>' +
-                '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">已就绪 · 将通过原始二进制流 (application/octet-stream) 直传至节点 <strong class="mh-mono">' + esc(srv ? srv.name : '') + '</strong></div>'
+                '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">已就绪 · 将通过二进制流直传至目标节点 <strong class="mh-mono">' + esc(srv ? srv.name : '') + '</strong></div>'
               : '<div style="font-size:13px;font-weight:600;color:var(--text-primary);">拖入全量迁移包 (.tar.gz / .tgz) 或点击右侧按钮选择归档文件</div>' +
                 '<div style="font-size:12px;color:var(--text-muted);margin-top:3px;">支持多 GB 级流式直传与原地解包，自动识别内嵌注册表、依赖脚本与工作台快照</div>') +
             '        </div>' +

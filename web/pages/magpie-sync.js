@@ -258,37 +258,254 @@
     return hex;
   }
 
+  var HEX64_HASH_RE = /^[0-9a-f]{64}$/i;
+
+  function markRecordNormalized(rec) {
+    if (!rec || typeof rec !== 'object') return rec;
+    try {
+      Object.defineProperty(rec, '_norm', {
+        value: true,
+        enumerable: false,
+        configurable: true,
+        writable: true
+      });
+    } catch (_) {
+      rec._norm = true;
+    }
+    return rec;
+  }
+
+  function estimateBase64ByteLength(b64) {
+    var s = String(b64 || '');
+    var len = s.length;
+    if (!len) return 0;
+    var validChars = 0;
+    var pad = 0;
+    for (var i = 0; i < len; i++) {
+      var ch = s.charCodeAt(i);
+      if (ch <= 32) continue;
+      validChars++;
+      if (ch === 61) pad++;
+    }
+    if (!validChars) return 0;
+    return Math.max(0, Math.floor((validChars * 3) / 4) - Math.min(2, pad));
+  }
+
+  function computeFastUtf8ByteLength(text) {
+    var s = String(text == null ? '' : text);
+    if (!s.length) return 0;
+    if (typeof global.Blob === 'function') {
+      return new global.Blob([s]).size;
+    }
+    return utf8ToBytes(s).length;
+  }
+
+  function sha256BytesAsync(inputBytes) {
+    var bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes || []);
+    if (global.crypto && global.crypto.subtle && typeof global.crypto.subtle.digest === 'function') {
+      try {
+        return global.crypto.subtle.digest('SHA-256', bytes).then(function (ab) {
+          var arr = new Uint8Array(ab);
+          var hex = '';
+          for (var i = 0; i < arr.length; i++) {
+            hex += arr[i].toString(16).padStart(2, '0');
+          }
+          return hex;
+        }).catch(function () {
+          return sha256Bytes(bytes);
+        });
+      } catch (_) {}
+    }
+    return Promise.resolve(sha256Bytes(bytes));
+  }
+
+  function yieldToBrowserLoop() {
+    return new Promise(function (resolve) {
+      global.setTimeout(resolve, 0);
+    });
+  }
+
   function normalizeFileRecord(raw) {
     if (!raw) return null;
+    if (raw._norm === true) return raw;
     var p = normPath(raw.path || raw.name || '');
     if (!isSafeRelPath(p)) return null;
     var enc = raw.encoding === 'base64' ? 'base64' : 'utf8';
     var content = String(raw.content == null ? '' : raw.content);
-    var rawBytes = enc === 'base64' ? base64ToBytes(content) : utf8ToBytes(content);
-    var sizeBytes = typeof raw.sizeBytes === 'number' && raw.sizeBytes >= 0
-      ? raw.sizeBytes
-      : (typeof raw.size === 'number' && raw.size >= 0 ? raw.size : rawBytes.length);
-    var sha = raw.sha256 || raw.hash || sha256Bytes(rawBytes);
-    return {
+
+    // Fast O(1) trust path when Deployer or Server already computed sizeBytes & 64-hex sha256
+    if (
+      typeof raw.sizeBytes === 'number' &&
+      raw.sizeBytes >= 0 &&
+      typeof raw.sha256 === 'string' &&
+      raw.sha256.length === 64
+    ) {
+      return markRecordNormalized({
+        path: p,
+        content: content,
+        encoding: enc,
+        sizeBytes: raw.sizeBytes,
+        sha256: raw.sha256
+      });
+    }
+
+    var sizeBytes;
+    if (typeof raw.sizeBytes === 'number' && raw.sizeBytes >= 0) {
+      sizeBytes = raw.sizeBytes;
+    } else if (typeof raw.size === 'number' && raw.size >= 0) {
+      sizeBytes = raw.size;
+    } else if (enc === 'base64') {
+      sizeBytes = estimateBase64ByteLength(content);
+    } else {
+      sizeBytes = computeFastUtf8ByteLength(content);
+    }
+
+    var sha = (typeof raw.sha256 === 'string' && raw.sha256.length === 64)
+      ? raw.sha256
+      : String(raw.sha256 || raw.hash || '');
+
+    return markRecordNormalized({
       path: p,
       content: content,
       encoding: enc,
       sizeBytes: sizeBytes,
-      sha256: String(sha)
-    };
+      sha256: sha
+    });
+  }
+
+  function ensureFilesHashedAsync(files, onProgress) {
+    var list = (Array.isArray(files) ? files : []).map(normalizeFileRecord).filter(Boolean);
+    var missingIdx = [];
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      if (!(typeof f.sha256 === 'string' && f.sha256.length === 64 && HEX64_HASH_RE.test(f.sha256))) {
+        missingIdx.push(i);
+      }
+    }
+    if (missingIdx.length === 0) {
+      return Promise.resolve(list);
+    }
+
+    var totalToHash = missingIdx.length;
+    var BATCH_SIZE = 50;
+
+    function processBatch(offset) {
+      if (offset >= totalToHash) return Promise.resolve(list);
+      var slice = missingIdx.slice(offset, offset + BATCH_SIZE);
+      return Promise.all(slice.map(function (idx) {
+        var rec = list[idx];
+        var rawBytes = rec.encoding === 'base64' ? base64ToBytes(rec.content) : utf8ToBytes(rec.content);
+        rec.sizeBytes = rawBytes.length;
+        return sha256BytesAsync(rawBytes).then(function (hex) {
+          rec.sha256 = hex;
+          markRecordNormalized(rec);
+        });
+      })).then(function () {
+        var doneCount = Math.min(totalToHash, offset + slice.length);
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({
+              phase: 'hashing',
+              done: doneCount,
+              total: totalToHash,
+              percent: Math.min(8, Math.max(1, Math.round((doneCount / totalToHash) * 8))),
+              detail: '正在解析文件 ' + doneCount + ' / ' + totalToHash + '...'
+            });
+          } catch (_) {}
+        }
+        if (offset + BATCH_SIZE < totalToHash) {
+          return yieldToBrowserLoop().then(function () {
+            return processBatch(offset + BATCH_SIZE);
+          });
+        }
+        return list;
+      });
+    }
+
+    return processBatch(0);
   }
 
   function createUtf8FileRecord(path, textContent) {
     var p = normPath(path);
     var text = String(textContent == null ? '' : textContent);
     var bytes = utf8ToBytes(text);
-    return {
+    return markRecordNormalized({
       path: p,
       content: text,
       encoding: 'utf8',
       sizeBytes: bytes.length,
       sha256: sha256Bytes(bytes)
-    };
+    });
+  }
+
+  function parseMagpieSkillFrontmatter(mdText) {
+    var text = String(mdText || '');
+    var meta = { name: '', description: '', version: '1.0.0', tags: [] };
+    var m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (m) {
+      m[1].split(/\r?\n/).forEach(function (line) {
+        var kv = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+        if (!kv) return;
+        var k = kv[1].toLowerCase();
+        var v = kv[2].trim().replace(/^["']|["']$/g, '');
+        if (k === 'name' && v) meta.name = v;
+        else if (k === 'description' && v) meta.description = v;
+        else if (k === 'version' && v) meta.version = v;
+        else if (k === 'tags' && v) {
+          meta.tags = v.replace(/^\[|\]$/g, '').split(',').map(function (t) {
+            return t.trim().replace(/^["']|["']$/g, '');
+          }).filter(Boolean);
+        }
+      });
+    }
+    if (!meta.description) {
+      var body = text.replace(/^---[\s\S]*?---\r?\n?/, '').trim();
+      var firstPara = body.split(/\r?\n/).find(function (l) {
+        var t = l.trim();
+        return t && t.charAt(0) !== '#' && t.indexOf('```') !== 0;
+      });
+      if (firstPara) meta.description = firstPara.trim().slice(0, 140);
+    }
+    return meta;
+  }
+
+  function extractSkillPayloadsFromMagpieFiles(rawFiles, sourceLabel) {
+    var groups = {};
+    var order = [];
+    (Array.isArray(rawFiles) ? rawFiles : []).forEach(function (rawF) {
+      var f = normalizeFileRecord(rawF);
+      if (!f || f.encoding !== 'utf8') return;
+      var match = f.path.match(/^(?:library\/)?skills\/([^/]+)\/(.+)$/i);
+      if (!match) return;
+      var folderSlug = match[1];
+      var innerPath = normPath(match[2]);
+      if (!folderSlug || !isSafeRelPath(innerPath)) return;
+      if (!groups[folderSlug]) {
+        groups[folderSlug] = [];
+        order.push(folderSlug);
+      }
+      groups[folderSlug].push({
+        path: innerPath,
+        content: f.content,
+        encoding: 'utf8'
+      });
+    });
+
+    return order.map(function (folderSlug) {
+      var sFiles = groups[folderSlug];
+      var mdFile = sFiles.find(function (sf) { return sf.path.toLowerCase() === 'skill.md'; });
+      var meta = mdFile ? parseMagpieSkillFrontmatter(mdFile.content) : { name: '', description: '', version: '1.0.0', tags: [] };
+      var tags = Array.isArray(meta.tags) ? meta.tags.slice() : [];
+      if (tags.indexOf('magpie') < 0) tags.unshift('magpie');
+      return {
+        slug: folderSlug,
+        name: meta.name || folderSlug,
+        version: meta.version || '1.0.0',
+        description: meta.description || ('从 Magpie (' + (sourceLabel || 'library/skills') + ') 提取的 Skill 技能包'),
+        tags: tags,
+        files: sFiles
+      };
+    });
   }
 
   function tryParseJson(text) {
@@ -1058,109 +1275,115 @@
     return Promise.resolve({ ok: true, snapshot: normalizeSnapshotObj(deepClone(hit), snapshotId) });
   }
 
-  function apiPushSnapshot(ctx, server, payload) {
-    var cleanFiles = (Array.isArray(payload && payload.files) ? payload.files : [])
-      .map(normalizeFileRecord)
-      .filter(Boolean);
-    var lbl = String((payload && payload.label) || '手动上传备份快照').trim();
-    var req = {
-      deviceName: String((payload && payload.deviceName) || 'Workstation').trim() || 'Workstation',
-      label: lbl,
-      note: lbl,
-      message: lbl,
-      promoteToMaster: Boolean(payload && payload.promoteToMaster),
-      files: cleanFiles
-    };
+  function apiPushSnapshot(ctx, server, payload, onProgress) {
+    var rawFiles = Array.isArray(payload && payload.files) ? payload.files : [];
+    return ensureFilesHashedAsync(rawFiles, onProgress).then(function (cleanFiles) {
+      var lbl = String((payload && payload.label) || '手动上传备份快照').trim();
+      var req = {
+        deviceName: String((payload && payload.deviceName) || 'Workstation').trim() || 'Workstation',
+        label: lbl,
+        note: lbl,
+        message: lbl,
+        promoteToMaster: Boolean(payload && payload.promoteToMaster),
+        files: cleanFiles
+      };
 
-    if (ctx && ctx.adapter && typeof ctx.adapter.pushMagpieSnapshot === 'function') {
-      return Promise.resolve(ctx.adapter.pushMagpieSnapshot(server, req)).then(function (res) {
-        if (req.promoteToMaster && !(res && res.promotedToMaster) && !(res && res.master) && ctx.adapter && typeof ctx.adapter.commitMagpieMerge === 'function') {
-          return Promise.resolve(ctx.adapter.commitMagpieMerge(server, {
-            label: lbl,
-            message: lbl,
-            sourceDevice: req.deviceName,
-            sourceDevices: [req.deviceName],
-            baseSnapshotIds: (res && res.snapshot && res.snapshot.id) ? [res.snapshot.id] : [],
-            files: cleanFiles
-          })).then(function (mRes) {
-            return Object.assign({}, res, mRes);
-          });
-        }
-        return res;
-      });
-    }
+      if (ctx && ctx.adapter && typeof ctx.adapter.pushMagpieSnapshot === 'function') {
+        return Promise.resolve(ctx.adapter.pushMagpieSnapshot(server, req, onProgress)).then(function (res) {
+          if (req.promoteToMaster && !(res && res.promotedToMaster) && !(res && res.master) && ctx.adapter && typeof ctx.adapter.commitMagpieMerge === 'function') {
+            return Promise.resolve(ctx.adapter.commitMagpieMerge(server, {
+              label: lbl,
+              message: lbl,
+              sourceDevice: req.deviceName,
+              sourceDevices: [req.deviceName],
+              baseSnapshotIds: (res && res.snapshot && res.snapshot.id) ? [res.snapshot.id] : [],
+              files: cleanFiles
+            }, onProgress)).then(function (mRes) {
+              return Object.assign({}, res, mRes);
+            });
+          }
+          return res;
+        });
+      }
 
-    var sb = ensureFallbackSandbox();
-    var nowIso = new Date().toISOString();
-    var newSnap = {
-      id: 'snap-' + Date.now().toString(36),
-      deviceName: req.deviceName,
-      label: req.label,
-      kind: 'device',
-      createdAt: nowIso,
-      files: deepClone(cleanFiles),
-      summary: summarizeMagpieFiles(cleanFiles)
-    };
-    sb.snapshots.unshift(newSnap);
-    if (req.promoteToMaster || !sb.master) {
+      var sb = ensureFallbackSandbox();
+      var nowIso = new Date().toISOString();
+      var newSnap = {
+        id: 'snap-' + Date.now().toString(36),
+        deviceName: req.deviceName,
+        label: req.label,
+        kind: 'device',
+        createdAt: nowIso,
+        files: deepClone(cleanFiles),
+        summary: summarizeMagpieFiles(cleanFiles)
+      };
+      sb.snapshots.unshift(newSnap);
+      if (req.promoteToMaster || !sb.master) {
+        var nextRev = sb.master ? ((sb.master.revision || 1) + 1) : 1;
+        sb.master = {
+          id: 'master',
+          revision: nextRev,
+          deviceName: req.deviceName,
+          label: req.label,
+          updatedAt: nowIso,
+          files: deepClone(cleanFiles),
+          summary: summarizeMagpieFiles(cleanFiles)
+        };
+      }
+      if (typeof onProgress === 'function') {
+        try { onProgress({ phase: 'done', percent: 100 }); } catch (_) {}
+      }
+      return { ok: true, snapshot: deepClone(newSnap), master: deepClone(sb.master) };
+    });
+  }
+
+  function apiCommitMerge(ctx, server, payload, onProgress) {
+    var rawFiles = Array.isArray(payload && payload.files) ? payload.files : [];
+    return ensureFilesHashedAsync(rawFiles, onProgress).then(function (cleanFiles) {
+      var lbl = String((payload && payload.label) || '智能并集合并提交').trim();
+      var srcDev = String((payload && payload.sourceDevice) || 'Workbench-Merge').trim();
+      var req = {
+        label: lbl,
+        message: lbl,
+        sourceDevice: srcDev,
+        sourceDevices: [srcDev],
+        baseSnapshotIds: Array.isArray(payload && payload.baseSnapshotIds) ? payload.baseSnapshotIds : [],
+        files: cleanFiles
+      };
+
+      if (ctx && ctx.adapter && typeof ctx.adapter.commitMagpieMerge === 'function') {
+        return Promise.resolve(ctx.adapter.commitMagpieMerge(server, req, onProgress));
+      }
+
+      var sb = ensureFallbackSandbox();
+      var nowIso = new Date().toISOString();
       var nextRev = sb.master ? ((sb.master.revision || 1) + 1) : 1;
       sb.master = {
         id: 'master',
         revision: nextRev,
-        deviceName: req.deviceName,
+        deviceName: req.sourceDevice,
         label: req.label,
         updatedAt: nowIso,
         files: deepClone(cleanFiles),
         summary: summarizeMagpieFiles(cleanFiles)
       };
-    }
-    return Promise.resolve({ ok: true, snapshot: deepClone(newSnap), master: deepClone(sb.master) });
-  }
-
-  function apiCommitMerge(ctx, server, payload) {
-    var cleanFiles = (Array.isArray(payload && payload.files) ? payload.files : [])
-      .map(normalizeFileRecord)
-      .filter(Boolean);
-    var lbl = String((payload && payload.label) || '智能并集合并提交').trim();
-    var srcDev = String((payload && payload.sourceDevice) || 'Workbench-Merge').trim();
-    var req = {
-      label: lbl,
-      message: lbl,
-      sourceDevice: srcDev,
-      sourceDevices: [srcDev],
-      baseSnapshotIds: Array.isArray(payload && payload.baseSnapshotIds) ? payload.baseSnapshotIds : [],
-      files: cleanFiles
-    };
-
-    if (ctx && ctx.adapter && typeof ctx.adapter.commitMagpieMerge === 'function') {
-      return Promise.resolve(ctx.adapter.commitMagpieMerge(server, req));
-    }
-
-    var sb = ensureFallbackSandbox();
-    var nowIso = new Date().toISOString();
-    var nextRev = sb.master ? ((sb.master.revision || 1) + 1) : 1;
-    sb.master = {
-      id: 'master',
-      revision: nextRev,
-      deviceName: req.sourceDevice,
-      label: req.label,
-      updatedAt: nowIso,
-      files: deepClone(cleanFiles),
-      summary: summarizeMagpieFiles(cleanFiles)
-    };
-    var mergeCommit = {
-      id: 'merge-v' + nextRev + '-' + Date.now().toString(36).slice(-4),
-      revision: nextRev,
-      deviceName: req.sourceDevice,
-      label: 'v' + nextRev + ' · ' + req.label,
-      kind: 'merge',
-      baseSnapshotIds: req.baseSnapshotIds,
-      createdAt: nowIso,
-      files: deepClone(cleanFiles),
-      summary: summarizeMagpieFiles(cleanFiles)
-    };
-    sb.snapshots.unshift(mergeCommit);
-    return Promise.resolve({ ok: true, master: deepClone(sb.master), snapshot: deepClone(mergeCommit) });
+      var mergeCommit = {
+        id: 'merge-v' + nextRev + '-' + Date.now().toString(36).slice(-4),
+        revision: nextRev,
+        deviceName: req.sourceDevice,
+        label: 'v' + nextRev + ' · ' + req.label,
+        kind: 'merge',
+        baseSnapshotIds: req.baseSnapshotIds,
+        createdAt: nowIso,
+        files: deepClone(cleanFiles),
+        summary: summarizeMagpieFiles(cleanFiles)
+      };
+      sb.snapshots.unshift(mergeCommit);
+      if (typeof onProgress === 'function') {
+        try { onProgress({ phase: 'done', percent: 100 }); } catch (_) {}
+      }
+      return { ok: true, master: deepClone(sb.master), snapshot: deepClone(mergeCommit) };
+    });
   }
 
   function apiDeleteSnapshot(ctx, server, snapshotId) {
@@ -1250,10 +1473,15 @@
     return Promise.resolve({ ok: true, direction: 'pull', snapshot: deepClone(pulledSnap), filesCount: pulledFiles.length });
   }
 
-  function apiScanLocalDeployer(ctx, deployerUrl) {
+  function apiScanLocalDeployer(ctx, deployerUrl, opts) {
     var cleanUrl = String(deployerUrl || DEFAULT_DEPLOYER_URL).trim().replace(/\/+$/, '') || DEFAULT_DEPLOYER_URL;
+    var incSignins = Boolean(opts && opts.includeSignins);
+    var incSkills = Boolean(opts && opts.includeSkills);
     if (ctx && ctx.adapter && typeof ctx.adapter.scanLocalMagpieViaDeployer === 'function') {
-      return Promise.resolve(ctx.adapter.scanLocalMagpieViaDeployer(cleanUrl)).then(function (res) {
+      return Promise.resolve(ctx.adapter.scanLocalMagpieViaDeployer(cleanUrl, {
+        includeSignins: incSignins,
+        includeSkills: incSkills
+      })).then(function (res) {
         var d = res || {};
         var rawFiles = Array.isArray(d.files)
           ? d.files
@@ -1264,6 +1492,7 @@
           exists: d.exists !== false,
           configDir: d.magpieDir || d.configDir || d.dir || d.path || '~/.config/magpie',
           deviceName: d.deviceName || d.hostname || 'Local-Workstation',
+          skillsSummary: d.skillsSummary || null,
           files: files
         };
       });
@@ -1271,7 +1500,8 @@
 
     var isMock = ctx && ctx.store && ctx.store.getState().settings && ctx.store.getState().settings.connectionMode === 'mock';
     if (!isMock && typeof global.fetch === 'function') {
-      return global.fetch(cleanUrl + '/api/magpie/scan', {
+      var qs = '?includeSignins=' + (incSignins ? '1' : '0') + '&includeSkills=' + (incSkills ? '1' : '0');
+      return global.fetch(cleanUrl + '/api/magpie/local-scan' + qs, {
         method: 'GET',
         headers: { Accept: 'application/json' }
       }).then(function (r) {
@@ -1282,8 +1512,9 @@
           var files = (Array.isArray(d.files) ? d.files : []).map(normalizeFileRecord).filter(Boolean);
           return {
             ok: true,
-            configDir: d.configDir || d.dir || '~/.config/magpie',
+            configDir: d.magpieDir || d.configDir || d.dir || '~/.config/magpie',
             deviceName: d.deviceName || d.hostname || 'Local-Workstation',
+            skillsSummary: d.skillsSummary || null,
             files: files
           };
         });
@@ -1296,6 +1527,7 @@
       ok: true,
       configDir: '~/.config/magpie',
       deviceName: 'Local-Dev-PC',
+      skillsSummary: { skillFoldersCount: 2, totalFiles: 3 },
       files: sampleLocal
     });
   }
@@ -1976,8 +2208,13 @@
       var fb = mapB[p] || null;
       var lower = p.toLowerCase();
 
-      // Identical raw hash or identical UTF-8 text -> fast unchanged path, EXCEPT when only on one side
-      if (fa && fb && (fa.sha256 === fb.sha256 || (fa.encoding === fb.encoding && fa.content === fb.content))) {
+      // Identical raw 64-hex hash or identical UTF-8/Base64 content -> fast unchanged path, EXCEPT when only on one side
+      if (
+        fa &&
+        fb &&
+        ((fa.sha256 && fb.sha256 && fa.sha256.length === 64 && fa.sha256 === fb.sha256) ||
+          (fa.encoding === fb.encoding && fa.content === fb.content))
+      ) {
         unchangedFiles.push({ path: p, file: fa });
         return;
       }
@@ -2360,38 +2597,48 @@
      HTML5 File & Directory Drag-and-Drop / Picker Reader (UTF-8 + Binary Base64)
      ========================================================================== */
 
-  function readBlobAsFileRecord(fileObj, relPath, folderPrefix) {
+  function readBlobBufferAsync(fileObj) {
+    if (fileObj && typeof fileObj.arrayBuffer === 'function') {
+      return fileObj.arrayBuffer().catch(function () { return null; });
+    }
     return new Promise(function (resolve) {
-      var cleanRel = normPath(relPath || fileObj.webkitRelativePath || fileObj.name);
-      var prefix = normPath(folderPrefix || '');
-      var fullPath = prefix ? (prefix + '/' + cleanRel) : cleanRel;
-      if (!isSafeRelPath(fullPath)) return resolve(null);
-
-      var segs = fullPath.split('/');
-      for (var i = 0; i < segs.length; i++) {
-        if (IGNORE_DROP_SEGMENTS[segs[i]]) return resolve(null);
-      }
-      if (fileObj.size > MAX_UPLOAD_FILE_BYTES) {
-        return resolve({ skippedTooLarge: true, path: fullPath, sizeBytes: fileObj.size });
-      }
-
       var reader = new FileReader();
-      reader.onload = function () {
-        var buf = reader.result;
-        var bytes = new Uint8Array(buf || new ArrayBuffer(0));
-        var hasNullByte = false;
-        var checkLen = Math.min(bytes.length, 8192);
-        for (var j = 0; j < checkLen; j++) {
-          if (bytes[j] === 0) { hasNullByte = true; break; }
-        }
-        var isForcedBinary = /\.(magpie|sealed|enc|gz|tgz|tar|zip|7z|png|jpe?g|webp|ico|pdf|wasm|bin|sqlite3?|db)$/i.test(fullPath);
-        var sha = sha256Bytes(bytes);
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { resolve(null); };
+      reader.readAsArrayBuffer(fileObj);
+    });
+  }
 
+  function readBlobAsFileRecord(fileObj, relPath, folderPrefix) {
+    var cleanRel = normPath(relPath || fileObj.webkitRelativePath || fileObj.name);
+    var prefix = normPath(folderPrefix || '');
+    var fullPath = prefix ? (prefix + '/' + cleanRel) : cleanRel;
+    if (!isSafeRelPath(fullPath)) return Promise.resolve(null);
+
+    var segs = fullPath.split('/');
+    for (var i = 0; i < segs.length; i++) {
+      if (IGNORE_DROP_SEGMENTS[segs[i]]) return Promise.resolve(null);
+    }
+    if (fileObj.size > MAX_UPLOAD_FILE_BYTES) {
+      return Promise.resolve({ skippedTooLarge: true, path: fullPath, sizeBytes: fileObj.size });
+    }
+
+    return readBlobBufferAsync(fileObj).then(function (buf) {
+      if (!buf) return null;
+      var bytes = new Uint8Array(buf);
+      var hasNullByte = false;
+      var checkLen = Math.min(bytes.length, 8192);
+      for (var j = 0; j < checkLen; j++) {
+        if (bytes[j] === 0) { hasNullByte = true; break; }
+      }
+      var isForcedBinary = /\.(magpie|sealed|enc|gz|tgz|tar|zip|7z|png|jpe?g|webp|ico|pdf|wasm|bin|sqlite3?|db)$/i.test(fullPath);
+
+      return sha256BytesAsync(bytes).then(function (sha) {
         if (!hasNullByte && !isForcedBinary && typeof TextDecoder === 'function') {
           try {
             var dec = new TextDecoder('utf-8', { fatal: true });
             var text = dec.decode(bytes);
-            return resolve({
+            return markRecordNormalized({
               path: fullPath,
               content: text,
               encoding: 'utf8',
@@ -2401,16 +2648,14 @@
           } catch (_) {}
         }
 
-        resolve({
+        return markRecordNormalized({
           path: fullPath,
           content: bytesToBase64(bytes),
           encoding: 'base64',
           sizeBytes: bytes.length,
           sha256: sha
         });
-      };
-      reader.onerror = function () { resolve(null); };
-      reader.readAsArrayBuffer(fileObj);
+      });
     });
   }
 
@@ -2448,13 +2693,69 @@
     return records.map(function (r) {
       if (!r || r.skippedTooLarge || !r.path) return r;
       var stripped = normPath(r.path.slice(firstSeg.length + 1));
-      return stripped ? Object.assign({}, r, { path: stripped }) : r;
+      if (!stripped) return r;
+      var copy = Object.assign({}, r, { path: stripped });
+      return markRecordNormalized(copy);
     });
   }
 
-  function extractFilesFromDataTransfer(dataTransfer, folderPrefix) {
-    var items = dataTransfer && dataTransfer.items;
+  function readDroppedEntries(descriptors, folderPrefix, onProgress) {
+    var total = descriptors.length;
+    if (total === 0) return Promise.resolve([]);
     var collected = [];
+    var BATCH_SIZE = 50;
+
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          done: 0,
+          total: total,
+          percent: 1,
+          detail: '正在解析文件 0 / ' + total + '...'
+        });
+      } catch (_) {}
+    }
+
+    function runBatch(offset) {
+      if (offset >= total) {
+        return Promise.resolve(stripMagpieRootWrapperIfNeeded(collected, folderPrefix));
+      }
+      var batch = descriptors.slice(offset, offset + BATCH_SIZE);
+      return Promise.all(batch.map(function (desc) {
+        return desc.getFile().then(function (fObj) {
+          if (!fObj) return null;
+          return readBlobAsFileRecord(fObj, desc.relPath, folderPrefix);
+        });
+      })).then(function (results) {
+        for (var i = 0; i < results.length; i++) {
+          if (results[i]) collected.push(results[i]);
+        }
+        var doneCount = Math.min(total, offset + batch.length);
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({
+              done: doneCount,
+              total: total,
+              percent: Math.min(100, Math.max(2, Math.round((doneCount / total) * 100))),
+              detail: '正在解析文件 ' + doneCount + ' / ' + total + '...'
+            });
+          } catch (_) {}
+        }
+        if (offset + BATCH_SIZE < total) {
+          return yieldToBrowserLoop().then(function () {
+            return runBatch(offset + BATCH_SIZE);
+          });
+        }
+        return stripMagpieRootWrapperIfNeeded(collected, folderPrefix);
+      });
+    }
+
+    return runBatch(0);
+  }
+
+  function extractFilesFromDataTransfer(dataTransfer, folderPrefix, onProgress) {
+    var items = dataTransfer && dataTransfer.items;
+    var descriptors = [];
 
     function readAllDirEntries(dirReader) {
       return new Promise(function (resolve) {
@@ -2470,21 +2771,31 @@
       });
     }
 
-    function walkEntry(entry, prefixRel) {
+    function collectEntryDescriptors(entry, prefixRel) {
       return new Promise(function (resolve) {
         if (!entry || IGNORE_DROP_SEGMENTS[entry.name]) return resolve();
         var rel = prefixRel ? (prefixRel + '/' + entry.name) : entry.name;
         if (entry.isFile) {
-          entry.file(function (f) {
-            readBlobAsFileRecord(f, rel, folderPrefix).then(function (rec) {
-              if (rec) collected.push(rec);
-              resolve();
-            });
-          }, function () { resolve(); });
+          descriptors.push({
+            relPath: rel,
+            getFile: function () {
+              return new Promise(function (resFile) {
+                entry.file(function (f) { resFile(f); }, function () { resFile(null); });
+              });
+            }
+          });
+          resolve();
         } else if (entry.isDirectory) {
           readAllDirEntries(entry.createReader()).then(function (children) {
-            return Promise.all(children.map(function (ch) { return walkEntry(ch, rel); }));
-          }).then(function () { resolve(); });
+            var idx = 0;
+            function nextChild() {
+              if (idx >= children.length) return resolve();
+              var slice = children.slice(idx, idx + 40);
+              idx += 40;
+              Promise.all(slice.map(function (ch) { return collectEntryDescriptors(ch, rel); })).then(nextChild);
+            }
+            nextChild();
+          });
         } else {
           resolve();
         }
@@ -2495,26 +2806,40 @@
       var tasks = [];
       for (var i = 0; i < items.length; i++) {
         var ent = items[i].webkitGetAsEntry();
-        if (ent) tasks.push(walkEntry(ent, ''));
+        if (ent) tasks.push(collectEntryDescriptors(ent, ''));
       }
-      return Promise.all(tasks).then(function () { return stripMagpieRootWrapperIfNeeded(collected, folderPrefix); });
+      return Promise.all(tasks).then(function () {
+        return readDroppedEntries(descriptors, folderPrefix, onProgress);
+      });
     }
 
     var list = dataTransfer && dataTransfer.files ? Array.prototype.slice.call(dataTransfer.files) : [];
-    return Promise.all(list.map(function (f) {
-      return readBlobAsFileRecord(f, f.webkitRelativePath || f.name, folderPrefix);
-    })).then(function (arr) {
-      return stripMagpieRootWrapperIfNeeded(arr.filter(Boolean), folderPrefix);
+    var flatDescs = list.map(function (f) {
+      return {
+        relPath: f.webkitRelativePath || f.name,
+        getFile: function () { return Promise.resolve(f); }
+      };
     });
+    return readDroppedEntries(flatDescs, folderPrefix, onProgress);
   }
 
-  function extractFilesFromInputList(fileList, folderPrefix) {
+  function extractFilesFromInputList(fileList, folderPrefix, onProgress) {
     var arr = fileList ? Array.prototype.slice.call(fileList) : [];
-    return Promise.all(arr.map(function (f) {
-      return readBlobAsFileRecord(f, f.webkitRelativePath || f.name, folderPrefix);
-    })).then(function (res) {
-      return stripMagpieRootWrapperIfNeeded(res.filter(Boolean), folderPrefix);
+    var filtered = arr.filter(function (f) {
+      var rel = normPath(f.webkitRelativePath || f.name);
+      var segs = rel.split('/');
+      for (var i = 0; i < segs.length; i++) {
+        if (IGNORE_DROP_SEGMENTS[segs[i]]) return false;
+      }
+      return true;
     });
+    var descriptors = filtered.map(function (f) {
+      return {
+        relPath: f.webkitRelativePath || f.name,
+        getFile: function () { return Promise.resolve(f); }
+      };
+    });
+    return readDroppedEntries(descriptors, folderPrefix, onProgress);
   }
 
   /* ==========================================================================
@@ -2649,7 +2974,19 @@
       '.mp-snap-row:hover { border-color: var(--border-strong); }',
       '.mp-snap-meta { display: flex; flex-direction: column; gap: 6px; min-width: 240px; flex: 1; }',
       '.mp-snap-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
-      '.mp-snap-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }'
+      '.mp-snap-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+
+      /* Live Transfer / Parse Progress Banner & Skill Library Bridge */
+      '.mp-progress-slot:empty { display: none; }',
+      '.mp-progress-banner { background: var(--bg-card); border: 1px solid var(--accent-border); border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }',
+      'html[data-theme="light"] .mp-progress-banner { box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }',
+      '.mp-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.mp-progress-title { font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 7px; }',
+      '.mp-progress-pct { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }',
+      '.mp-progress-track { width: 100%; height: 7px; border-radius: 999px; background: var(--bg-inset); border: 1px solid var(--border-default); overflow: hidden; }',
+      '.mp-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 180ms ease; }',
+      '.mp-progress-detail { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); }',
+      '.mp-skill-bridge { padding: 10px 12px; border-radius: 8px; background: var(--violet-soft); border: 1px solid var(--violet-border); display: flex; flex-direction: column; gap: 8px; }'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -2800,6 +3137,11 @@
       deployerUrl: loadPersistedDeployerUrl(),
       localScanDevice: 'Local-Workstation',
       localScanLabel: '本机 ~/.config/magpie 采集快照',
+      localIncludeSignins: false,
+      localIncludeSkills: false,
+      localSkillsSummary: null,
+      lastSkillsImportResult: null,
+      transferProgress: null,
       uploadDeviceName: 'Win11-Workstation',
       uploadLabel: '拖拽上传配置/自定义备份',
       uploadFolderPrefix: '',
@@ -2828,6 +3170,105 @@
 
     function getTargetServer() {
       return resolveTargetServer(ctx, uiState.targetServerId);
+    }
+
+    function formatCountNumber(n) {
+      var v = Math.max(0, Math.floor(Number(n) || 0));
+      try {
+        return v.toLocaleString('en-US');
+      } catch (_) {
+        return String(v);
+      }
+    }
+
+    function buildTransferProgressHtml(prog) {
+      if (!prog || !prog.active) return '';
+      var pct = Math.max(0, Math.min(100, Math.round(Number(prog.percent) || 0)));
+      return (
+        '<div class="mp-progress-banner">' +
+          '<div class="mp-progress-head">' +
+            '<div class="mp-progress-title">' +
+              '<span class="material-symbols-outlined wb-spin" style="font-size:16px;color:var(--accent)">sync</span>' +
+              '<span data-mp-prog-title>' + esc(prog.title || '正在增量同步配置…') + '</span>' +
+            '</div>' +
+            '<span class="mp-progress-pct" data-mp-prog-pct>' + pct + '%</span>' +
+          '</div>' +
+          '<div class="mp-progress-track">' +
+            '<div class="mp-progress-fill" data-mp-prog-fill style="width:' + pct + '%"></div>' +
+          '</div>' +
+          '<div class="mp-progress-detail" data-mp-prog-detail>' + esc(prog.detail || '准备传输中…') + '</div>' +
+        '</div>'
+      );
+    }
+
+    function setTransferProgressInPlace(nextProg) {
+      uiState.transferProgress = nextProg && nextProg.active ? nextProg : null;
+      if (isUnmounted || !container) return;
+      var slot = container.querySelector('[data-mp-progress-slot]');
+      if (!slot) return;
+      if (!uiState.transferProgress) {
+        slot.innerHTML = '';
+        return;
+      }
+      var pct = Math.max(0, Math.min(100, Math.round(Number(uiState.transferProgress.percent) || 0)));
+      var titleEl = slot.querySelector('[data-mp-prog-title]');
+      var pctEl = slot.querySelector('[data-mp-prog-pct]');
+      var fillEl = slot.querySelector('[data-mp-prog-fill]');
+      var detailEl = slot.querySelector('[data-mp-prog-detail]');
+      if (titleEl && pctEl && fillEl && detailEl) {
+        titleEl.textContent = uiState.transferProgress.title || '正在增量同步配置…';
+        pctEl.textContent = pct + '%';
+        fillEl.style.width = pct + '%';
+        detailEl.textContent = uiState.transferProgress.detail || '';
+      } else {
+        slot.innerHTML = buildTransferProgressHtml(uiState.transferProgress);
+        if (global.MCPRelayIcons && typeof global.MCPRelayIcons.hydrate === 'function') {
+          global.MCPRelayIcons.hydrate(slot);
+        }
+      }
+    }
+
+    function makeTransferProgressCallback(titleText) {
+      return function (info) {
+        if (!info || isUnmounted) return;
+        var pct = Math.max(1, Math.min(100, Math.round(Number(info.percent) || 0)));
+        var detail = String(info.detail || '');
+        if (!detail) {
+          if (info.phase === 'hashing') {
+            detail = '正在解析文件 ' + formatCountNumber(info.done || 0) + ' / ' + formatCountNumber(info.total || 0) + '...';
+          } else if (info.phase === 'checking') {
+            detail = '正在与远端仓库比对 ' + formatCountNumber(info.totalFiles || 0) + ' 个文件的 SHA-256 指纹…';
+          } else if (info.phase === 'uploading') {
+            if (info.totalChunks > 0) {
+              var segs = ['增量同步批次 ' + (info.chunkIndex || 1) + '/' + info.totalChunks];
+              if (info.reusedCount > 0) {
+                segs.push('已秒级复用 ' + formatCountNumber(info.reusedCount) + ' 个未变更文件');
+              }
+              segs.push('Gzip 压缩稳传 ' + pct + '%' + (info.wireBytesSent ? (' (' + formatBytes(info.wireBytesSent) + ')') : ''));
+              detail = segs.join(' · ');
+            } else if (info.reusedCount > 0) {
+              detail = '已秒级复用全部 ' + formatCountNumber(info.reusedCount) + ' 个未变更文件 · 0 字节重复上传';
+            } else {
+              detail = 'Gzip 压缩稳传 ' + pct + '%' + (info.wireBytesSent ? (' (' + formatBytes(info.wireBytesSent) + ')') : '');
+            }
+          } else if (info.phase === 'committing') {
+            var cParts = [];
+            if (info.reusedCount > 0) {
+              cParts.push('已秒级复用 ' + formatCountNumber(info.reusedCount) + ' 个未变更文件');
+            }
+            cParts.push('正在原子写入快照清单 ' + pct + '%');
+            detail = cParts.join(' · ');
+          } else if (info.phase === 'done') {
+            detail = '增量同步完成 100%' + (info.wireBytesSent ? (' · 实传 ' + formatBytes(info.wireBytesSent)) : '');
+          }
+        }
+        setTransferProgressInPlace({
+          active: true,
+          title: titleText,
+          percent: pct,
+          detail: detail
+        });
+      };
     }
 
     function updateBadgeFromCurrentState() {
@@ -3058,7 +3499,7 @@
           '</div>' +
 
           '<div class="mp-metric-item">' +
-            '<div class="mp-metric-label"><span class="material-symbols-outlined" style="font-size:15px">hub</span>云端合并主库 (Master)</div>' +
+            '<div class="mp-metric-label"><span class="material-symbols-outlined" style="font-size:15px">hub</span>云端合并主库</div>' +
             '<div class="mp-metric-val is-accent">' +
               '<span>' + (master ? ('v' + (master.revision || 1)) : '未初始化') + '</span>' +
               (mSum ? '<span class="wb-badge wb-badge-neutral">' + mSum.fileCount + ' 文件 · ' + esc(formatBytes(mSum.totalBytes)) + '</span>' : '') +
@@ -3202,9 +3643,9 @@
         it.fieldDiffs.forEach(function (r) { if (r.isSecret) hasSecrets = true; });
         diffRowsHtml =
           '<div class="mp-diff-grid">' +
-            '<div class="mp-diff-cell is-head">字段 (Field)</div>' +
-            '<div class="mp-diff-cell is-head">基准 A (' + esc((uiState.mergePlan.sourceA && uiState.mergePlan.sourceA.deviceName) || 'Base A') + ')</div>' +
-            '<div class="mp-diff-cell is-head">待合并 B (' + esc((uiState.mergePlan.sourceB && uiState.mergePlan.sourceB.deviceName) || 'Incoming B') + ')</div>' +
+            '<div class="mp-diff-cell is-head">字段</div>' +
+            '<div class="mp-diff-cell is-head">基准 A (' + esc((uiState.mergePlan.sourceA && uiState.mergePlan.sourceA.deviceName) || 'A') + ')</div>' +
+            '<div class="mp-diff-cell is-head">待合并 B (' + esc((uiState.mergePlan.sourceB && uiState.mergePlan.sourceB.deviceName) || 'B') + ')</div>' +
             changedRows.map(function (r) {
               return (
                 '<div class="mp-diff-cell is-key">' +
@@ -3511,7 +3952,7 @@
         '<div class="mp-panel">' +
           '<div class="mp-picker-grid">' +
             '<div class="mp-picker-box">' +
-              '<div class="mp-picker-tag"><span>基准配置 A (Base / 左侧)</span><span class="wb-badge wb-badge-cyan">BASE A</span></div>' +
+              '<div class="mp-picker-tag"><span>基准配置 A（左侧）</span><span class="wb-badge wb-badge-cyan">基准 A</span></div>' +
               '<select class="wb-select" data-mp-base-select>' + buildSourceOptionsHtml(uiState.baseId, true) + '</select>' +
             '</div>' +
             '<div style="display:flex;justify-content:center;padding-bottom:4px">' +
@@ -3521,7 +3962,7 @@
               '</button>' +
             '</div>' +
             '<div class="mp-picker-box">' +
-              '<div class="mp-picker-tag"><span>待合并配置 B (Incoming / 右侧)</span><span class="wb-badge wb-badge-emerald">INCOMING B</span></div>' +
+              '<div class="mp-picker-tag"><span>待合并配置 B（右侧）</span><span class="wb-badge wb-badge-emerald">待合并 B</span></div>' +
               '<select class="wb-select" data-mp-incoming-select>' + buildSourceOptionsHtml(uiState.incomingId, false) + '</select>' +
             '</div>' +
           '</div>' +
@@ -3685,11 +4126,26 @@
       var vaultSecrets = (state && Array.isArray(state.vaultSecrets)) ? state.vaultSecrets : [];
       var master = uiState.snapshotFilesCache['master'] || uiState.overview.master;
 
+      var detectedSkillFoldersCount = 0;
+      if (uiState.localSkillsSummary && Number(uiState.localSkillsSummary.skillFoldersCount) > 0) {
+        detectedSkillFoldersCount = Number(uiState.localSkillsSummary.skillFoldersCount);
+      } else if (lt && lt.skillsSummary && Number(lt.skillsSummary.skillFoldersCount) > 0) {
+        detectedSkillFoldersCount = Number(lt.skillsSummary.skillFoldersCount);
+      }
+
       var card1 =
         '<div class="mp-card">' +
           '<div>' +
             '<div class="mp-panel-title"><span class="material-symbols-outlined" style="color:var(--accent)">devices</span>1. 本机 ~/.config/magpie 一键采集与写回</div>' +
-            '<div class="mp-panel-desc">通过本地轻量 Deployer 守护进程直接扫描本机 Magpie 配置目录，或将云端主库写回本机（自动备份 .bak）。</div>' +
+            '<div class="mp-panel-desc">通过本地轻量 Deployer 守护进程直读本机 Magpie 核心配置，或将云端合并主库写回本机（写回前自动生成 <code class="wb-mono">.mcpr-bak-*</code> 备份）。</div>' +
+          '</div>' +
+          '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-default);font-size:11.5px;line-height:1.65;color:var(--text-secondary)">' +
+            '<div style="font-weight:600;color:var(--text-primary);margin-bottom:4px">📦 自动采集与写回的配置范围（核心配置默认毫秒级秒扫）：</div>' +
+            '<div>• <code class="wb-mono">providers.json</code>：模型供应商渠道、API Key 与路由组 (<code class="wb-mono">groups</code>)</div>' +
+            '<div>• <code class="wb-mono">library.json</code>：MCP 服务清单、全局指令集与 Agent 启用绑定（庞大 <code class="wb-mono">library/skills</code> 推荐一键同步至专属 Skill 库）</div>' +
+            '<div>• <code class="wb-mono">applied.json</code> + <code class="wb-mono">profiles.json</code>：Claude Code / Codex / T3 Code / VS Code 等当前选定模型、思考强度与配置档快照</div>' +
+            '<div>• <code class="wb-mono">settings.json</code> + <code class="wb-mono">plugins.json/.yml</code>：主题/托盘/脱敏等全局设置与已装 OpenCode/Pi 社区插件</div>' +
+            '<div style="margin-top:4px;color:var(--text-muted)">🛡️ 默认自动剔除：<code class="wb-mono">usage.jsonl</code> (巨型调用流水)、<code class="wb-mono">quota-history.json</code>、<code class="wb-mono">*.lock/*.bak</code>、<code class="wb-mono">node_modules</code> 与本机 <code class="wb-mono">redact.key</code></div>' +
           '</div>' +
           '<div class="wb-field">' +
             '<label class="wb-label"><span>本机 Deployer 地址</span><span class="wb-hint">默认 127.0.0.1:17880</span></label>' +
@@ -3699,13 +4155,43 @@
             '<label class="wb-label"><span>本机设备标识名</span></label>' +
             '<input type="text" class="wb-input wb-input-sm" data-mp-local-device value="' + esc(uiState.localScanDevice) + '" placeholder="例如 Win11-Workstation" />' +
           '</div>' +
-          '<div class="wb-row" style="gap:8px">' +
+          '<label class="mp-check-label">' +
+            '<input type="checkbox" data-mp-include-skills' + (uiState.localIncludeSkills ? ' checked' : '') + ' />' +
+            '<span>快照内同时打包 <code class="wb-mono">library/skills</code> 源码目录（较大，推荐使用下方按钮同步至专属 Skill 技能库）</span>' +
+          '</label>' +
+          '<label class="mp-check-label">' +
+            '<input type="checkbox" data-mp-include-signins' + (uiState.localIncludeSignins ? ' checked' : '') + ' />' +
+            '<span>同时采集订阅账号与插件 OAuth 登录态 (<code class="wb-mono">logins.json</code> / <code class="wb-mono">plugin-auth.json</code>，多机同时在线续期可能互踢，默认关闭)</span>' +
+          '</label>' +
+          '<div class="wb-row" style="gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-mp-action="scan-local-magpie" ' + (uiState.busyAction ? 'disabled' : '') + '>' +
               '<span class="material-symbols-outlined">search</span><span>扫描本机 Magpie 配置</span>' +
             '</button>' +
             '<button type="button" class="wb-btn wb-btn-sm" data-mp-action="write-master-to-local" ' + (uiState.busyAction || !master ? 'disabled' : '') + '>' +
               '<span class="material-symbols-outlined">download</span><span>从云端主库写回本机</span>' +
             '</button>' +
+          '</div>' +
+          '<div class="mp-skill-bridge">' +
+            '<div class="wb-row-between" style="gap:8px;flex-wrap:wrap">' +
+              '<span style="font-size:12px;font-weight:600;color:var(--text-primary)">专属 Skill 技能库联动通道</span>' +
+              (detectedSkillFoldersCount > 0
+                ? '<span class="wb-badge wb-badge-violet">检测到本机 Magpie 含 ' + detectedSkillFoldersCount + ' 个 Skills</span>'
+                : '<span class="wb-badge wb-badge-neutral">支持本机 Deployer / 云端主库提取</span>') +
+            '</div>' +
+            '<div class="wb-row" style="gap:8px;flex-wrap:wrap">' +
+              '<button type="button" class="wb-btn wb-btn-sm" data-mp-action="import-magpie-skills-to-library" ' + (uiState.busyAction ? 'disabled' : '') + ' style="border-color:var(--violet-border);background:var(--bg-card)">' +
+                '<span>🧩 一键提取 Magpie Skills 至本方 Skill 库</span>' +
+              '</button>' +
+              '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" data-mp-action="goto-skills-library">' +
+                '<span class="material-symbols-outlined" style="font-size:15px">open_in_new</span><span>前往 Skill 库</span>' +
+              '</button>' +
+            '</div>' +
+            (uiState.lastSkillsImportResult
+              ? '<div class="wb-row-between" style="font-size:11.5px;color:var(--text-secondary);gap:8px;flex-wrap:wrap">' +
+                  '<span>已同步 <strong>' + uiState.lastSkillsImportResult.total + '</strong> 个 Skills（新增 ' + uiState.lastSkillsImportResult.added + ' / 更新 ' + uiState.lastSkillsImportResult.updated + '）</span>' +
+                  '<button type="button" class="wb-text-accent" style="font-size:11.5px;font-weight:600" data-mp-action="goto-skills-library">立即查看 Skill 技能库 →</button>' +
+                '</div>'
+              : '') +
           '</div>' +
           (lt
             ? '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-default);display:flex;flex-direction:column;gap:8px">' +
@@ -3714,7 +4200,13 @@
                   '<span class="wb-mono wb-text-muted" style="font-size:11px">' + esc(lt.configDir || '~/.config/magpie') + '</span>' +
                 '</div>' +
                 '<div class="wb-text-secondary wb-mono" style="font-size:11.5px">' +
-                  lt.summary.providersCount + ' Providers · ' + lt.summary.mcpCount + ' MCP · ' + lt.summary.skillsCount + ' Skills · ' + lt.summary.customFilesCount + ' 自定义' +
+                  lt.summary.providersCount + ' Providers · ' + lt.summary.mcpCount + ' MCP · ' + lt.summary.skillsCount + ' Skills · ' + lt.summary.customFilesCount + ' 其他配置' +
+                '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:5px;max-height:84px;overflow-y:auto">' +
+                  lt.files.slice(0, 18).map(function (f) {
+                    return '<span class="wb-mono" style="font-size:10.5px;padding:2px 6px;border-radius:5px;background:var(--bg-card);border:1px solid var(--border-default);color:var(--text-secondary)">' + esc(f.path) + ' · ' + esc(formatBytes(f.sizeBytes || 0)) + '</span>';
+                  }).join('') +
+                  (lt.files.length > 18 ? '<span class="wb-mono" style="font-size:10.5px;padding:2px 6px;color:var(--text-muted)">+' + (lt.files.length - 18) + ' 个文件…</span>' : '') +
                 '</div>' +
                 '<div class="wb-row" style="gap:8px">' +
                   '<button type="button" class="wb-btn wb-btn-primary wb-btn-sm" data-mp-action="push-local-scan" ' + (uiState.busyAction ? 'disabled' : '') + '>' +
@@ -3811,7 +4303,7 @@
         '<div class="mp-panel">' +
           '<div class="mp-panel-head">' +
             '<div>' +
-              '<div class="mp-panel-title"><span class="material-symbols-outlined" style="color:var(--accent)">folder</span>云端主库 (Cloud Master) 文件浏览器</div>' +
+              '<div class="mp-panel-title"><span class="material-symbols-outlined" style="color:var(--accent)">folder</span>云端主库文件浏览器</div>' +
               '<div class="mp-panel-desc">浏览、搜索、在线编辑或打包下载当前存储在云端主库中的全部 Magpie 配置文件与任意自定义备份。</div>' +
             '</div>' +
             '<div class="wb-row" style="gap:8px">' +
@@ -3842,7 +4334,7 @@
             '<table class="wb-table">' +
               '<thead>' +
                 '<tr>' +
-                  '<th>相对路径 (Path)</th>' +
+                  '<th>相对路径</th>' +
                   '<th>类别</th>' +
                   '<th>大小</th>' +
                   '<th>SHA-256 摘要</th>' +
@@ -3879,11 +4371,11 @@
               '<input type="text" class="wb-input wb-input-sm wb-mono" data-mp-gh-repo value="' + esc(uiState.githubOwnerRepo) + '" placeholder="pytorchzero/magpie-private-backup" />' +
             '</div>' +
             '<div class="wb-field">' +
-              '<label class="wb-label"><span>分支 (Branch)</span></label>' +
+              '<label class="wb-label"><span>分支</span></label>' +
               '<input type="text" class="wb-input wb-input-sm wb-mono" data-mp-gh-branch value="' + esc(uiState.githubBranch) + '" placeholder="main" />' +
             '</div>' +
             '<div class="wb-field">' +
-              '<label class="wb-label"><span>子目录 (Folder)</span></label>' +
+              '<label class="wb-label"><span>子目录</span></label>' +
               '<input type="text" class="wb-input wb-input-sm wb-mono" data-mp-gh-folder value="' + esc(uiState.githubFolder) + '" placeholder="magpie-sync" />' +
             '</div>' +
             '<div class="wb-field">' +
@@ -3940,7 +4432,7 @@
         },
         {
           id: 'set',
-          label: '2. 动态调整同步分片 (Slices)、自动轮询间隔与双向/跟随策略',
+          label: '2. 动态调整同步分片、自动轮询间隔与双向/跟随策略',
           cmd: 'magpie webdav set --slices ' + slicesArg + ' --auto ' + autoVal + ' --follow ' + followVal
         },
         {
@@ -4444,9 +4936,15 @@
       uiState.busyAction = true;
       renderAll();
 
-      return apiScanLocalDeployer(ctx, uiState.deployerUrl).then(function (res) {
+      return apiScanLocalDeployer(ctx, uiState.deployerUrl, {
+        includeSignins: Boolean(uiState.localIncludeSignins),
+        includeSkills: Boolean(uiState.localIncludeSkills)
+      }).then(function (res) {
         if (isUnmounted) return;
         uiState.busyAction = false;
+        if (res.skillsSummary) {
+          uiState.localSkillsSummary = res.skillsSummary;
+        }
         var files = res.files || [];
         if (files.length === 0) {
           renderAll();
@@ -4460,11 +4958,15 @@
           label: '本机采集 (' + (res.configDir || '~/.config/magpie') + ')',
           configDir: res.configDir || '~/.config/magpie',
           createdAt: new Date().toISOString(),
+          skillsSummary: res.skillsSummary || null,
           files: files,
           summary: summarizeMagpieFiles(files)
         };
 
-        ctx.ui.toast('已采集本机 Magpie 配置：共 ' + files.length + ' 个文件 (' + uiState.localTempSnapshot.deviceName + ')', 'success', 3200);
+        var skHint = (res.skillsSummary && res.skillsSummary.skillFoldersCount > 0 && !uiState.localIncludeSkills)
+          ? (' · 检测到 ' + res.skillsSummary.skillFoldersCount + ' 个 Skills 可一键同步至技能库')
+          : '';
+        ctx.ui.toast('已采集本机 Magpie 配置：共 ' + files.length + ' 个文件 (' + uiState.localTempSnapshot.deviceName + ')' + skHint, 'success', 3400);
 
         if (jumpToCompare) {
           uiState.userPickedTab = true;
@@ -4484,9 +4986,129 @@
       });
     }
 
+    function handleImportMagpieSkillsToLibrary() {
+      savePersistedDeployerUrl(uiState.deployerUrl);
+      uiState.busyAction = true;
+      uiState.transferProgress = {
+        active: true,
+        title: '正在扫描并提取 Magpie Skills 至本方技能库…',
+        percent: 15,
+        detail: '正在读取 library/skills 目录结构…'
+      };
+      renderAll();
+
+      function resolveFallbackSkillsFromSnapshots(primaryErr) {
+        var stagedExtracted = extractSkillPayloadsFromMagpieFiles(uiState.stagedUploadFiles, '拖入暂存目录');
+        if (stagedExtracted.length > 0) {
+          return Promise.resolve({ skills: stagedExtracted, source: '拖入暂存目录' });
+        }
+        var localTempExtracted = uiState.localTempSnapshot
+          ? extractSkillPayloadsFromMagpieFiles(uiState.localTempSnapshot.files, '本机临时快照')
+          : [];
+        if (localTempExtracted.length > 0) {
+          return Promise.resolve({ skills: localTempExtracted, source: '本机采集快照' });
+        }
+        if (uiState.overview && uiState.overview.master) {
+          return fetchSnapshotWithFilesCached('master', false).then(function (masterSnap) {
+            var masterExtracted = extractSkillPayloadsFromMagpieFiles(masterSnap && masterSnap.files, '云端主库');
+            if (masterExtracted.length > 0) {
+              return { skills: masterExtracted, source: '云端主库' };
+            }
+            if (primaryErr) throw primaryErr;
+            return { skills: [], source: '' };
+          });
+        }
+        if (primaryErr) return Promise.reject(primaryErr);
+        return Promise.resolve({ skills: [], source: '' });
+      }
+
+      var scanPromise;
+      if (ctx && ctx.adapter && typeof ctx.adapter.scanLocalMagpieSkills === 'function') {
+        scanPromise = Promise.resolve(ctx.adapter.scanLocalMagpieSkills(uiState.deployerUrl)).then(
+          function (res) {
+            var list = (res && Array.isArray(res.skills)) ? res.skills : [];
+            if (list.length > 0) {
+              uiState.localSkillsSummary = {
+                skillFoldersCount: list.length,
+                totalFiles: res.totalFiles || 0
+              };
+              return { skills: list, source: '本机 Deployer' };
+            }
+            return resolveFallbackSkillsFromSnapshots(null);
+          },
+          function (err) {
+            return resolveFallbackSkillsFromSnapshots(err);
+          }
+        );
+      } else {
+        scanPromise = resolveFallbackSkillsFromSnapshots(null);
+      }
+
+      return scanPromise.then(function (found) {
+        if (isUnmounted) return;
+        var skillsList = (found && Array.isArray(found.skills)) ? found.skills : [];
+        if (skillsList.length === 0) {
+          uiState.busyAction = false;
+          setTransferProgressInPlace(null);
+          renderAll();
+          ctx.ui.toast('未在 Magpie library/skills 目录或云端主库中发现可提取的 Skill 技能包', 'warning', 3600);
+          return;
+        }
+
+        setTransferProgressInPlace({
+          active: true,
+          title: '正在批量写入本方技能库…',
+          percent: 78,
+          detail: '正在合并 ' + skillsList.length + ' 个 Magpie Skills 并通过 Gzip 持久化同步…'
+        });
+
+        var batchRes;
+        if (ctx.store && typeof ctx.store.upsertSkillsBatch === 'function') {
+          batchRes = ctx.store.upsertSkillsBatch(skillsList);
+        } else {
+          var addedFallback = 0;
+          skillsList.forEach(function (sk) {
+            if (ctx.store && typeof ctx.store.addSkill === 'function') {
+              ctx.store.addSkill(sk);
+              addedFallback++;
+            }
+          });
+          batchRes = { addedCount: addedFallback, updatedCount: 0, unchangedCount: 0 };
+        }
+
+        uiState.busyAction = false;
+        uiState.lastSkillsImportResult = {
+          total: skillsList.length,
+          added: batchRes.addedCount || 0,
+          updated: batchRes.updatedCount || 0,
+          unchanged: batchRes.unchangedCount || 0,
+          source: found.source || 'Magpie'
+        };
+        setTransferProgressInPlace(null);
+        renderAll();
+
+        ctx.ui.toast(
+          '已将 ' + skillsList.length + ' 个 Magpie Skills 同步至本方 Skill 技能库（新增 ' + (batchRes.addedCount || 0) + ' / 更新 ' + (batchRes.updatedCount || 0) + '）',
+          'success',
+          4200
+        );
+      }).catch(function (err) {
+        if (isUnmounted) return;
+        uiState.busyAction = false;
+        setTransferProgressInPlace(null);
+        renderAll();
+        ctx.ui.toast(
+          '提取 Magpie Skills 失败: ' + (err && err.message ? err.message : String(err)) + '（也可将 library/skills 文件夹拖入右侧卡片后再点提取）',
+          'warning',
+          4500
+        );
+      });
+    }
+
     function handleStageIncomingFiles(recordsPromise) {
       recordsPromise.then(function (list) {
         if (isUnmounted) return;
+        setTransferProgressInPlace(null);
         var skipped = list.filter(function (x) { return x && x.skippedTooLarge; });
         var valid = list.filter(function (x) { return x && !x.skippedTooLarge && x.path; });
         if (skipped.length > 0) {
@@ -4516,6 +5138,8 @@
 
         renderAll();
         ctx.ui.toast('已载入 ' + valid.length + ' 个文件，点击「立即上传快照」即可保存至远端库', 'info', 2800);
+      }).catch(function () {
+        if (!isUnmounted) setTransferProgressInPlace(null);
       });
     }
 
@@ -4528,16 +5152,24 @@
       var srv = getTargetServer();
       var hadMasterBefore = Boolean(uiState.overview.master);
       uiState.busyAction = true;
+      uiState.transferProgress = {
+        active: true,
+        title: '正在上传设备快照 (' + files.length + ' 个文件)…',
+        percent: 3,
+        detail: '准备 Gzip 增量分块传输…'
+      };
       renderAll();
 
+      var onProg = makeTransferProgressCallback('正在上传设备快照 (' + files.length + ' 个文件)…');
       apiPushSnapshot(ctx, srv, {
         deviceName: uiState.uploadDeviceName || 'Workstation',
         label: uiState.uploadLabel || ('上传备份 (' + files.length + ' 文件)'),
         promoteToMaster: !hadMasterBefore,
         files: files
-      }).then(function (res) {
+      }, onProg).then(function (res) {
         if (isUnmounted) return;
         uiState.busyAction = false;
+        setTransferProgressInPlace(null);
         uiState.stagedUploadFiles = [];
         var createdId = (res && res.snapshot && res.snapshot.id) || '';
         ctx.ui.toast(
@@ -4561,6 +5193,7 @@
       }).catch(function (err) {
         if (isUnmounted) return;
         uiState.busyAction = false;
+        setTransferProgressInPlace(null);
         renderAll();
         ctx.ui.toast('上传快照失败: ' + (err && err.message ? err.message : String(err)), 'error', 3800);
       });
@@ -4652,15 +5285,17 @@
           sourceDevice: (srv && srv.name) || 'MCP-Relay-Gateway',
           baseSnapshotIds: ['master'],
           files: files
-        });
+        }, makeTransferProgressCallback('正在更新云端主库 library.json…'));
       }).then(function () {
         if (isUnmounted) return;
         uiState.busyAction = false;
+        setTransferProgressInPlace(null);
         ctx.ui.toast('已将 ' + toInject.length + ' 个托管 MCP 服务端点无损并入云端主库 library.json', 'success');
         loadOverviewAndHydrate({ clearCache: true, autoRecompare: true });
       }).catch(function (err) {
         if (isUnmounted) return;
         uiState.busyAction = false;
+        setTransferProgressInPlace(null);
         renderAll();
         ctx.ui.toast('注入 library.json 失败: ' + (err && err.message ? err.message : String(err)), 'error', 3800);
       });
@@ -4724,6 +5359,15 @@
       var dz = container.querySelector('[data-mp-dropzone]');
       var fileInp = container.querySelector('[data-mp-file-input]');
       var folderInp = container.querySelector('[data-mp-folder-input]');
+      var onLocalParseProg = function (pInfo) {
+        if (!pInfo || isUnmounted) return;
+        setTransferProgressInPlace({
+          active: true,
+          title: '正在解析本地拖入/选择文件…',
+          percent: pInfo.percent || 1,
+          detail: pInfo.detail || ('正在解析文件 ' + (pInfo.done || 0) + ' / ' + (pInfo.total || 0) + '...')
+        });
+      };
       if (dz) {
         dz.addEventListener('dragover', function (ev) {
           ev.preventDefault();
@@ -4736,14 +5380,14 @@
           ev.preventDefault();
           dz.classList.remove('is-dragover');
           if (ev.dataTransfer) {
-            handleStageIncomingFiles(extractFilesFromDataTransfer(ev.dataTransfer, uiState.uploadFolderPrefix));
+            handleStageIncomingFiles(extractFilesFromDataTransfer(ev.dataTransfer, uiState.uploadFolderPrefix, onLocalParseProg));
           }
         });
       }
       if (fileInp) {
         fileInp.addEventListener('change', function () {
           if (fileInp.files && fileInp.files.length) {
-            handleStageIncomingFiles(extractFilesFromInputList(fileInp.files, uiState.uploadFolderPrefix));
+            handleStageIncomingFiles(extractFilesFromInputList(fileInp.files, uiState.uploadFolderPrefix, onLocalParseProg));
             fileInp.value = '';
           }
         });
@@ -4751,7 +5395,7 @@
       if (folderInp) {
         folderInp.addEventListener('change', function () {
           if (folderInp.files && folderInp.files.length) {
-            handleStageIncomingFiles(extractFilesFromInputList(folderInp.files, uiState.uploadFolderPrefix));
+            handleStageIncomingFiles(extractFilesFromInputList(folderInp.files, uiState.uploadFolderPrefix, onLocalParseProg));
             folderInp.value = '';
           }
         });
@@ -4892,6 +5536,7 @@
           renderTopServerBar(state) +
           renderMetricStrip(compiled) +
           renderSubTabs(compiled) +
+          '<div class="mp-progress-slot" data-mp-progress-slot>' + buildTransferProgressHtml(uiState.transferProgress) + '</div>' +
           activePaneHtml +
         '</div>';
 
@@ -4956,6 +5601,16 @@
         var unionUid = t.getAttribute('data-mp-union-toggle');
         uiState.mergeUi.toggles[unionUid] = Boolean(t.checked);
         renderAll();
+        return;
+      }
+
+      if (t.hasAttribute('data-mp-include-skills')) {
+        uiState.localIncludeSkills = Boolean(t.checked);
+        return;
+      }
+
+      if (t.hasAttribute('data-mp-include-signins')) {
+        uiState.localIncludeSignins = Boolean(t.checked);
         return;
       }
 
@@ -5144,6 +5799,12 @@
         var srcALabel = (uiState.mergePlan.sourceA && uiState.mergePlan.sourceA.deviceName) || uiState.baseId;
         var srcBLabel = (uiState.mergePlan.sourceB && uiState.mergePlan.sourceB.deviceName) || uiState.incomingId;
         uiState.busyAction = true;
+        uiState.transferProgress = {
+          active: true,
+          title: '正在提交合并结果至云端主库 (' + compiledCommit.files.length + ' 个文件)…',
+          percent: 3,
+          detail: '准备 Gzip 增量分块同步…'
+        };
         renderAll();
 
         apiCommitMerge(ctx, getTargetServer(), {
@@ -5151,15 +5812,17 @@
           sourceDevice: srcBLabel,
           baseSnapshotIds: [uiState.baseId, uiState.incomingId],
           files: compiledCommit.files
-        }).then(function (res) {
+        }, makeTransferProgressCallback('正在提交合并结果至云端主库 (' + compiledCommit.files.length + ' 个文件)…')).then(function (res) {
           if (isUnmounted) return;
           uiState.busyAction = false;
+          setTransferProgressInPlace(null);
           var rev = (res && res.master && res.master.revision) || ((uiState.overview.master ? uiState.overview.master.revision : 0) + 1);
           ctx.ui.toast('已提交合并结果并设为云端主库 v' + rev + '（共 ' + compiledCommit.files.length + ' 个文件）', 'success', 3400);
           loadOverviewAndHydrate({ clearCache: true, autoRecompare: true });
         }).catch(function (err) {
           if (isUnmounted) return;
           uiState.busyAction = false;
+          setTransferProgressInPlace(null);
           renderAll();
           ctx.ui.toast('提交合并主库失败: ' + (err && err.message ? err.message : String(err)), 'error', 3800);
         });
@@ -5216,24 +5879,47 @@
         return;
       }
 
+      if (action === 'import-magpie-skills-to-library') {
+        handleImportMagpieSkillsToLibrary();
+        return;
+      }
+
+      if (action === 'goto-skills-library') {
+        if (ctx && typeof ctx.navigate === 'function') {
+          ctx.navigate('skills');
+        } else if (global.MCPRelay && typeof global.MCPRelay.navigate === 'function') {
+          global.MCPRelay.navigate('skills');
+        }
+        return;
+      }
+
       if (action === 'push-local-scan') {
         if (!uiState.localTempSnapshot) return;
         var hadMaster = Boolean(uiState.overview.master);
+        var localFilesCount = (uiState.localTempSnapshot.files || []).length;
         uiState.busyAction = true;
+        uiState.transferProgress = {
+          active: true,
+          title: '正在上传本机采集快照 (' + localFilesCount + ' 个文件)…',
+          percent: 3,
+          detail: '准备 Gzip 增量分块传输…'
+        };
         renderAll();
         apiPushSnapshot(ctx, getTargetServer(), {
           deviceName: uiState.localScanDevice || uiState.localTempSnapshot.deviceName,
           label: uiState.localScanLabel || '本机 ~/.config/magpie 采集快照',
           promoteToMaster: !hadMaster,
           files: uiState.localTempSnapshot.files
-        }).then(function () {
+        }, makeTransferProgressCallback('正在上传本机采集快照 (' + localFilesCount + ' 个文件)…')).then(function () {
           if (isUnmounted) return;
           uiState.busyAction = false;
+          setTransferProgressInPlace(null);
           ctx.ui.toast('已将本机采集配置上传为远端设备快照', 'success');
           loadOverviewAndHydrate({ clearCache: true });
         }).catch(function (err) {
           if (isUnmounted) return;
           uiState.busyAction = false;
+          setTransferProgressInPlace(null);
           renderAll();
           ctx.ui.toast('上传快照失败: ' + (err && err.message ? err.message : String(err)), 'error');
         });
@@ -5476,6 +6162,12 @@
         }).then(function (ok) {
           if (!ok || isUnmounted) return;
           uiState.busyAction = true;
+          uiState.transferProgress = {
+            active: true,
+            title: '正在将快照提升为最新云端主库…',
+            percent: 5,
+            detail: '准备同步快照清单…'
+          };
           renderAll();
           return fetchSnapshotWithFilesCached(promId, false).then(function (fullSnap) {
             return apiCommitMerge(ctx, getTargetServer(), {
@@ -5483,16 +6175,18 @@
               sourceDevice: fullSnap.deviceName || 'Snapshot-Promote',
               baseSnapshotIds: [promId],
               files: fullSnap.files || []
-            });
+            }, makeTransferProgressCallback('正在将快照提升为最新云端主库…'));
           }).then(function () {
             if (isUnmounted) return;
             uiState.busyAction = false;
+            setTransferProgressInPlace(null);
             ctx.ui.toast('已将该快照设为最新云端主库', 'success');
             loadOverviewAndHydrate({ clearCache: true, autoRecompare: true });
           });
         }).catch(function (err) {
           if (isUnmounted) return;
           uiState.busyAction = false;
+          setTransferProgressInPlace(null);
           renderAll();
           ctx.ui.toast('设为主库失败: ' + (err && err.message ? err.message : String(err)), 'error');
         });

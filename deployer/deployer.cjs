@@ -2326,7 +2326,8 @@ async function executeDeploymentPipeline(job, rawBody, onCliLog = null) {
 const LOCAL_BRIDGE_CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-MCP-Relay-Token, X-Deployer-Token',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Content-Encoding, Authorization, X-MCP-Relay-Token, X-Deployer-Token',
   'Access-Control-Allow-Private-Network': 'true',
 };
 
@@ -2342,6 +2343,7 @@ function isWebWorkbenchBridgePath(pathname) {
     pathname === '/api/ssh/upload-package' ||
     pathname.startsWith('/api/ssh/upload-package/') ||
     pathname === '/api/magpie/local-scan' ||
+    pathname === '/api/magpie/local-skills' ||
     pathname === '/api/magpie/local-apply'
   );
 }
@@ -2443,7 +2445,7 @@ function sendJson(res, statusCode, payload, { bridgeCors = false, reqOrigin = ''
         ? {
             'Access-Control-Allow-Origin': reqOrigin,
             'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, X-Deployer-Token',
+            'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding, X-Deployer-Token',
             Vary: 'Origin',
           }
         : {});
@@ -2639,11 +2641,35 @@ async function runScpPackageUploadJob(job, sshTarget, localFilePath) {
   }
 }
 
-const MAGPIE_MAX_LOCAL_SCAN_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAGPIE_MAX_LOCAL_SCAN_BYTES = 40 * 1024 * 1024; // 40 MB
 const MAGPIE_MAX_LOCAL_APPLY_BYTES = 30 * 1024 * 1024; // 30 MB
+const MAGPIE_SKILL_SINGLE_FILE_CAP_BYTES = 512 * 1024; // 512 KB
+const MAGPIE_SKILL_PER_SKILL_CAP_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAGPIE_SKILL_TOTAL_CAP_BYTES = 40 * 1024 * 1024; // 40 MB
+const MAGPIE_SCAN_CONCURRENCY = 16;
+const MAGPIE_BINARY_OR_ARCHIVE_EXT_REGEX =
+  /\.(png|jpe?g|gif|webp|ico|pdf|zip|tar|gz|tgz|7z|rar|woff2?|ttf|exe|dll|so|dylib|bin|db|sqlite3?)$/i;
+const MAGPIE_SCAN_SKIP_DIRS = new Set([
+  '.venv',
+  '__pycache__',
+  'node_modules',
+  '.git',
+  '.downloads',
+]);
+const MAGPIE_LOCAL_SKILLS_SKIP_NAMES = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  '__pycache__',
+  'dist',
+  '.downloads',
+  '.DS_Store',
+  'Thumbs.db',
+]);
 const MAGPIE_ROOT_SYNC_FILES = new Set([
   'settings.json',
   'providers.json',
+  'profiles.json',
   'plugins.json',
   'plugins.yml',
   'library.json',
@@ -2697,12 +2723,91 @@ function shouldSkipMagpieName(name, includeSignins = false) {
   if (!clean) return true;
   const lower = clean.toLowerCase();
   if (MAGPIE_FORBIDDEN_NAMES.has(clean) || MAGPIE_FORBIDDEN_NAMES.has(lower)) return true;
-  if (lower === 'logins.json' && !includeSignins) return true;
+  if ((lower === 'logins.json' || lower === 'plugin-auth.json') && !includeSignins) return true;
   if (lower.endsWith('.lock') || lower.endsWith('.bak') || lower.includes('.mcpr-bak-')) return true;
   return false;
 }
 
-async function scanLocalMagpieConfig({ includeSignins = false } = {}) {
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const arr = Array.isArray(items) ? items : [...items];
+  const results = new Array(arr.length);
+  if (arr.length === 0) return results;
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, arr.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= arr.length) break;
+      results[idx] = await mapper(arr[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function computeSkillFilesHash(files) {
+  const sorted = [...(files || [])]
+    .map((f) => ({
+      path: String(f.path || '').replace(/\\/g, '/'),
+      content: String(f.content || '').replace(/\r\n/g, '\n'),
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const h = crypto.createHash('sha256');
+  for (const item of sorted) {
+    h.update(item.path);
+    h.update('\0');
+    h.update(item.content);
+    h.update('\n');
+  }
+  return h.digest('hex').slice(0, 12);
+}
+
+function parseSkillFrontmatter(mdText) {
+  const text = String(mdText || '');
+  const meta = { name: '', description: '', version: '1.0.0', tags: [] };
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (m) {
+    const lines = m[1].split(/\r?\n/);
+    let inTagsList = false;
+    for (const line of lines) {
+      if (inTagsList) {
+        const listItem = line.match(/^\s*-\s+(.+)$/);
+        if (listItem) {
+          const cleanTag = listItem[1].trim().replace(/^["']|["']$/g, '');
+          if (cleanTag) meta.tags.push(cleanTag);
+          continue;
+        }
+        if (/^\S/.test(line)) {
+          inTagsList = false;
+        }
+      }
+      const kv = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+      if (!kv) continue;
+      const k = kv[1].toLowerCase();
+      const v = kv[2].trim().replace(/^["']|["']$/g, '');
+      if (k === 'name' && v) {
+        meta.name = v;
+      } else if (k === 'description' && v && v !== '|' && v !== '>') {
+        meta.description = v;
+      } else if (k === 'version' && v) {
+        meta.version = v;
+      } else if (k === 'tags') {
+        if (v) {
+          meta.tags = v
+            .replace(/^\[|\]$/g, '')
+            .split(',')
+            .map((t) => t.trim().replace(/^["']|["']$/g, ''))
+            .filter(Boolean);
+        } else {
+          inTagsList = true;
+        }
+      }
+    }
+  }
+  return meta;
+}
+
+async function scanLocalMagpieConfig({ includeSignins = false, includeSkills = false } = {}) {
   const magpieDir = resolveLocalMagpieDir();
   let dirStat = null;
   try {
@@ -2714,6 +2819,8 @@ async function scanLocalMagpieConfig({ includeSignins = false } = {}) {
         exists: false,
         magpieDir,
         deviceName: os.hostname(),
+        skillsSummary: { skillsDirExists: false, skillFoldersCount: 0 },
+        totalBytes: 0,
         files: [],
       };
     }
@@ -2726,97 +2833,500 @@ async function scanLocalMagpieConfig({ includeSignins = false } = {}) {
       exists: false,
       magpieDir,
       deviceName: os.hostname(),
+      skillsSummary: { skillsDirExists: false, skillFoldersCount: 0 },
+      totalBytes: 0,
       files: [],
     };
   }
 
   const realRoot = await fsp.realpath(magpieDir);
-  const files = [];
-  let totalBytes = 0;
+  const skillsDir = path.join(realRoot, 'library', 'skills');
 
-  const tryReadTextFile = async (absPath, relPosix) => {
-    let lst;
-    try {
-      lst = await fsp.lstat(absPath);
-    } catch {
-      return;
+  // Fast top-level skillsSummary check (< 2ms single readdir)
+  let skillsDirExists = false;
+  let skillFoldersCount = 0;
+  let topSkillEntries = [];
+  try {
+    const [libLst, skLst] = await Promise.all([
+      fsp.lstat(path.join(realRoot, 'library')),
+      fsp.lstat(skillsDir),
+    ]);
+    if (
+      !libLst.isSymbolicLink() &&
+      libLst.isDirectory() &&
+      !skLst.isSymbolicLink() &&
+      skLst.isDirectory()
+    ) {
+      skillsDirExists = true;
+      topSkillEntries = await fsp.readdir(skillsDir, { withFileTypes: true });
+      for (const ent of topSkillEntries) {
+        if (ent.name.startsWith('.')) continue;
+        if (
+          MAGPIE_SCAN_SKIP_DIRS.has(ent.name) ||
+          MAGPIE_SCAN_SKIP_DIRS.has(ent.name.toLowerCase())
+        ) {
+          continue;
+        }
+        if (ent.isDirectory() || ent.isSymbolicLink()) {
+          skillFoldersCount += 1;
+        }
+      }
     }
-    if (!lst.isFile() || lst.isSymbolicLink()) return;
-    const realFile = await fsp.realpath(absPath).catch(() => null);
-    if (!realFile || !isPathInsideDir(realFile, realRoot)) return;
-    if (totalBytes + lst.size > MAGPIE_MAX_LOCAL_SCAN_BYTES) return;
-    const buf = await fsp.readFile(realFile);
-    if (buf.includes(0)) return; // Text config & skill files only
-    totalBytes += buf.length;
-    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-    files.push({
-      path: relPosix,
-      content: buf.toString('utf8'),
-      encoding: 'utf8',
-      sizeBytes: buf.length,
-      sha256,
-    });
-  };
+  } catch {
+    skillsDirExists = false;
+    skillFoldersCount = 0;
+  }
 
-  // 1. Scan allowed top-level Magpie config files
+  // 1. Collect allowed top-level Magpie config files
+  const candidates = [];
   const rootAllowed = new Set(MAGPIE_ROOT_SYNC_FILES);
   if (includeSignins) {
     rootAllowed.add('logins.json');
+    rootAllowed.add('plugin-auth.json');
   }
   const rootEntries = await fsp.readdir(realRoot, { withFileTypes: true });
   rootEntries.sort((a, b) => a.name.localeCompare(b.name));
   for (const ent of rootEntries) {
+    if (ent.isSymbolicLink() || !ent.isFile()) continue;
     if (shouldSkipMagpieName(ent.name, includeSignins)) continue;
     if (!rootAllowed.has(ent.name)) continue;
-    await tryReadTextFile(path.join(realRoot, ent.name), ent.name);
+    candidates.push({
+      absPath: path.join(realRoot, ent.name),
+      relPosix: ent.name,
+      isSkillFile: false,
+    });
   }
 
-  // 2. Scan library/skills/** text files recursively
-  const skillsDir = path.join(realRoot, 'library', 'skills');
-  const walkSkills = async (curDir, relPrefix) => {
-    let entries;
-    try {
-      entries = await fsp.readdir(curDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const ent of entries) {
-      if (shouldSkipMagpieName(ent.name, includeSignins)) continue;
-      const full = path.join(curDir, ent.name);
+  // 2. Optionally collect library/skills/** text files when includeSkills === true
+  if (includeSkills && skillsDirExists) {
+    const collectSkillsTree = async (curDir, relPrefix, preloadedEntries = null) => {
+      let entries = preloadedEntries;
+      if (!entries) {
+        try {
+          entries = await fsp.readdir(curDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+      }
+      const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+      const subDirs = [];
+      for (const ent of sorted) {
+        if (ent.isSymbolicLink()) continue;
+        if (
+          MAGPIE_SCAN_SKIP_DIRS.has(ent.name) ||
+          MAGPIE_SCAN_SKIP_DIRS.has(ent.name.toLowerCase())
+        ) {
+          continue;
+        }
+        if (shouldSkipMagpieName(ent.name, includeSignins)) continue;
+        const full = path.join(curDir, ent.name);
+        const rel = `${relPrefix}/${ent.name}`;
+        if (ent.isDirectory()) {
+          subDirs.push({ full, rel });
+        } else if (ent.isFile()) {
+          if (MAGPIE_BINARY_OR_ARCHIVE_EXT_REGEX.test(ent.name)) continue;
+          candidates.push({
+            absPath: full,
+            relPosix: rel,
+            isSkillFile: true,
+          });
+        }
+      }
+      for (const sub of subDirs) {
+        await collectSkillsTree(sub.full, sub.rel);
+      }
+    };
+
+    await collectSkillsTree(skillsDir, 'library/skills', topSkillEntries);
+  }
+
+  // 3. Read candidate text files with bounded concurrency (16 parallel reads, skipping realpath on non-symlinks)
+  let totalBytes = 0;
+  const readResults = await mapWithConcurrency(
+    candidates,
+    MAGPIE_SCAN_CONCURRENCY,
+    async (cand) => {
       let lst;
       try {
-        lst = await fsp.lstat(full);
+        lst = await fsp.lstat(cand.absPath);
       } catch {
-        continue;
+        return null;
       }
-      if (lst.isSymbolicLink()) continue;
-      const rel = `${relPrefix}/${ent.name}`;
-      if (lst.isDirectory()) {
-        await walkSkills(full, rel);
-      } else if (lst.isFile()) {
-        await tryReadTextFile(full, rel);
+      if (!lst.isFile() || lst.isSymbolicLink()) return null;
+      if (cand.isSkillFile && lst.size > MAGPIE_SKILL_SINGLE_FILE_CAP_BYTES) {
+        return null;
       }
-    }
-  };
+      if (totalBytes + lst.size > MAGPIE_MAX_LOCAL_SCAN_BYTES) return null;
 
-  try {
-    const libLst = await fsp.lstat(path.join(realRoot, 'library'));
-    const skLst = await fsp.lstat(skillsDir);
-    if (!libLst.isSymbolicLink() && libLst.isDirectory() && !skLst.isSymbolicLink() && skLst.isDirectory()) {
-      await walkSkills(skillsDir, 'library/skills');
+      let buf;
+      try {
+        buf = await fsp.readFile(cand.absPath);
+      } catch {
+        return null;
+      }
+      if (buf.includes(0)) return null;
+      if (totalBytes + buf.length > MAGPIE_MAX_LOCAL_SCAN_BYTES) return null;
+
+      totalBytes += buf.length;
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      return {
+        path: cand.relPosix,
+        content: buf.toString('utf8'),
+        encoding: 'utf8',
+        sizeBytes: buf.length,
+        sha256,
+      };
     }
-  } catch {
-    // library/skills does not exist yet
-  }
+  );
+
+  const files = readResults.filter(Boolean);
 
   return {
     ok: true,
     exists: true,
     magpieDir: realRoot,
     deviceName: os.hostname(),
+    skillsSummary: {
+      skillsDirExists,
+      skillFoldersCount,
+    },
     totalBytes,
     files,
+  };
+}
+
+function isSafeResolvedSkillTarget(resolvedPath, realRoot, realHome) {
+  if (isPathInsideDir(resolvedPath, realRoot)) return true;
+  if (!realHome || !isPathInsideDir(resolvedPath, realHome)) return false;
+  const segments = path
+    .resolve(resolvedPath)
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map((s) => s.toLowerCase());
+  const forbiddenSegments = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.docker']);
+  for (const seg of segments) {
+    if (forbiddenSegments.has(seg)) return false;
+  }
+  return true;
+}
+
+async function scanLocalMagpieSkills() {
+  const magpieDir = resolveLocalMagpieDir();
+  const defaultSkillsDir = path.join(magpieDir, 'library', 'skills');
+  let dirStat = null;
+  try {
+    dirStat = await fsp.lstat(magpieDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return {
+        ok: true,
+        exists: false,
+        magpieDir,
+        skillsDir: defaultSkillsDir,
+        deviceName: os.hostname(),
+        totalSkills: 0,
+        totalFiles: 0,
+        totalBytes: 0,
+        skippedBinaryOrLargeCount: 0,
+        skills: [],
+      };
+    }
+    throw err;
+  }
+
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    return {
+      ok: true,
+      exists: false,
+      magpieDir,
+      skillsDir: defaultSkillsDir,
+      deviceName: os.hostname(),
+      totalSkills: 0,
+      totalFiles: 0,
+      totalBytes: 0,
+      skippedBinaryOrLargeCount: 0,
+      skills: [],
+    };
+  }
+
+  const realRoot = await fsp.realpath(magpieDir);
+  const skillsDir = path.join(realRoot, 'library', 'skills');
+  const realHome = await fsp.realpath(os.homedir()).catch(() => path.resolve(os.homedir()));
+
+  // 1. Read library.json (if present) for skills[] metadata lookup (name -> { agents, home })
+  const libSkillsMap = new Map();
+  try {
+    const libJsonPath = path.join(realRoot, 'library.json');
+    const libJsonLst = await fsp.lstat(libJsonPath);
+    if (libJsonLst.isFile() && !libJsonLst.isSymbolicLink()) {
+      const parsedLib = JSON.parse(await fsp.readFile(libJsonPath, 'utf8'));
+      const rawList = Array.isArray(parsedLib?.skills) ? parsedLib.skills : [];
+      for (const entry of rawList) {
+        if (!entry || typeof entry !== 'object') continue;
+        const key = String(entry.name || entry.slug || '').trim();
+        if (!key) continue;
+        const metaVal = {
+          agents: Array.isArray(entry.agents) ? entry.agents.map((a) => String(a)) : [],
+          home: entry.home ?? null,
+        };
+        libSkillsMap.set(key, metaVal);
+        libSkillsMap.set(key.toLowerCase(), metaVal);
+      }
+    }
+  } catch {
+    // Ignore missing or unreadable library.json
+  }
+
+  // 2. Verify <magpieDir>/library/skills directory exists
+  let topEntries = [];
+  try {
+    const [libLst, skLst] = await Promise.all([
+      fsp.lstat(path.join(realRoot, 'library')),
+      fsp.lstat(skillsDir),
+    ]);
+    if (
+      libLst.isSymbolicLink() ||
+      !libLst.isDirectory() ||
+      skLst.isSymbolicLink() ||
+      !skLst.isDirectory()
+    ) {
+      return {
+        ok: true,
+        exists: false,
+        magpieDir: realRoot,
+        skillsDir,
+        deviceName: os.hostname(),
+        totalSkills: 0,
+        totalFiles: 0,
+        totalBytes: 0,
+        skippedBinaryOrLargeCount: 0,
+        skills: [],
+      };
+    }
+    topEntries = await fsp.readdir(skillsDir, { withFileTypes: true });
+  } catch {
+    return {
+      ok: true,
+      exists: false,
+      magpieDir: realRoot,
+      skillsDir,
+      deviceName: os.hostname(),
+      totalSkills: 0,
+      totalFiles: 0,
+      totalBytes: 0,
+      skippedBinaryOrLargeCount: 0,
+      skills: [],
+    };
+  }
+
+  const slugEntries = topEntries
+    .filter((ent) => {
+      if (!ent.name || ent.name.startsWith('.')) return false;
+      if (
+        MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(ent.name) ||
+        MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(ent.name.toLowerCase())
+      ) {
+        return false;
+      }
+      return ent.isDirectory() || ent.isSymbolicLink();
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  let globalTotalBytes = 0;
+  let skippedBinaryOrLargeCount = 0;
+
+  const shouldSkipSkillEntryName = (name) => {
+    if (!name) return true;
+    const lower = name.toLowerCase();
+    if (
+      MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(name) ||
+      MAGPIE_LOCAL_SKILLS_SKIP_NAMES.has(lower)
+    ) {
+      return true;
+    }
+    if (lower.endsWith('.lock') || lower.endsWith('.bak') || lower.includes('.mcpr-bak-')) {
+      return true;
+    }
+    return false;
+  };
+
+  // 3. Scan each <slug> subdirectory concurrently (concurrency 16)
+  const scannedSkills = await mapWithConcurrency(
+    slugEntries,
+    MAGPIE_SCAN_CONCURRENCY,
+    async (slugEnt) => {
+      const slug = slugEnt.name;
+      let skillRoot = path.join(skillsDir, slug);
+
+      if (slugEnt.isSymbolicLink()) {
+        try {
+          const resolvedTarget = await fsp.realpath(skillRoot);
+          const targetStat = await fsp.stat(resolvedTarget);
+          if (!targetStat.isDirectory() || !isSafeResolvedSkillTarget(resolvedTarget, realRoot, realHome)) {
+            return null;
+          }
+          skillRoot = resolvedTarget;
+        } catch {
+          return null;
+        }
+      }
+
+      let rootEntries;
+      try {
+        rootEntries = await fsp.readdir(skillRoot, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+
+      const hasSkillMd = rootEntries.some(
+        (e) => !e.isSymbolicLink() && e.isFile() && e.name.toLowerCase() === 'skill.md'
+      );
+      if (!hasSkillMd) {
+        return null;
+      }
+
+      const candidateFiles = [];
+      const walkSkillDir = async (curDir, relPrefix, preloaded = null) => {
+        let entries = preloaded;
+        if (!entries) {
+          try {
+            entries = await fsp.readdir(curDir, { withFileTypes: true });
+          } catch {
+            return;
+          }
+        }
+        const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of sorted) {
+          if (ent.isSymbolicLink()) continue;
+          if (shouldSkipSkillEntryName(ent.name)) continue;
+          const full = path.join(curDir, ent.name);
+          const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+          if (ent.isDirectory()) {
+            await walkSkillDir(full, rel);
+          } else if (ent.isFile()) {
+            if (MAGPIE_BINARY_OR_ARCHIVE_EXT_REGEX.test(ent.name)) {
+              skippedBinaryOrLargeCount += 1;
+              continue;
+            }
+            candidateFiles.push({
+              absPath: full,
+              relPosix: rel,
+              isSkillMd: rel.toLowerCase() === 'skill.md',
+            });
+          }
+        }
+      };
+
+      await walkSkillDir(skillRoot, '', rootEntries);
+
+      // Prioritize SKILL.md first so per-skill/total cap never omits SKILL.md
+      candidateFiles.sort((a, b) => {
+        if (a.isSkillMd !== b.isSkillMd) return a.isSkillMd ? -1 : 1;
+        return a.relPosix < b.relPosix ? -1 : a.relPosix > b.relPosix ? 1 : 0;
+      });
+
+      const skillFiles = [];
+      let skillBytes = 0;
+
+      for (const cand of candidateFiles) {
+        let lst;
+        try {
+          lst = await fsp.lstat(cand.absPath);
+        } catch {
+          continue;
+        }
+        if (!lst.isFile() || lst.isSymbolicLink()) continue;
+        if (lst.size > MAGPIE_SKILL_SINGLE_FILE_CAP_BYTES) {
+          skippedBinaryOrLargeCount += 1;
+          continue;
+        }
+        if (
+          skillBytes + lst.size > MAGPIE_SKILL_PER_SKILL_CAP_BYTES ||
+          globalTotalBytes + lst.size > MAGPIE_SKILL_TOTAL_CAP_BYTES
+        ) {
+          skippedBinaryOrLargeCount += 1;
+          continue;
+        }
+
+        let buf;
+        try {
+          buf = await fsp.readFile(cand.absPath);
+        } catch {
+          continue;
+        }
+        if (buf.includes(0)) {
+          skippedBinaryOrLargeCount += 1;
+          continue;
+        }
+        if (
+          skillBytes + buf.length > MAGPIE_SKILL_PER_SKILL_CAP_BYTES ||
+          globalTotalBytes + buf.length > MAGPIE_SKILL_TOTAL_CAP_BYTES
+        ) {
+          skippedBinaryOrLargeCount += 1;
+          continue;
+        }
+
+        skillBytes += buf.length;
+        globalTotalBytes += buf.length;
+        skillFiles.push({
+          path: cand.relPosix,
+          content: buf.toString('utf8'),
+          encoding: 'utf8',
+          bytes: buf.length,
+        });
+      }
+
+      const mdFile = skillFiles.find((f) => f.path.toLowerCase() === 'skill.md');
+      if (!mdFile) {
+        return null;
+      }
+
+      skillFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const meta = parseSkillFrontmatter(mdFile.content);
+      const hash = computeSkillFilesHash(skillFiles);
+      const libMeta =
+        libSkillsMap.get(slug) ||
+        libSkillsMap.get(slug.toLowerCase()) ||
+        (meta.name
+          ? libSkillsMap.get(meta.name) || libSkillsMap.get(meta.name.toLowerCase())
+          : null);
+
+      return {
+        slug,
+        name: meta.name || slug,
+        version: meta.version || '1.0.0',
+        description: meta.description || '',
+        tags: meta.tags || [],
+        agents: libMeta ? libMeta.agents : [],
+        ...(libMeta && libMeta.home ? { home: libMeta.home } : {}),
+        fileCount: skillFiles.length,
+        totalBytes: skillBytes,
+        hash,
+        files: skillFiles,
+      };
+    }
+  );
+
+  const skills = scannedSkills.filter(Boolean);
+  let totalFiles = 0;
+  let totalBytes = 0;
+  for (const sk of skills) {
+    totalFiles += sk.fileCount;
+    totalBytes += sk.totalBytes;
+  }
+
+  return {
+    ok: true,
+    exists: true,
+    magpieDir: realRoot,
+    skillsDir,
+    deviceName: os.hostname(),
+    totalSkills: skills.length,
+    totalFiles,
+    totalBytes,
+    skippedBinaryOrLargeCount,
+    skills,
   };
 }
 
@@ -2945,35 +3455,128 @@ async function applyLocalMagpieConfig(rawFiles) {
 }
 
 function readJsonBody(req, maxBytes = MAX_JSON_BYTES) {
+  const contentEncoding = String(req.headers['content-encoding'] || '').trim().toLowerCase();
+  const isGzip = contentEncoding === 'gzip' || contentEncoding === 'x-gzip';
+
+  const parseBuffer = (buf, resolve, reject) => {
+    if (!buf || buf.length === 0) {
+      resolve({});
+      return;
+    }
+    const text = buf.toString('utf8').trim();
+    if (!text) {
+      resolve({});
+      return;
+    }
+    try {
+      resolve(JSON.parse(text));
+    } catch {
+      reject(new HttpError(400, 'Invalid JSON request body'));
+    }
+  };
+
+  if (isGzip) {
+    return new Promise((resolve, reject) => {
+      const outChunks = [];
+      let wireTotal = 0;
+      let outTotal = 0;
+      let settled = false;
+      const gunzip = zlib.createGunzip({ chunkSize: 16 * 1024 });
+
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        gunzip.destroy();
+        req.resume();
+        reject(err);
+      };
+
+      gunzip.on('data', (outChunk) => {
+        if (settled) return;
+        outTotal += outChunk.length;
+        if (outTotal > maxBytes) {
+          fail(new HttpError(413, 'Request body too large'));
+          return;
+        }
+        outChunks.push(outChunk);
+      });
+
+      gunzip.on('end', () => {
+        if (settled) return;
+        settled = true;
+        parseBuffer(Buffer.concat(outChunks), resolve, reject);
+      });
+
+      gunzip.on('error', () => {
+        fail(new HttpError(400, 'Invalid gzip request body'));
+      });
+
+      req.on('data', (chunk) => {
+        if (settled) return;
+        wireTotal += chunk.length;
+        if (wireTotal > maxBytes) {
+          fail(new HttpError(413, 'Request body too large'));
+          return;
+        }
+        if (!settled && !gunzip.write(chunk)) {
+          req.pause();
+          gunzip.once('drain', () => {
+            if (!settled) req.resume();
+          });
+        }
+      });
+
+      req.on('end', () => {
+        if (settled) return;
+        if (wireTotal === 0) {
+          settled = true;
+          gunzip.destroy();
+          resolve({});
+          return;
+        }
+        gunzip.end();
+      });
+
+      req.on('aborted', () => {
+        fail(new HttpError(400, 'Request stream aborted'));
+      });
+
+      req.on('error', (err) => {
+        fail(err);
+      });
+    });
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
-        req.destroy();
+        settled = true;
+        req.resume();
         reject(new HttpError(413, 'Request body too large'));
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (chunks.length === 0) {
-        resolve({});
-        return;
-      }
-      const text = Buffer.concat(chunks).toString('utf8').trim();
-      if (!text) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(text));
-      } catch {
-        reject(new HttpError(400, 'Invalid JSON request body'));
-      }
+      if (settled) return;
+      settled = true;
+      parseBuffer(chunks.length ? Buffer.concat(chunks) : null, resolve, reject);
     });
-    req.on('error', reject);
+    req.on('aborted', () => {
+      if (settled) return;
+      settled = true;
+      reject(new HttpError(400, 'Request stream aborted'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -3012,7 +3615,7 @@ function createLocalHttpServer() {
             ? {
                 'Access-Control-Allow-Origin': reqOrigin,
                 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-                'Access-Control-Allow-Headers': 'Content-Type, X-Deployer-Token',
+                'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding, X-Deployer-Token',
                 Vary: 'Origin',
               }
             : {}
@@ -3223,8 +3826,16 @@ function createLocalHttpServer() {
       if (method === 'GET' && pathname === '/api/magpie/local-scan') {
         await assertTrustedWorkbenchBridgeOrigin(req);
         const includeSignins = urlObj.searchParams.get('includeSignins') === '1';
-        const scanned = await scanLocalMagpieConfig({ includeSignins });
+        const includeSkills = urlObj.searchParams.get('includeSkills') === '1';
+        const scanned = await scanLocalMagpieConfig({ includeSignins, includeSkills });
         sendJson(res, 200, scanned, { bridgeCors: true, reqOrigin });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/magpie/local-skills') {
+        await assertTrustedWorkbenchBridgeOrigin(req);
+        const scannedSkills = await scanLocalMagpieSkills();
+        sendJson(res, 200, scannedSkills, { bridgeCors: true, reqOrigin });
         return;
       }
 

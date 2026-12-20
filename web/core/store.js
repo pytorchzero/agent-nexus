@@ -672,22 +672,61 @@
     }
     var snapObj = payloadObj || extractPersistableState();
     var snapJson = payloadJsonOpt || JSON.stringify(snapObj);
+    var bodyStr = '{"state":' + snapJson + '}';
     var token = getAuthSessionToken();
-    var headers = {
+    var baseHeaders = {
       'Content-Type': 'application/json',
       Accept: 'application/json'
     };
     if (token) {
-      headers['Authorization'] = 'Bearer ' + token;
-      headers['X-MCP-Relay-Token'] = token;
+      baseHeaders['Authorization'] = 'Bearer ' + token;
+      baseHeaders['X-MCP-Relay-Token'] = token;
     }
 
     setServerSyncStatus({ state: 'saving', error: null });
 
-    return global.fetch('/api/workbench/state', {
-      method: 'PUT',
-      headers: headers,
-      body: JSON.stringify({ state: snapObj })
+    var sendPut = function (reqBody, isGzipped) {
+      var reqHeaders = Object.assign({}, baseHeaders);
+      if (isGzipped) {
+        reqHeaders['Content-Encoding'] = 'gzip';
+      }
+      return global.fetch('/api/workbench/state', {
+        method: 'PUT',
+        headers: reqHeaders,
+        body: reqBody
+      });
+    };
+
+    var prepareBodyPromise;
+    if (
+      snapJson.length > 128 * 1024 &&
+      typeof global.CompressionStream === 'function' &&
+      typeof global.Response === 'function' &&
+      typeof global.Blob === 'function'
+    ) {
+      prepareBodyPromise = Promise.resolve().then(function () {
+        var rawBlob = new global.Blob([bodyStr]);
+        if (typeof rawBlob.stream !== 'function') {
+          return { body: bodyStr, gzipped: false };
+        }
+        var stream = rawBlob.stream().pipeThrough(new global.CompressionStream('gzip'));
+        return new global.Response(stream).blob().then(function (gzBlob) {
+          return { body: gzBlob, gzipped: true };
+        });
+      }).catch(function () {
+        return { body: bodyStr, gzipped: false };
+      });
+    } else {
+      prepareBodyPromise = Promise.resolve({ body: bodyStr, gzipped: false });
+    }
+
+    return prepareBodyPromise.then(function (prepared) {
+      return sendPut(prepared.body, prepared.gzipped).then(function (res) {
+        if (!res.ok && prepared.gzipped && (res.status === 400 || res.status === 415)) {
+          return sendPut(bodyStr, false);
+        }
+        return res;
+      });
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok || (data && data.ok === false)) {
@@ -1810,6 +1849,85 @@
       }
       notify();
       return created;
+    },
+
+    upsertSkillsBatch: function (skillPayloads, opts) {
+      if (!Array.isArray(state.skills)) state.skills = [];
+      var list = Array.isArray(skillPayloads) ? skillPayloads : [];
+      if (list.length === 0) {
+        return {
+          addedCount: 0,
+          updatedCount: 0,
+          unchangedCount: 0,
+          totalSkills: state.skills.length
+        };
+      }
+
+      var existingIdxBySlug = {};
+      for (var e = 0; e < state.skills.length; e++) {
+        var ex = state.skills[e];
+        if (ex && ex.slug && existingIdxBySlug[ex.slug] === undefined) {
+          existingIdxBySlug[ex.slug] = e;
+        }
+      }
+
+      var addedCount = 0;
+      var updatedCount = 0;
+      var unchangedCount = 0;
+      var prependedNew = [];
+      var newIdxBySlug = {};
+
+      for (var i = 0; i < list.length; i++) {
+        var raw = list[i];
+        if (!raw || typeof raw !== 'object') continue;
+        var created = createSkillObject(raw);
+        var slug = created.slug;
+
+        if (existingIdxBySlug[slug] !== undefined) {
+          var idx = existingIdxBySlug[slug];
+          var prev = state.skills[idx];
+          created.id = prev.id;
+          created.syncMap = Object.assign({}, prev.syncMap || {}, created.syncMap || {});
+          var sameMeta =
+            prev.hash === created.hash &&
+            prev.name === created.name &&
+            prev.version === created.version &&
+            prev.description === created.description &&
+            JSON.stringify(prev.tags || []) === JSON.stringify(created.tags || []) &&
+            JSON.stringify(prev.syncMap || {}) === JSON.stringify(created.syncMap || {});
+          if (sameMeta) {
+            unchangedCount++;
+          } else {
+            state.skills[idx] = created;
+            updatedCount++;
+          }
+        } else if (newIdxBySlug[slug] !== undefined) {
+          var nIdx = newIdxBySlug[slug];
+          var prevNew = prependedNew[nIdx];
+          created.id = prevNew.id;
+          created.syncMap = Object.assign({}, prevNew.syncMap || {}, created.syncMap || {});
+          prependedNew[nIdx] = created;
+        } else {
+          newIdxBySlug[slug] = prependedNew.length;
+          prependedNew.push(created);
+          addedCount++;
+        }
+      }
+
+      if (prependedNew.length > 0) {
+        state.skills = prependedNew.concat(state.skills);
+      }
+
+      if (addedCount > 0 || updatedCount > 0 || !(opts && opts.skipNotifyWhenUnchanged)) {
+        notify(opts);
+      }
+
+      return {
+        addedCount: addedCount,
+        updatedCount: updatedCount,
+        unchangedCount: unchangedCount,
+        totalSkills: state.skills.length
+      };
     },
 
     updateSkill: function (skillId, patch) {

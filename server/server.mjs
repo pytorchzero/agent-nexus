@@ -134,6 +134,7 @@ const MAGPIE_REPO_INDEX_FILE = path.join(MAGPIE_REPO_DIR, 'index.json');
 const MAGPIE_REPO_MASTER_FILE = path.join(MAGPIE_REPO_DIR, 'master.json');
 const MAGPIE_REPO_MASTER_DIR = path.join(MAGPIE_REPO_DIR, 'master');
 const MAGPIE_REPO_SNAPSHOTS_DIR = path.join(MAGPIE_REPO_DIR, 'snapshots');
+const MAGPIE_BLOBS_DIR = path.join(MAGPIE_REPO_DIR, 'blobs');
 const MAX_ARCHIVE_STREAM_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB raw binary stream
 const MAX_AUDIT_EVENTS = 500;
 const MAX_OPS_FILE_BYTES = 512 * 1024; // 512 KB
@@ -1617,6 +1618,9 @@ class HttpError extends Error {
     super(message);
     this.statusCode = statusCode;
     this.extra = extra;
+    if (extra && typeof extra.code === 'string') {
+      this.code = extra.code;
+    }
   }
 }
 
@@ -1643,7 +1647,7 @@ function buildCorsHeaders(req, requestId) {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-MCP-Relay-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-Id, X-File-Name, Accept, Cache-Control',
+      'Authorization, Content-Type, Content-Encoding, X-MCP-Relay-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-Id, X-File-Name, Accept, Cache-Control',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version, X-Request-Id',
     'X-Request-Id': requestId,
   };
@@ -1655,16 +1659,122 @@ function buildCorsHeaders(req, requestId) {
 
 function sendJson(res, statusCode, body, extraHeaders = {}) {
   if (res.writableEnded) return;
-  const payload = JSON.stringify(body);
-  res.writeHead(statusCode, {
+  const rawBuf = Buffer.from(JSON.stringify(body), 'utf8');
+  const acceptEnc = String(res.req?.headers?.['accept-encoding'] || '');
+  const canGzip =
+    rawBuf.length >= 16 * 1024 &&
+    !extraHeaders['Content-Encoding'] &&
+    !extraHeaders['content-encoding'] &&
+    /\bgzip\b/i.test(acceptEnc);
+
+  const outBuf = canGzip ? zlib.gzipSync(rawBuf, { level: 6 }) : rawBuf;
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
     ...extraHeaders,
-  });
-  res.end(payload);
+    'Content-Length': outBuf.length,
+  };
+  if (canGzip) {
+    headers['Content-Encoding'] = 'gzip';
+    const prevVary = headers.Vary || headers.vary || '';
+    headers.Vary = prevVary
+      ? (/\bAccept-Encoding\b/i.test(prevVary) ? prevVary : `${prevVary}, Accept-Encoding`)
+      : 'Accept-Encoding';
+  }
+  res.writeHead(statusCode, headers);
+  if (res.req?.method === 'HEAD') {
+    res.end();
+  } else {
+    res.end(outBuf);
+  }
+}
+
+function formatByteLimitLabel(maxBytes) {
+  if (maxBytes >= 1024 * 1024) {
+    return `${Math.round(maxBytes / (1024 * 1024))}MB`;
+  }
+  if (maxBytes >= 1024) {
+    return `${Math.round(maxBytes / 1024)}KB`;
+  }
+  return `${maxBytes}B`;
 }
 
 function readRequestBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  const contentEncoding = String(req.headers['content-encoding'] || '').trim().toLowerCase();
+  const isGzip = contentEncoding === 'gzip' || contentEncoding === 'x-gzip';
+  const limitLabel = formatByteLimitLabel(maxBytes);
+
+  if (isGzip) {
+    return new Promise((resolve, reject) => {
+      const outChunks = [];
+      let wireTotal = 0;
+      let decompressedTotal = 0;
+      let settled = false;
+      const gunzip = zlib.createGunzip({ chunkSize: 16 * 1024 });
+
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        gunzip.destroy();
+        req.resume();
+        reject(err);
+      };
+
+      gunzip.on('data', (outChunk) => {
+        if (settled) return;
+        decompressedTotal += outChunk.length;
+        if (decompressedTotal > maxBytes) {
+          fail(new HttpError(413, `Decompressed request payload exceeds limit of ${limitLabel}`));
+          return;
+        }
+        outChunks.push(outChunk);
+      });
+
+      gunzip.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve(Buffer.concat(outChunks));
+      });
+
+      gunzip.on('error', () => {
+        fail(new HttpError(400, 'Invalid gzip request body'));
+      });
+
+      req.on('data', (chunk) => {
+        if (settled) return;
+        wireTotal += chunk.length;
+        if (wireTotal > maxBytes) {
+          fail(new HttpError(413, `Request payload exceeds limit of ${limitLabel}`));
+          return;
+        }
+        if (!settled && !gunzip.write(chunk)) {
+          req.pause();
+          gunzip.once('drain', () => {
+            if (!settled) req.resume();
+          });
+        }
+      });
+
+      req.on('end', () => {
+        if (settled) return;
+        if (wireTotal === 0) {
+          settled = true;
+          gunzip.destroy();
+          resolve(Buffer.alloc(0));
+          return;
+        }
+        gunzip.end();
+      });
+
+      req.on('aborted', () => {
+        fail(new HttpError(400, 'Request stream aborted'));
+      });
+
+      req.on('error', (err) => {
+        fail(err);
+      });
+    });
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -1676,7 +1786,7 @@ function readRequestBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
       if (total > maxBytes) {
         rejected = true;
         req.resume();
-        reject(new HttpError(413, `Request payload exceeds limit of ${Math.round(maxBytes / (1024 * 1024))}MB`));
+        reject(new HttpError(413, `Request payload exceeds limit of ${limitLabel}`));
         return;
       }
       chunks.push(chunk);
@@ -1685,6 +1795,12 @@ function readRequestBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
     req.on('end', () => {
       if (rejected) return;
       resolve(Buffer.concat(chunks));
+    });
+
+    req.on('aborted', () => {
+      if (rejected) return;
+      rejected = true;
+      reject(new HttpError(400, 'Request stream aborted'));
     });
 
     req.on('error', (err) => {
@@ -8369,7 +8485,7 @@ function buildWebdavHeaders(baseCorsHeaders = {}) {
     Allow: WEBDAV_ALLOW_METHODS,
     'Access-Control-Allow-Methods': WEBDAV_ALLOW_METHODS,
     'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-MCP-Relay-Token, Depth, Destination, Overwrite, If, Lock-Token, Timeout, Accept, Cache-Control',
+      'Authorization, Content-Type, Content-Encoding, X-MCP-Relay-Token, Depth, Destination, Overwrite, If, Lock-Token, Timeout, Accept, Cache-Control',
     'Access-Control-Expose-Headers':
       'DAV, MS-Author-Via, Allow, ETag, Lock-Token, Last-Modified, X-Request-Id',
   };
@@ -9030,6 +9146,175 @@ const MAGPIE_STANDARD_ROOT_CONFIGS = new Set([
   'logins.json',
 ]);
 
+const MAGPIE_SHA256_REGEX = /^[a-f0-9]{64}$/i;
+const MAGPIE_MAX_CHECK_BLOB_HASHES = 20_000;
+const MAGPIE_BLOB_IO_CONCURRENCY = 16;
+
+async function mapMagpieWithConcurrency(items, concurrency, mapper) {
+  const arr = Array.isArray(items) ? items : [...items];
+  const results = new Array(arr.length);
+  if (arr.length === 0) return results;
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, arr.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= arr.length) break;
+      results[idx] = await mapper(arr[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function normalizeMagpieSha256(sha256) {
+  const clean = String(sha256 || '').trim();
+  if (!MAGPIE_SHA256_REGEX.test(clean)) {
+    throw new HttpError(400, `Invalid Magpie blob SHA-256 hash: "${sha256}"`);
+  }
+  return clean.toLowerCase();
+}
+
+function getMagpieBlobFilePath(sha256) {
+  const cleanSha = normalizeMagpieSha256(sha256);
+  return path.join(MAGPIE_BLOBS_DIR, cleanSha.slice(0, 2), `${cleanSha}.blob`);
+}
+
+async function writeMagpieBlob(sha256, buf) {
+  const cleanSha = normalizeMagpieSha256(sha256);
+  const rawBuf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  const blobPath = path.join(MAGPIE_BLOBS_DIR, cleanSha.slice(0, 2), `${cleanSha}.blob`);
+  try {
+    await fsp.access(blobPath, fs.constants.R_OK);
+    return { sha256: cleanSha, blobPath, existed: true, sizeBytes: rawBuf.length };
+  } catch {
+    // Blob does not exist yet; write atomically
+  }
+
+  const shardDir = path.dirname(blobPath);
+  await fsp.mkdir(shardDir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${blobPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, rawBuf, { mode: 0o600 });
+    try {
+      await fsp.rename(tmpPath, blobPath);
+    } catch (renameErr) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      if (
+        process.platform === 'win32' ||
+        ['EPERM', 'EACCES', 'EXDEV', 'EEXIST'].includes(renameErr?.code)
+      ) {
+        if (!fs.existsSync(blobPath)) {
+          await fsp.writeFile(blobPath, rawBuf, { mode: 0o600 });
+        }
+      } else {
+        throw renameErr;
+      }
+    }
+  } catch (err) {
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+  return { sha256: cleanSha, blobPath, existed: false, sizeBytes: rawBuf.length };
+}
+
+async function persistMagpieFilesToBlobs(files) {
+  if (!Array.isArray(files) || files.length === 0) return;
+  const uniqueBySha = new Map();
+  for (const f of files) {
+    if (!f || typeof f !== 'object') continue;
+    if (f.content === undefined || f.content === null) continue;
+    const buf =
+      f.encoding === 'base64'
+        ? Buffer.from(String(f.content), 'base64')
+        : Buffer.from(String(f.content), 'utf8');
+    const sha =
+      typeof f.sha256 === 'string' && MAGPIE_SHA256_REGEX.test(f.sha256.trim())
+        ? f.sha256.trim().toLowerCase()
+        : crypto.createHash('sha256').update(buf).digest('hex');
+    if (!uniqueBySha.has(sha)) {
+      uniqueBySha.set(sha, buf);
+    }
+  }
+  if (uniqueBySha.size === 0) return;
+  await mapMagpieWithConcurrency(
+    [...uniqueBySha.entries()],
+    MAGPIE_BLOB_IO_CONCURRENCY,
+    ([sha, buf]) => writeMagpieBlob(sha, buf)
+  );
+}
+
+let magpieMasterBlobSeededMtimeMs = -1;
+let magpieMasterBlobSeedPromise = null;
+
+async function ensureMagpieBlobsSeededFromMaster() {
+  if (!fs.existsSync(MAGPIE_BLOBS_DIR)) {
+    magpieMasterBlobSeededMtimeMs = -1;
+  }
+  let st;
+  try {
+    st = await fsp.stat(MAGPIE_REPO_MASTER_FILE);
+  } catch {
+    return;
+  }
+  if (magpieMasterBlobSeededMtimeMs === st.mtimeMs) {
+    return;
+  }
+  if (magpieMasterBlobSeedPromise) {
+    await magpieMasterBlobSeedPromise;
+    return;
+  }
+  magpieMasterBlobSeedPromise = (async () => {
+    try {
+      const raw = await fsp.readFile(MAGPIE_REPO_MASTER_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.files) && parsed.files.length > 0) {
+        await persistMagpieFilesToBlobs(parsed.files);
+      }
+      magpieMasterBlobSeededMtimeMs = st.mtimeMs;
+    } catch {
+      // Ignore missing or unreadable master.json during lazy blob seed
+    } finally {
+      magpieMasterBlobSeedPromise = null;
+    }
+  })();
+  await magpieMasterBlobSeedPromise;
+}
+
+async function readMagpieBlob(sha256, encoding) {
+  const cleanSha = normalizeMagpieSha256(sha256);
+  const blobPath = getMagpieBlobFilePath(cleanSha);
+  let buf = null;
+  try {
+    buf = await fsp.readFile(blobPath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+    await ensureMagpieBlobsSeededFromMaster();
+    try {
+      buf = await fsp.readFile(blobPath);
+    } catch (err2) {
+      if (err2 && err2.code === 'ENOENT') return null;
+      throw err2;
+    }
+  }
+
+  const resolvedEncoding =
+    encoding === 'base64'
+      ? 'base64'
+      : encoding === 'utf8'
+        ? 'utf8'
+        : buf.includes(0)
+          ? 'base64'
+          : 'utf8';
+
+  return {
+    content: resolvedEncoding === 'base64' ? buf.toString('base64') : buf.toString('utf8'),
+    encoding: resolvedEncoding,
+    sizeBytes: buf.length,
+    sha256: cleanSha,
+  };
+}
+
 function normalizeMagpieRelPath(rawPath) {
   if (typeof rawPath !== 'string') {
     throw new HttpError(400, 'Magpie file path must be a string');
@@ -9045,41 +9330,85 @@ function normalizeMagpieRelPath(rawPath) {
   return segments.join('/');
 }
 
-function normalizeMagpieFilesInput(rawFiles) {
+async function normalizeMagpieFilesInput(rawFiles) {
   if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
     throw new HttpError(400, 'Request body must include a non-empty "files" array');
   }
-  const byPath = new Map();
-  let totalBytes = 0;
-
+  const rawByPath = new Map();
   for (const item of rawFiles) {
     if (!item || typeof item !== 'object') {
       throw new HttpError(400, 'Each entry in "files" must be an object { path, content }');
     }
     const relPath = normalizeMagpieRelPath(item.path);
-    const encoding = item.encoding === 'base64' ? 'base64' : 'utf8';
-    const rawContent = String(item.content ?? '');
-    const buf =
-      encoding === 'base64'
-        ? Buffer.from(rawContent, 'base64')
-        : Buffer.from(rawContent, 'utf8');
-    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-
-    const prev = byPath.get(relPath);
-    if (prev) totalBytes -= prev.sizeBytes;
-    totalBytes += buf.length;
-
-    byPath.set(relPath, {
-      path: relPath,
-      content: encoding === 'base64' ? buf.toString('base64') : buf.toString('utf8'),
-      encoding,
-      sizeBytes: buf.length,
-      sha256,
-    });
+    rawByPath.set(relPath, { relPath, item });
   }
 
-  const files = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
-  return { files, totalBytes };
+  const dedupedEntries = [...rawByPath.values()];
+  const hasAnyBlobRef = dedupedEntries.some(
+    ({ item }) =>
+      item.blobOnly === true ||
+      ((item.content === undefined || item.content === null) && item.sha256 !== undefined)
+  );
+  if (hasAnyBlobRef) {
+    await ensureMagpieBlobsSeededFromMaster();
+  }
+
+  const hydratedFiles = await mapMagpieWithConcurrency(
+    dedupedEntries,
+    MAGPIE_BLOB_IO_CONCURRENCY,
+    async ({ relPath, item }) => {
+      const wantsBlobHydration =
+        item.blobOnly === true ||
+        ((item.content === undefined || item.content === null) && item.sha256 !== undefined);
+
+      if (wantsBlobHydration) {
+        const rawSha = String(item.sha256 ?? '').trim();
+        if (!MAGPIE_SHA256_REGEX.test(rawSha)) {
+          throw new HttpError(
+            400,
+            `File "${relPath}" omits content and must provide a valid 64-hex sha256`
+          );
+        }
+        const hydrated = await readMagpieBlob(rawSha, item.encoding);
+        if (!hydrated) {
+          throw new HttpError(409, 'Missing blob for sha256 ' + rawSha, {
+            code: 'MISSING_BLOB',
+            sha256: rawSha.toLowerCase(),
+            path: relPath,
+          });
+        }
+        return {
+          path: relPath,
+          content: hydrated.content,
+          encoding: hydrated.encoding,
+          sizeBytes: hydrated.sizeBytes,
+          sha256: hydrated.sha256,
+        };
+      }
+
+      const encoding = item.encoding === 'base64' ? 'base64' : 'utf8';
+      const rawContent = String(item.content ?? '');
+      const buf =
+        encoding === 'base64'
+          ? Buffer.from(rawContent, 'base64')
+          : Buffer.from(rawContent, 'utf8');
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      return {
+        path: relPath,
+        content: encoding === 'base64' ? buf.toString('base64') : buf.toString('utf8'),
+        encoding,
+        sizeBytes: buf.length,
+        sha256,
+      };
+    }
+  );
+
+  hydratedFiles.sort((a, b) => a.path.localeCompare(b.path));
+  let totalBytes = 0;
+  for (const f of hydratedFiles) {
+    totalBytes += f.sizeBytes;
+  }
+  return { files: hydratedFiles, totalBytes };
 }
 
 function countCollectionLength(val) {
@@ -9244,7 +9573,12 @@ async function readMagpieRepoIndex() {
 
 async function writeMagpieMasterToDisk(masterObj) {
   await fsp.mkdir(MAGPIE_REPO_DIR, { recursive: true, mode: 0o700 });
+  await persistMagpieFilesToBlobs(masterObj?.files);
   await writeSecureJsonAtomic(MAGPIE_REPO_MASTER_FILE, masterObj);
+  try {
+    const st = await fsp.stat(MAGPIE_REPO_MASTER_FILE);
+    magpieMasterBlobSeededMtimeMs = st.mtimeMs;
+  } catch {}
 
   const stagingMasterDir = `${MAGPIE_REPO_MASTER_DIR}.tmp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   await fsp.mkdir(stagingMasterDir, { recursive: true, mode: 0o700 });
@@ -9277,6 +9611,7 @@ async function saveNewMagpieSnapshotInternal({
   baseSnapshotIds = undefined,
 }) {
   await fsp.mkdir(MAGPIE_REPO_SNAPSHOTS_DIR, { recursive: true, mode: 0o700 });
+  await persistMagpieFilesToBlobs(files);
   const index = await readMagpieRepoIndex();
   const nowIso = new Date().toISOString();
   const snapId = `snap_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
@@ -9457,10 +9792,147 @@ async function handleMagpieGetSnapshot(req, res, snapshotId, corsHeaders) {
   sendJson(res, 200, { ok: true, snapshot }, corsHeaders);
 }
 
+async function handleMagpieCheckBlobs(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+  if (!Array.isArray(body?.hashes)) {
+    throw new HttpError(400, 'Request body must include a "hashes" array');
+  }
+  if (body.hashes.length > MAGPIE_MAX_CHECK_BLOB_HASHES) {
+    throw new HttpError(
+      400,
+      `hashes array exceeds limit of ${MAGPIE_MAX_CHECK_BLOB_HASHES} hashes`
+    );
+  }
+
+  const validHashes = [];
+  const seen = new Set();
+  for (const raw of body.hashes) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!MAGPIE_SHA256_REGEX.test(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      validHashes.push(lower);
+    }
+  }
+
+  await ensureMagpieBlobsSeededFromMaster();
+
+  const existingSet = new Set();
+  if (validHashes.length > 0 && fs.existsSync(MAGPIE_BLOBS_DIR)) {
+    const byPrefix = new Map();
+    for (const sha of validHashes) {
+      const prefix = sha.slice(0, 2);
+      let bucket = byPrefix.get(prefix);
+      if (!bucket) {
+        bucket = [];
+        byPrefix.set(prefix, bucket);
+      }
+      bucket.push(sha);
+    }
+
+    await mapMagpieWithConcurrency([...byPrefix.entries()], 32, async ([prefix, bucket]) => {
+      const shardDir = path.join(MAGPIE_BLOBS_DIR, prefix);
+      if (bucket.length <= 2) {
+        for (const sha of bucket) {
+          try {
+            await fsp.access(path.join(shardDir, `${sha}.blob`), fs.constants.R_OK);
+            existingSet.add(sha);
+          } catch {}
+        }
+        return;
+      }
+      try {
+        const names = new Set(await fsp.readdir(shardDir));
+        for (const sha of bucket) {
+          if (names.has(`${sha}.blob`)) {
+            existingSet.add(sha);
+          }
+        }
+      } catch {}
+    });
+  }
+
+  const existing = [];
+  const missing = [];
+  for (const sha of validHashes) {
+    if (existingSet.has(sha)) {
+      existing.push(sha);
+    } else {
+      missing.push(sha);
+    }
+  }
+
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      existing,
+      missing,
+      existingCount: existing.length,
+      missingCount: missing.length,
+    },
+    corsHeaders
+  );
+}
+
+async function handleMagpieUploadBlobs(req, res, corsHeaders) {
+  const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
+  if (!Array.isArray(body?.blobs)) {
+    throw new HttpError(400, 'Request body must include a "blobs" array');
+  }
+
+  const uniqueToStore = new Map();
+  let storedBytes = 0;
+
+  for (const item of body.blobs) {
+    if (!item || typeof item !== 'object') {
+      throw new HttpError(
+        400,
+        'Each entry in "blobs" must be an object { sha256, content, encoding }'
+      );
+    }
+    if (item.content === undefined || item.content === null) {
+      throw new HttpError(400, 'Each blob entry must include "content"');
+    }
+    const encoding = item.encoding === 'base64' ? 'base64' : 'utf8';
+    const buf =
+      encoding === 'base64'
+        ? Buffer.from(String(item.content), 'base64')
+        : Buffer.from(String(item.content), 'utf8');
+    const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+    if (!uniqueToStore.has(actualSha)) {
+      uniqueToStore.set(actualSha, buf);
+      storedBytes += buf.length;
+    }
+  }
+
+  await mapMagpieWithConcurrency(
+    [...uniqueToStore.entries()],
+    MAGPIE_BLOB_IO_CONCURRENCY,
+    ([sha, buf]) => writeMagpieBlob(sha, buf)
+  );
+
+  const hashes = [...uniqueToStore.keys()];
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      storedCount: hashes.length,
+      storedBytes,
+      hashes,
+    },
+    corsHeaders
+  );
+}
+
 async function handleMagpieCreateSnapshot(req, res, corsHeaders) {
   const startMs = Date.now();
   const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
-  const { files, totalBytes } = normalizeMagpieFilesInput(body?.files);
+  const { files, totalBytes } = await normalizeMagpieFilesInput(body?.files);
   const saved = await saveNewMagpieSnapshotInternal({
     deviceName: body?.deviceName || 'client-device',
     label: body?.label || '',
@@ -9494,7 +9966,7 @@ async function handleMagpieCreateSnapshot(req, res, corsHeaders) {
 async function handleMagpieCommitMerge(req, res, corsHeaders) {
   const startMs = Date.now();
   const body = await readJsonBody(req, MAX_STATE_BODY_BYTES);
-  const { files, totalBytes } = normalizeMagpieFilesInput(body?.files);
+  const { files, totalBytes } = await normalizeMagpieFilesInput(body?.files);
   const baseSnapshotIds = Array.isArray(body?.baseSnapshotIds)
     ? body.baseSnapshotIds.map((x) => String(x || '').trim()).filter(Boolean)
     : [];
@@ -10006,7 +10478,7 @@ async function handleMagpieGithubSync(req, res, corsHeaders) {
     });
   }
 
-  const { files, totalBytes } = normalizeMagpieFilesInput(pulledRawFiles);
+  const { files, totalBytes } = await normalizeMagpieFilesInput(pulledRawFiles);
   const saved = await saveNewMagpieSnapshotInternal({
     deviceName: `github:${owner}/${repo}`,
     label: `GitHub Pull (${branch}${folder ? ':' + folder : ''} @ ${commitSha.slice(0, 7)})`,
@@ -10295,6 +10767,14 @@ async function routeRequest(req, res) {
   // ---- Magpie Multi-Device Backup, Merge & GitHub Sync API (/api/magpie/*) ----
   if (pathname === '/api/magpie/overview' && req.method === 'GET') {
     await handleMagpieOverview(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/check-blobs' && req.method === 'POST') {
+    await handleMagpieCheckBlobs(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/magpie/upload-blobs' && req.method === 'POST') {
+    await handleMagpieUploadBlobs(req, res, corsHeaders);
     return;
   }
   if (pathname === '/api/magpie/snapshots' && req.method === 'POST') {

@@ -204,6 +204,15 @@
 
   var ZH_TO_EN = {
     /* ---- Boot, Auth & Shell Chrome ---- */
+    '本机助手 EXE': 'Bridge EXE',
+    '下载本机助手 EXE': 'Download Bridge EXE',
+    '下载本机助手 (.exe)': 'Download Bridge (.exe)',
+    '下载 Windows 本机桥接与部署助手': 'Download Windows Local Bridge & Deployer',
+    '服务端高速直下 (.exe)': 'Direct Server Download (.exe)',
+    'GitHub Releases 下载': 'GitHub Releases',
+    '选择下载通道': 'Choose Download Channel',
+    '打开本机部署器面板': 'Open Local Deployer UI',
+    '复制静默启动命令': 'Copy Start Command',
     '智枢台': 'AgentNexus',
     '智枢台官方': 'AgentNexus Official',
     '智枢台 — 智能体网关、技能与多机配置中枢': TITLE_EN,

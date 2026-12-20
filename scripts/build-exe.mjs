@@ -21,7 +21,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const SEA_SENTINEL_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'tmp', '.cache', 'instances', 'uploads', 'magpie-sync']);
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'tmp', '.cache', 'instances', 'uploads', 'downloads', 'skill-packages', 'auto-backups', 'magpie-sync']);
 const IGNORED_SERVER_FILES = new Set([
   'admin-auth.json',
   'workbench-state.json',
@@ -29,6 +29,10 @@ const IGNORED_SERVER_FILES = new Set([
   'agent-config.json',
   'registry.json',
   'cron-jobs.json',
+  'scoped-tokens.json',
+  'gateway-groups.json',
+  'audit-log.jsonl',
+  'backup-config.json',
   'server.env',
 ]);
 

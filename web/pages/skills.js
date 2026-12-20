@@ -3656,6 +3656,10 @@
                     '<span class="material-symbols-outlined" data-lc-probe-icon style="font-size:15px">refresh</span>' +
                     '<span>重新探测</span>' +
                   '</button>' +
+                  '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="/downloads/agent-nexus-deployer.exe" download="agent-nexus-deployer.exe" style="text-decoration:none">' +
+                    '<span class="material-symbols-outlined" style="font-size:15px">download</span>' +
+                    '<span>下载本机助手 EXE</span>' +
+                  '</a>' +
                   '<span data-lc-bridge-badge></span>' +
                 '</div>' +
 

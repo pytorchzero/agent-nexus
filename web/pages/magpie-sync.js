@@ -4148,7 +4148,7 @@
             '<div style="margin-top:4px;color:var(--text-muted)">🛡️ 默认自动剔除：<code class="wb-mono">usage.jsonl</code> (巨型调用流水)、<code class="wb-mono">quota-history.json</code>、<code class="wb-mono">*.lock/*.bak</code>、<code class="wb-mono">node_modules</code> 与本机 <code class="wb-mono">redact.key</code></div>' +
           '</div>' +
           '<div class="wb-field">' +
-            '<label class="wb-label"><span>本机 Deployer 地址</span><span class="wb-hint">默认 127.0.0.1:17880</span></label>' +
+            '<label class="wb-label"><span>本机 Deployer 地址</span><span class="wb-hint" style="display:inline-flex;align-items:center;gap:8px"><span>默认 127.0.0.1:17880</span><a href="/downloads/agent-nexus-deployer.exe" download="agent-nexus-deployer.exe" style="display:inline-flex;align-items:center;gap:2px;color:var(--accent);text-decoration:none;font-weight:600"><span class="material-symbols-outlined" style="font-size:13px">download</span><span>下载本机助手 EXE</span></a></span></label>' +
             '<input type="text" class="wb-input wb-input-sm wb-mono" data-mp-deployer-url value="' + esc(uiState.deployerUrl) + '" placeholder="http://127.0.0.1:17880" />' +
           '</div>' +
           '<div class="wb-field">' +

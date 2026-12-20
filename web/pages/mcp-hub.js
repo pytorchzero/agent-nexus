@@ -1544,7 +1544,7 @@
           '<div style="display:flex;flex-direction:column;gap:14px;">' +
           (showSshGuide
             ? '<div style="padding:12px 14px;border-radius:9px;background:var(--accent-soft);border:1px solid var(--border-accent);font-size:12.5px;line-height:1.6;color:var(--text-primary);">' +
-              '  <div style="font-weight:600;margin-bottom:4px;">方式 A：启动本机 <code class="mh-mono">agent-nexus-deployer.exe</code> 即可一键弹窗选文件走 SSH 直传</div>' +
+              '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;"><span style="font-weight:600;">方式 A：启动本机 <code class="mh-mono">agent-nexus-deployer.exe</code> 即可一键弹窗选文件走 SSH 直传</span><a class="wb-btn wb-btn-sm wb-btn-primary" href="/downloads/agent-nexus-deployer.exe" download="agent-nexus-deployer.exe" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">download</span><span>下载本机助手 EXE</span></a></div>' +
               '  <div style="color:var(--text-secondary);">检测到本机 <code class="mh-mono">127.0.0.1:17880</code> 未运行 Deployer。你可双击打开 <code class="mh-mono">agent-nexus-deployer.exe</code> 后重新点击「走 SSH 通道直传」，或直接在终端执行下方 <code class="mh-mono">scp</code> 命令（也可以直接点页面上的「选择文件/大包」走 10GB 网页二进制流直传）：</div>' +
               '  <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">' +
               '    <input type="text" class="wb-input mh-mono" readonly value="' + esc(scpCmd) + '" style="flex:1;font-size:11.5px;" />' +

@@ -138,6 +138,144 @@ try {
 }
 const INSTANCES_DIR = path.join(config.deployRoot, 'instances');
 const UPLOADS_DIR = path.join(config.deployRoot, 'uploads');
+const DOWNLOADS_DIR = path.join(config.deployRoot, 'downloads');
+const GITHUB_RELEASES_LATEST_URL = 'https://github.com/pytorchzero/agent-nexus/releases/latest';
+const GITHUB_DIRECT_EXE_URL = 'https://github.com/pytorchzero/agent-nexus/releases/latest/download/agent-nexus-deployer.exe';
+try {
+  fs.mkdirSync(DOWNLOADS_DIR, { recursive: true, mode: 0o755 });
+} catch {
+  // Deferred until deployRoot exists
+}
+
+async function resolveDeployerExeFile() {
+  const candidates = [
+    path.join(DOWNLOADS_DIR, 'agent-nexus-deployer.exe'),
+    path.resolve(AGENT_DIR, '../release/agent-nexus-deployer.exe'),
+  ];
+  for (const fp of candidates) {
+    try {
+      const st = await fsp.stat(fp);
+      if (st.isFile() && st.size > 1024 * 1024) {
+        return { path: fp, sizeBytes: st.size, updatedAt: st.mtime.toISOString() };
+      }
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+async function handleDownloadsInfo(_req, res, corsHeaders) {
+  const found = await resolveDeployerExeFile();
+  sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      filename: 'agent-nexus-deployer.exe',
+      version: AGENT_VERSION,
+      localHosted: Boolean(found),
+      sizeBytes: found ? found.sizeBytes : null,
+      updatedAt: found ? found.updatedAt : null,
+      directUrl: '/downloads/agent-nexus-deployer.exe',
+      githubReleaseUrl: GITHUB_RELEASES_LATEST_URL,
+      githubDirectExeUrl: GITHUB_DIRECT_EXE_URL,
+    },
+    corsHeaders
+  );
+}
+
+async function handleDownloadDeployerExe(req, res, corsHeaders) {
+  const found = await resolveDeployerExeFile();
+  if (!found) {
+    res.writeHead(302, {
+      ...corsHeaders,
+      Location: GITHUB_DIRECT_EXE_URL,
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+    return;
+  }
+
+  const total = found.sizeBytes;
+  const etag = `W/"${total.toString(16)}-${Date.parse(found.updatedAt).toString(16)}"`;
+  const rangeHeader = String(req.headers.range || '').trim();
+  const baseHeaders = {
+    ...corsHeaders,
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': 'attachment; filename="agent-nexus-deployer.exe"',
+    'Accept-Ranges': 'bytes',
+    ETag: etag,
+    'Cache-Control': 'no-cache',
+  };
+
+  if (req.headers['if-none-match'] === etag && !rangeHeader) {
+    res.writeHead(304, baseHeaders);
+    res.end();
+    return;
+  }
+
+  let start = 0;
+  let end = total - 1;
+  let statusCode = 200;
+
+  if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+    const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/i, '').split('-');
+    if (rawStart === '' && rawEnd !== '') {
+      const suffixLen = Number(rawEnd);
+      if (Number.isFinite(suffixLen) && suffixLen > 0) {
+        start = Math.max(0, total - suffixLen);
+        end = total - 1;
+        statusCode = 206;
+      }
+    } else {
+      const parsedStart = Number(rawStart);
+      const parsedEnd = rawEnd ? Number(rawEnd) : total - 1;
+      if (
+        Number.isFinite(parsedStart) &&
+        Number.isFinite(parsedEnd) &&
+        parsedStart >= 0 &&
+        parsedStart <= parsedEnd &&
+        parsedStart < total
+      ) {
+        start = parsedStart;
+        end = Math.min(total - 1, parsedEnd);
+        statusCode = 206;
+      } else {
+        res.writeHead(416, {
+          ...baseHeaders,
+          'Content-Range': `bytes */${total}`,
+        });
+        res.end();
+        return;
+      }
+    }
+  }
+
+  const chunkLen = end - start + 1;
+  const outHeaders = {
+    ...baseHeaders,
+    'Content-Length': chunkLen,
+  };
+  if (statusCode === 206) {
+    outHeaders['Content-Range'] = `bytes ${start}-${end}/${total}`;
+  }
+
+  res.writeHead(statusCode, outHeaders);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  const rs = fs.createReadStream(found.path, { start, end });
+  rs.on('error', () => {
+    if (!res.writableEnded) res.destroy();
+  });
+  req.on('close', () => {
+    rs.destroy();
+  });
+  rs.pipe(res);
+}
 const MAGPIE_ROOT_DIR = path.join(config.deployRoot, 'magpie-sync');
 const MAGPIE_WEBDAV_DIR = path.join(MAGPIE_ROOT_DIR, 'webdav');
 const MAGPIE_WEBDAV_HIST_DIR = path.join(MAGPIE_ROOT_DIR, 'webdav-history');
@@ -13568,6 +13706,15 @@ async function routeRequest(req, res) {
 
   const pathname = urlObj.pathname.replace(/\/+$/, '') || '/';
 
+  if (
+    (pathname === '/downloads/agent-nexus-deployer.exe' ||
+      pathname === '/downloads/agent-nexus-deployer-win-x64.exe') &&
+    (req.method === 'GET' || req.method === 'HEAD')
+  ) {
+    await handleDownloadDeployerExe(req, res, corsHeaders);
+    return;
+  }
+
   const isApi = pathname === '/api' || pathname.startsWith('/api/');
   const isMcp = pathname === '/mcp' || pathname.startsWith('/mcp/');
 
@@ -13599,9 +13746,13 @@ async function routeRequest(req, res) {
     return;
   }
 
-  // Unauthenticated public info, first-time setup, and server-side login endpoints
+  // Unauthenticated public info, downloads metadata, first-time setup, and server-side login endpoints
   if (pathname === '/api/public-info' && req.method === 'GET') {
     await handlePublicInfo(req, res, corsHeaders);
+    return;
+  }
+  if (pathname === '/api/downloads/info' && req.method === 'GET') {
+    await handleDownloadsInfo(req, res, corsHeaders);
     return;
   }
   if (pathname === '/api/auth/setup' && req.method === 'POST') {

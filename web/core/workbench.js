@@ -84,6 +84,7 @@
     cmdTrigger: null,
     langToggleBtn: null,
     themeToggleBtn: null,
+    exeDownloadBtn: null,
     cloudPill: null,
     modePill: null,
     headerActions: null,
@@ -764,6 +765,11 @@
       els.langToggleBtn.title = enNow ? 'Switch to Simplified Chinese' : '切换为纯英文界面';
       els.langToggleBtn.setAttribute('aria-label', enNow ? 'Switch to Simplified Chinese' : '切换为纯英文界面');
     }
+    if (els.exeDownloadBtn) {
+      els.exeDownloadBtn.title = tr('下载 Windows 本机桥接与部署助手 (agent-nexus-deployer.exe)', 'Download Windows Local Bridge & Deployer (agent-nexus-deployer.exe)');
+      var exeLbl = els.exeDownloadBtn.querySelector('[data-exe-btn-lbl]');
+      if (exeLbl) exeLbl.textContent = tr('本机助手 EXE', 'Bridge EXE');
+    }
     if (els.lockBtn) {
       els.lockBtn.title = tr('锁定工作台 / 退出登录', 'Lock Workbench / Sign Out');
       els.lockBtn.setAttribute('aria-label', tr('锁定工作台', 'Lock Workbench'));
@@ -838,6 +844,10 @@
             '<button type="button" class="wb-btn wb-btn-icon wb-btn-sm" id="wb-theme-toggle-btn" title="' + escapeHtml(tr('切换浅色 / 深色主题', 'Toggle Light / Dark Theme')) + '" aria-label="' + escapeHtml(tr('切换浅色 / 深色主题', 'Toggle Light / Dark Theme')) + '" style="height:32px;width:32px">' +
               '<span class="material-symbols-outlined" style="font-size:16px">light_mode</span>' +
             '</button>' +
+            '<button type="button" class="wb-btn wb-btn-ghost wb-btn-sm" id="wb-exe-download-btn" title="' + escapeHtml(tr('下载 Windows 本机桥接与部署助手 (agent-nexus-deployer.exe)', 'Download Windows Local Bridge & Deployer (agent-nexus-deployer.exe)')) + '" style="height:32px;padding:0 10px;gap:5px;font-size:12px">' +
+              '<span class="material-symbols-outlined" style="font-size:15px">download</span>' +
+              '<span data-exe-btn-lbl>' + escapeHtml(tr('本机助手 EXE', 'Bridge EXE')) + '</span>' +
+            '</button>' +
             '<button type="button" class="wb-cloud-pill is-synced" id="wb-cloud-pill" title="' + escapeHtml(tr('服务端实时持久化状态', 'Live Server Persistence Status')) + '">' +
               '<span class="material-symbols-outlined" style="font-size:15px">cloud_done</span>' +
               '<span>' + escapeHtml(tr('服务端实时持久化', 'Server Live Sync')) + '</span>' +
@@ -887,6 +897,7 @@
     els.cmdTrigger = document.getElementById('wb-cmd-trigger');
     els.langToggleBtn = document.getElementById('wb-lang-toggle-btn');
     els.themeToggleBtn = document.getElementById('wb-theme-toggle-btn');
+    els.exeDownloadBtn = document.getElementById('wb-exe-download-btn');
     els.cloudPill = document.getElementById('wb-cloud-pill');
     els.modePill = document.getElementById('wb-mode-pill');
     els.headerActions = document.getElementById('wb-header-actions');
@@ -926,6 +937,10 @@
 
     if (els.themeToggleBtn) {
       els.themeToggleBtn.addEventListener('click', toggleLightDarkTheme);
+    }
+
+    if (els.exeDownloadBtn) {
+      els.exeDownloadBtn.addEventListener('click', openDeployerDownloadModal);
     }
 
     if (els.cloudPill) {
@@ -1174,6 +1189,11 @@
       els.langToggleBtn.textContent = enNow ? '中文' : 'EN';
       els.langToggleBtn.title = enNow ? 'Switch to Simplified Chinese' : '切换为纯英文界面';
       els.langToggleBtn.setAttribute('aria-label', enNow ? 'Switch to Simplified Chinese' : '切换为纯英文界面');
+    }
+    if (els.exeDownloadBtn) {
+      els.exeDownloadBtn.title = tr('下载 Windows 本机桥接与部署助手 (agent-nexus-deployer.exe)', 'Download Windows Local Bridge & Deployer (agent-nexus-deployer.exe)');
+      var exeLbl = els.exeDownloadBtn.querySelector('[data-exe-btn-lbl]');
+      if (exeLbl) exeLbl.textContent = tr('本机助手 EXE', 'Bridge EXE');
     }
 
     // Active Server Switcher (hidden cleanly when 0 servers exist to keep topbar serene)
@@ -1742,6 +1762,18 @@
 
     cmds.push({
       group: tr('快捷操作', 'Quick Actions'),
+      icon: 'download',
+      title: tr('下载 Windows 本机桥接与部署助手 (EXE)', 'Download Windows Local Bridge & Deployer (EXE)'),
+      subtitle: tr('获取单文件 agent-nexus-deployer.exe，开启本机 Magpie 秒扫、Windows+WSL 直写与 SSH 大包直传', 'Get standalone agent-nexus-deployer.exe for local Magpie scan, Windows+WSL direct sync, and SSH streaming'),
+      shortcut: 'EXE',
+      keywords: 'exe download deployer bridge local windows wsl 下载 本机助手 部署器',
+      run: function () {
+        openDeployerDownloadModal();
+      }
+    });
+
+    cmds.push({
+      group: tr('快捷操作', 'Quick Actions'),
       icon: 'extension',
       title: tr('打开扩展插槽与注册 API 说明', 'Open Extension Slot & Registration API Docs'),
       subtitle: tr('在设置页动态挂载自定义页面插件', 'Mount custom page plugins dynamically in Settings'),
@@ -2103,6 +2135,120 @@
     hydrateAndMountShell();
   }
 
+  function openDeployerDownloadModal() {
+    ui.openModal({
+      title: tr('下载 Windows 本机桥接与部署助手', 'Download Windows Local Bridge & Deployer'),
+      subtitle: tr('单文件零依赖可执行程序 agent-nexus-deployer.exe（无需安装 Node.js，双击即用）', 'Standalone zero-dependency binary agent-nexus-deployer.exe (no Node.js install required)'),
+      width: 580,
+      render: function (bodyEl) {
+        var state = {
+          loading: true,
+          localOnline: false,
+          serverHosted: false,
+          sizeBytes: null,
+          directUrl: '/downloads/agent-nexus-deployer.exe',
+          githubReleaseUrl: 'https://github.com/pytorchzero/agent-nexus/releases/latest'
+        };
+
+        function fmtMb(bytes) {
+          if (!bytes || !(bytes > 0)) return '';
+          return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        }
+
+        function draw() {
+          var sizeTag = state.sizeBytes ? (' · ' + fmtMb(state.sizeBytes)) : '';
+          var localBadge = state.loading
+            ? '<span class="wb-badge wb-badge-neutral">' + escapeHtml(tr('正在检测当前电脑 127.0.0.1:17880 状态…', 'Probing local 127.0.0.1:17880 bridge…')) + '</span>'
+            : (state.localOnline
+                ? '<span class="wb-badge wb-badge-emerald"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">check_circle</span>' + escapeHtml(tr('当前电脑本机助手已在线 (127.0.0.1:17880)', 'Local Bridge Online on This PC (127.0.0.1:17880)')) + '</span>'
+                : '<span class="wb-badge wb-badge-amber"><span class="material-symbols-outlined" style="font-size:13px;margin-right:4px">info</span>' + escapeHtml(tr('当前电脑未运行本机助手 (127.0.0.1:17880) — 下载双击即可启用', 'Local Bridge Not Running on This PC — Download & run to enable')) + '</span>');
+
+          var cmdText = '.\\agent-nexus-deployer.exe --port 17880';
+
+          bodyEl.innerHTML =
+            '<div style="display:flex;flex-direction:column;gap:14px">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">' +
+                localBadge +
+                (state.localOnline
+                  ? '<a class="wb-btn wb-btn-ghost wb-btn-sm" href="http://127.0.0.1:17880/" target="_blank" rel="noopener" style="text-decoration:none"><span class="material-symbols-outlined" style="font-size:14px">open_in_new</span><span>' + escapeHtml(tr('打开本机部署器面板', 'Open Local Deployer UI')) + '</span></a>'
+                  : '') +
+              '</div>' +
+              '<div style="padding:14px;border-radius:10px;background:var(--bg-elevated, var(--surface-2));border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:10px">' +
+                '<div style="font-weight:600;font-size:13.5px;color:var(--text-primary)">' + escapeHtml(tr('选择下载通道', 'Choose Download Channel')) + '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:10px">' +
+                  '<a class="wb-btn wb-btn-primary" href="' + escapeHtml(state.directUrl) + '" download="agent-nexus-deployer.exe" style="text-decoration:none;flex:1;min-width:230px;justify-content:center">' +
+                    '<span class="material-symbols-outlined" style="font-size:17px">download</span>' +
+                    '<span>' + escapeHtml(tr('服务端高速直下 (.exe)', 'Direct Server Download (.exe)') + sizeTag) + '</span>' +
+                  '</a>' +
+                  '<a class="wb-btn wb-btn-ghost" href="' + escapeHtml(state.githubReleaseUrl) + '" target="_blank" rel="noopener" style="text-decoration:none;justify-content:center">' +
+                    '<span class="material-symbols-outlined" style="font-size:16px">open_in_new</span>' +
+                    '<span>' + escapeHtml(tr('GitHub Releases 下载', 'GitHub Releases')) + '</span>' +
+                  '</a>' +
+                '</div>' +
+                '<div style="font-size:12px;color:var(--text-muted)">' +
+                  escapeHtml(
+                    state.serverHosted
+                      ? tr('服务端已就绪本地安装包，点击「服务端高速直下」直接走你的云服务器带宽高速下载（支持 HTTP Range 断点续传）。', 'Binary is hosted directly on your server with HTTP Range resume support.')
+                      : tr('点击「服务端高速直下」将自动获取最新版 agent-nexus-deployer.exe 安装包。', 'Click Direct Download to fetch the latest agent-nexus-deployer.exe binary.')
+                  ) +
+                '</div>' +
+              '</div>' +
+              '<div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border-subtle);font-size:12.5px;line-height:1.7;color:var(--text-secondary)">' +
+                '<div style="font-weight:600;color:var(--text-primary);margin-bottom:4px">' + escapeHtml(tr('在新电脑运行本机助手后即可解锁：', 'What the Local Bridge Unlocks on Any Workstation:')) + '</div>' +
+                '<div>• ' + escapeHtml(tr('本机 ~/.config/magpie 核心配置毫秒级扫描采集、对比合并与自动 .bak 备份写回', 'Millisecond ~/.config/magpie scan, smart union merge, and safe .bak write-back')) + '</div>' +
+                '<div>• ' + escapeHtml(tr('Windows 本机与全部 WSL 发行版客户端 Skills、规则与 MCP 网关一键原子直写', '1-click atomic write of Skills, Rules, and MCP Gateways across Windows & all WSL distros')) + '</div>' +
+                '<div>• ' + escapeHtml(tr('新 Linux 服务器 SSH 一键装机初始化与大体积离线包 SSH 直传', '1-click bare-metal Linux server SSH provisioning and large archive SSH streaming')) + '</div>' +
+              '</div>' +
+              '<div style="display:flex;align-items:center;gap:8px">' +
+                '<input type="text" class="wb-input wb-mono" readonly value="' + escapeHtml(cmdText) + '" style="flex:1;font-size:12px;height:34px" />' +
+                '<button type="button" class="wb-btn wb-btn-sm" id="wb-copy-exe-cmd-btn">' +
+                  '<span class="material-symbols-outlined" style="font-size:14px">content_copy</span>' +
+                  '<span>' + escapeHtml(tr('复制静默启动命令', 'Copy Start Command')) + '</span>' +
+                '</button>' +
+              '</div>' +
+            '</div>';
+
+          if (global.MCPRelayIcons && typeof global.MCPRelayIcons.hydrate === 'function') {
+            global.MCPRelayIcons.hydrate(bodyEl);
+          }
+          var copyBtn = bodyEl.querySelector('#wb-copy-exe-cmd-btn');
+          if (copyBtn) {
+            copyBtn.addEventListener('click', function () {
+              ui.copyText(cmdText, tr('已复制启动命令', 'Copied start command'));
+            });
+          }
+        }
+
+        draw();
+
+        var infoP = (typeof global.fetch === 'function')
+          ? global.fetch('/api/downloads/info', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .catch(function () { return null; })
+          : Promise.resolve(null);
+
+        var localP = (typeof global.fetch === 'function')
+          ? global.fetch('http://127.0.0.1:17880/api/magpie/local-scan', { headers: { Accept: 'application/json' } })
+              .then(function (r) { return r.ok; })
+              .catch(function () { return false; })
+          : Promise.resolve(false);
+
+        Promise.all([infoP, localP]).then(function (res) {
+          var info = res[0];
+          state.localOnline = Boolean(res[1]);
+          if (info && info.ok) {
+            state.serverHosted = Boolean(info.localHosted);
+            state.sizeBytes = info.sizeBytes || null;
+            if (info.directUrl) state.directUrl = info.directUrl;
+            if (info.githubReleaseUrl) state.githubReleaseUrl = info.githubReleaseUrl;
+          }
+          state.loading = false;
+          draw();
+        });
+      }
+    });
+  }
+
   // Export public API onto window.MCPRelay without overwriting store/adapter
   global.MCPRelay.ui = ui;
   global.MCPRelay.registerPage = registerPage;
@@ -2110,6 +2256,7 @@
   global.MCPRelay.getPages = getPages;
   global.MCPRelay.navigate = navigate;
   global.MCPRelay.openPalette = openPalette;
+  global.MCPRelay.openDeployerDownloadModal = openDeployerDownloadModal;
   global.MCPRelay.boot = boot;
   global.AgentNexus = global.MCPRelay;
 })(window);

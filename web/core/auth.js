@@ -833,9 +833,15 @@
           '</div>' +
           alertHtml +
           formHtml +
-          '<div class="wb-auth-footer">' +
+          '<div class="wb-auth-footer" style="flex-wrap:wrap;gap:8px">' +
             '<span>' + escapeHtml(tr('PBKDF2-SHA256 · 服务端持久化认证', 'PBKDF2-SHA256 · Persistent Server Auth')) + '</span>' +
-            '<span class="wb-mono">v' + escapeHtml(serverVer) + '</span>' +
+            '<span style="display:inline-flex;align-items:center;gap:10px">' +
+              '<a href="/downloads/agent-nexus-deployer.exe" download="agent-nexus-deployer.exe" style="display:inline-flex;align-items:center;gap:3px;color:var(--accent);text-decoration:none;font-weight:600">' +
+                '<span class="material-symbols-outlined" style="font-size:14px">download</span>' +
+                '<span>' + escapeHtml(tr('下载本机助手 (.exe)', 'Download Bridge (.exe)')) + '</span>' +
+              '</a>' +
+              '<span class="wb-mono">v' + escapeHtml(serverVer) + '</span>' +
+            '</span>' +
           '</div>' +
         '</div>';
 
